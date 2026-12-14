@@ -3,8 +3,8 @@ package sema
 import (
 	"maps"
 
-	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // Env is a compilation environment: the `let` bindings visible to the
@@ -26,7 +26,7 @@ type Env struct {
 // functions are macros with late binding, not closures).
 type userFunc struct {
 	params []string
-	body   ast.Expr
+	body   syntax.Expr
 }
 
 // NewEnv returns an empty compilation environment.

@@ -4,23 +4,23 @@ import (
 	"slices"
 	"strings"
 
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 )
 
 // VirtualTableDef describes the fixed schema of an information_schema.* virtual table.
 type VirtualTableDef struct {
 	Name    string
-	Columns []prql.Column
+	Columns []ir.Column
 }
 
 func makeVirtualCols(specs ...struct {
 	name string
-	typ  prql.Type
+	typ  ir.Type
 },
-) []prql.Column {
-	cols := make([]prql.Column, len(specs))
+) []ir.Column {
+	cols := make([]ir.Column, len(specs))
 	for i, s := range specs {
-		cols[i] = prql.Column{
+		cols[i] = ir.Column{
 			Name:     s.name,
 			Segments: []string{s.name},
 			Type:     s.typ,
@@ -31,140 +31,140 @@ func makeVirtualCols(specs ...struct {
 
 type vColSpec = struct {
 	name string
-	typ  prql.Type
+	typ  ir.Type
 }
 
 var virtualTables = []VirtualTableDef{
 	{
 		Name: "information_schema.tables",
 		Columns: makeVirtualCols(
-			vColSpec{"table_name", prql.TypeText},
-			vColSpec{"table_type", prql.TypeText},
-			vColSpec{"row_format", prql.TypeText},
-			vColSpec{"root_page_id", prql.TypeInt},
-			vColSpec{"column_count", prql.TypeInt},
-			vColSpec{"sequence_val", prql.TypeInt},
+			vColSpec{"table_name", ir.TypeText},
+			vColSpec{"table_type", ir.TypeText},
+			vColSpec{"row_format", ir.TypeText},
+			vColSpec{"root_page_id", ir.TypeInt},
+			vColSpec{"column_count", ir.TypeInt},
+			vColSpec{"sequence_val", ir.TypeInt},
 		),
 	},
 	{
 		Name: "information_schema.columns",
 		Columns: makeVirtualCols(
-			vColSpec{"table_name", prql.TypeText},
-			vColSpec{"column_name", prql.TypeText},
-			vColSpec{"ordinal_position", prql.TypeInt},
-			vColSpec{"data_type", prql.TypeText},
-			vColSpec{"is_nullable", prql.TypeBool},
-			vColSpec{"is_primary_key", prql.TypeBool},
-			vColSpec{"is_autoincrement", prql.TypeBool},
-			vColSpec{"is_unique", prql.TypeBool},
-			vColSpec{"default_expr", prql.TypeText},
+			vColSpec{"table_name", ir.TypeText},
+			vColSpec{"column_name", ir.TypeText},
+			vColSpec{"ordinal_position", ir.TypeInt},
+			vColSpec{"data_type", ir.TypeText},
+			vColSpec{"is_nullable", ir.TypeBool},
+			vColSpec{"is_primary_key", ir.TypeBool},
+			vColSpec{"is_autoincrement", ir.TypeBool},
+			vColSpec{"is_unique", ir.TypeBool},
+			vColSpec{"default_expr", ir.TypeText},
 		),
 	},
 	{
 		Name: "information_schema.indexes",
 		Columns: makeVirtualCols(
-			vColSpec{"index_name", prql.TypeText},
-			vColSpec{"table_name", prql.TypeText},
-			vColSpec{"index_type", prql.TypeText},
-			vColSpec{"is_unique", prql.TypeBool},
-			vColSpec{"tokenizer", prql.TypeText},
-			vColSpec{"columns", prql.TypeText},
-			vColSpec{"include_columns", prql.TypeText},
-			vColSpec{"root_page_id", prql.TypeInt},
+			vColSpec{"index_name", ir.TypeText},
+			vColSpec{"table_name", ir.TypeText},
+			vColSpec{"index_type", ir.TypeText},
+			vColSpec{"is_unique", ir.TypeBool},
+			vColSpec{"tokenizer", ir.TypeText},
+			vColSpec{"columns", ir.TypeText},
+			vColSpec{"include_columns", ir.TypeText},
+			vColSpec{"root_page_id", ir.TypeInt},
 		),
 	},
 	{
 		Name: "information_schema.views",
 		Columns: makeVirtualCols(
-			vColSpec{"view_name", prql.TypeText},
-			vColSpec{"definition", prql.TypeText},
-			vColSpec{"column_count", prql.TypeInt},
+			vColSpec{"view_name", ir.TypeText},
+			vColSpec{"definition", ir.TypeText},
+			vColSpec{"column_count", ir.TypeInt},
 		),
 	},
 	{
 		Name: "information_schema.types",
 		Columns: makeVirtualCols(
-			vColSpec{"type_name", prql.TypeText},
-			vColSpec{"kind", prql.TypeText},
-			vColSpec{"definition", prql.TypeText},
-			vColSpec{"field_count", prql.TypeInt},
+			vColSpec{"type_name", ir.TypeText},
+			vColSpec{"kind", ir.TypeText},
+			vColSpec{"definition", ir.TypeText},
+			vColSpec{"field_count", ir.TypeInt},
 		),
 	},
 	{
 		Name: "information_schema.enum_values",
 		Columns: makeVirtualCols(
-			vColSpec{"enum_name", prql.TypeText},
-			vColSpec{"enum_id", prql.TypeInt},
-			vColSpec{"member_name", prql.TypeText},
-			vColSpec{"ordinal", prql.TypeInt},
+			vColSpec{"enum_name", ir.TypeText},
+			vColSpec{"enum_id", ir.TypeInt},
+			vColSpec{"member_name", ir.TypeText},
+			vColSpec{"ordinal", ir.TypeInt},
 		),
 	},
 	{
 		Name: "information_schema.foreign_keys",
 		Columns: makeVirtualCols(
-			vColSpec{"table_name", prql.TypeText},
-			vColSpec{"column_name", prql.TypeText},
-			vColSpec{"referenced_table", prql.TypeText},
-			vColSpec{"referenced_column", prql.TypeText},
-			vColSpec{"on_delete", prql.TypeText},
+			vColSpec{"table_name", ir.TypeText},
+			vColSpec{"column_name", ir.TypeText},
+			vColSpec{"referenced_table", ir.TypeText},
+			vColSpec{"referenced_column", ir.TypeText},
+			vColSpec{"on_delete", ir.TypeText},
 		),
 	},
 	{
 		Name: "information_schema.constraints",
 		Columns: makeVirtualCols(
-			vColSpec{"table_name", prql.TypeText},
-			vColSpec{"constraint_name", prql.TypeText},
-			vColSpec{"constraint_type", prql.TypeText},
-			vColSpec{"definition", prql.TypeText},
+			vColSpec{"table_name", ir.TypeText},
+			vColSpec{"constraint_name", ir.TypeText},
+			vColSpec{"constraint_type", ir.TypeText},
+			vColSpec{"definition", ir.TypeText},
 		),
 	},
 	{
 		Name: "information_schema.telemetry",
 		Columns: makeVirtualCols(
-			vColSpec{"metric", prql.TypeText},
-			vColSpec{"value", prql.TypeInt},
+			vColSpec{"metric", ir.TypeText},
+			vColSpec{"value", ir.TypeInt},
 		),
 	},
 	{
 		Name: "information_schema.storage",
 		Columns: makeVirtualCols(
-			vColSpec{"object_name", prql.TypeText},
-			vColSpec{"table_name", prql.TypeText},
-			vColSpec{"kind", prql.TypeText},
-			vColSpec{"root_page_id", prql.TypeInt},
-			vColSpec{"page_count", prql.TypeInt},
-			vColSpec{"leaf_pages", prql.TypeInt},
-			vColSpec{"interior_pages", prql.TypeInt},
-			vColSpec{"tree_height", prql.TypeInt},
-			vColSpec{"approx_fill_pct", prql.TypeFloat},
-			vColSpec{"bytes", prql.TypeInt},
+			vColSpec{"object_name", ir.TypeText},
+			vColSpec{"table_name", ir.TypeText},
+			vColSpec{"kind", ir.TypeText},
+			vColSpec{"root_page_id", ir.TypeInt},
+			vColSpec{"page_count", ir.TypeInt},
+			vColSpec{"leaf_pages", ir.TypeInt},
+			vColSpec{"interior_pages", ir.TypeInt},
+			vColSpec{"tree_height", ir.TypeInt},
+			vColSpec{"approx_fill_pct", ir.TypeFloat},
+			vColSpec{"bytes", ir.TypeInt},
 		),
 	},
 	{
 		Name: "information_schema.active_readers",
 		Columns: makeVirtualCols(
-			vColSpec{"reader_id", prql.TypeInt},
-			vColSpec{"snapshot_lsn", prql.TypeInt},
-			vColSpec{"age_ms", prql.TypeInt},
-			vColSpec{"blocking_checkpoint_stage1", prql.TypeBool},
-			vColSpec{"blocking_wal_reset", prql.TypeBool},
-			vColSpec{"is_self", prql.TypeBool},
-			vColSpec{"stack", prql.TypeText},
+			vColSpec{"reader_id", ir.TypeInt},
+			vColSpec{"snapshot_lsn", ir.TypeInt},
+			vColSpec{"age_ms", ir.TypeInt},
+			vColSpec{"blocking_checkpoint_stage1", ir.TypeBool},
+			vColSpec{"blocking_wal_reset", ir.TypeBool},
+			vColSpec{"is_self", ir.TypeBool},
+			vColSpec{"stack", ir.TypeText},
 		),
 	},
 	{
 		Name: "information_schema.slow_queries",
 		Columns: makeVirtualCols(
-			vColSpec{"timestamp_utc", prql.TypeText},
-			vColSpec{"active_duration_ms", prql.TypeInt},
-			vColSpec{"total_lifetime_ms", prql.TypeInt},
-			vColSpec{"stmt_kind", prql.TypeText},
-			vColSpec{"plan_cache_hit", prql.TypeBool},
-			vColSpec{"rows", prql.TypeInt},
-			vColSpec{"pages_read", prql.TypeInt},
-			vColSpec{"peak_work_mem_bytes", prql.TypeInt},
-			vColSpec{"error_code", prql.TypeText},
-			vColSpec{"query", prql.TypeText},
+			vColSpec{"timestamp_utc", ir.TypeText},
+			vColSpec{"active_duration_ms", ir.TypeInt},
+			vColSpec{"total_lifetime_ms", ir.TypeInt},
+			vColSpec{"stmt_kind", ir.TypeText},
+			vColSpec{"plan_cache_hit", ir.TypeBool},
+			vColSpec{"rows", ir.TypeInt},
+			vColSpec{"pages_read", ir.TypeInt},
+			vColSpec{"peak_work_mem_bytes", ir.TypeInt},
+			vColSpec{"error_code", ir.TypeText},
+			vColSpec{"query", ir.TypeText},
 		),
 	},
 }
@@ -178,7 +178,7 @@ var virtualTableByName = func() map[string]int {
 }()
 
 func cloneVirtualTable(vt *VirtualTableDef) *VirtualTableDef {
-	cols := make([]prql.Column, len(vt.Columns))
+	cols := make([]ir.Column, len(vt.Columns))
 	for i, c := range vt.Columns {
 		c.Segments = slices.Clone(c.Segments)
 		cols[i] = c

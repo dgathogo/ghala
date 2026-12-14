@@ -8,7 +8,7 @@ import (
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/ftsindex"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -18,28 +18,28 @@ const (
 	indexBackfillEntryOverhead = 64
 )
 
-func executeDDL(st *execState, stmt prql.Statement) error {
+func executeDDL(st *execState, stmt ir.Statement) error {
 	wcat := st.sctx.WCat
 	ctx := st.ctx
 
 	switch s := stmt.(type) {
-	case *prql.CreateEnumStmt:
+	case *ir.CreateEnumStmt:
 		_, err := wcat.CreateEnum(ctx, s)
 		return err
-	case *prql.CreateTypeStmt:
+	case *ir.CreateTypeStmt:
 		_, err := wcat.CreateType(ctx, s)
 		return err
-	case *prql.CreateTableStmt:
+	case *ir.CreateTableStmt:
 		_, err := wcat.CreateTable(ctx, s)
 		return err
-	case *prql.CreateViewStmt:
+	case *ir.CreateViewStmt:
 		_, err := wcat.CreateView(ctx, s)
 		return err
-	case *prql.DropViewStmt:
+	case *ir.DropViewStmt:
 		return wcat.DropView(ctx, s.Name, s.IfExists)
-	case *prql.CreateIndexStmt:
+	case *ir.CreateIndexStmt:
 		return createIndexDDL(st, s)
-	case *prql.DropStmt:
+	case *ir.DropStmt:
 		switch s.Kind {
 		case "enum":
 			return wcat.DropEnum(ctx, s.Name, s.IfExists)
@@ -52,7 +52,7 @@ func executeDDL(st *execState, stmt prql.Statement) error {
 		default:
 			return fmt.Errorf("%w: unknown drop kind %q", ErrInvalidArgument, s.Kind)
 		}
-	case *prql.AlterTableStmt:
+	case *ir.AlterTableStmt:
 		if s.Drop != "" {
 			return dropColumnDDL(st, s.Table, s.Drop)
 		}
@@ -66,14 +66,14 @@ func executeDDL(st *execState, stmt prql.Statement) error {
 			return restartSequenceDDL(st, s)
 		}
 		return fmt.Errorf("%w: alter table requires add, drop, rename, or restart", ErrInvalidArgument)
-	case *prql.ImportTableStmt:
+	case *ir.ImportTableStmt:
 		return importTableDDL(st, s)
 	default:
 		return fmt.Errorf("%w: %T is not a DDL statement", ErrInvalidArgument, stmt)
 	}
 }
 
-func createIndexDDL(st *execState, s *prql.CreateIndexStmt) error {
+func createIndexDDL(st *execState, s *ir.CreateIndexStmt) error {
 	if s.IsText {
 		tbl, ok := st.sctx.WCat.Current().Table(s.Table)
 		if !ok {

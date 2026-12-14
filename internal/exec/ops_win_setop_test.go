@@ -11,21 +11,22 @@ import (
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
 func TestExecWindow_RankingAndNavigation(t *testing.T) {
 	cat := buildExecTestDB(t, 64*4096, 0, false).cat
-	cols := []prql.Column{
-		{Name: "grp", Type: prql.TypeText},
-		{Name: "ord", Type: prql.TypeInt},
-		{Name: "val", Type: prql.TypeInt},
+	cols := []ir.Column{
+		{Name: "grp", Type: ir.TypeText},
+		{Name: "ord", Type: ir.TypeInt},
+		{Name: "val", Type: ir.TypeInt},
 	}
-	litText := func(s string) prql.Expr { return &prql.Literal{Value: s, Type: prql.TypeText} }
-	litInt := func(n int64) prql.Expr { return &prql.Literal{Value: n, Type: prql.TypeInt} }
-	litNull := func() prql.Expr { return &prql.Literal{Value: nil, Type: prql.TypeNull} }
+	litText := func(s string) ir.Expr { return &ir.Literal{Value: s, Type: ir.TypeText} }
+	litInt := func(n int64) ir.Expr { return &ir.Literal{Value: n, Type: ir.TypeInt} }
+	litNull := func() ir.Expr { return &ir.Literal{Value: nil, Type: ir.TypeNull} }
 
-	rows := [][]prql.Expr{
+	rows := [][]ir.Expr{
 		{litNull(), litInt(2), litInt(20)},
 		{litText("a"), litInt(1), litInt(10)},
 		{litText("a"), litInt(1), litInt(15)},
@@ -33,79 +34,79 @@ func TestExecWindow_RankingAndNavigation(t *testing.T) {
 		{litNull(), litInt(1), litInt(5)},
 	}
 
-	p := &prql.Pipeline{
-		Relation: &prql.Relation{Columns: cols, Rows: rows},
-		Columns: append(append([]prql.Column(nil), cols...),
-			prql.Column{Name: "rn", Type: prql.TypeInt},
-			prql.Column{Name: "rk", Type: prql.TypeInt},
-			prql.Column{Name: "drk", Type: prql.TypeInt},
-			prql.Column{Name: "fst", Type: prql.TypeInt},
-			prql.Column{Name: "lst", Type: prql.TypeInt},
-			prql.Column{Name: "prev", Type: prql.TypeInt},
-			prql.Column{Name: "nxt", Type: prql.TypeInt},
-			prql.Column{Name: "lag2def", Type: prql.TypeInt},
+	p := &ir.Pipeline{
+		Relation: &ir.Relation{Columns: cols, Rows: rows},
+		Columns: append(append([]ir.Column(nil), cols...),
+			ir.Column{Name: "rn", Type: ir.TypeInt},
+			ir.Column{Name: "rk", Type: ir.TypeInt},
+			ir.Column{Name: "drk", Type: ir.TypeInt},
+			ir.Column{Name: "fst", Type: ir.TypeInt},
+			ir.Column{Name: "lst", Type: ir.TypeInt},
+			ir.Column{Name: "prev", Type: ir.TypeInt},
+			ir.Column{Name: "nxt", Type: ir.TypeInt},
+			ir.Column{Name: "lag2def", Type: ir.TypeInt},
 		),
-		Transforms: []prql.Transform{
-			&prql.Group{
-				Keys: []prql.Assignment{
-					{Name: "grp", Value: &prql.ColumnRef{Index: 0, Name: "grp", Type: prql.TypeText}},
+		Transforms: []ir.Transform{
+			&ir.Group{
+				Keys: []ir.Assignment{
+					{Name: "grp", Value: &ir.ColumnRef{Index: 0, Name: "grp", Type: ir.TypeText}},
 				},
-				Body: &prql.Window{
-					Order: []prql.SortField{
-						{Expr: &prql.ColumnRef{Index: 1, Name: "ord", Type: prql.TypeInt}},
+				Body: &ir.Window{
+					Order: []ir.SortField{
+						{Expr: &ir.ColumnRef{Index: 1, Name: "ord", Type: ir.TypeInt}},
 					},
-					Assignments: []prql.Assignment{
-						{Name: "rn", Value: &prql.Call{Func: "std.row_number", Type: prql.TypeInt}},
-						{Name: "rk", Value: &prql.Call{Func: "std.rank", Type: prql.TypeInt}},
-						{Name: "drk", Value: &prql.Call{Func: "std.rank_dense", Type: prql.TypeInt}},
+					Assignments: []ir.Assignment{
+						{Name: "rn", Value: &ir.Call{Func: "std.row_number", Type: ir.TypeInt}},
+						{Name: "rk", Value: &ir.Call{Func: "std.rank", Type: ir.TypeInt}},
+						{Name: "drk", Value: &ir.Call{Func: "std.rank_dense", Type: ir.TypeInt}},
 						{
 							Name: "fst",
-							Value: &prql.Call{
+							Value: &ir.Call{
 								Func: "std.first",
-								Args: []prql.CallArg{
-									{Value: &prql.ColumnRef{Index: 2, Name: "val", Type: prql.TypeInt}},
+								Args: []ir.CallArg{
+									{Value: &ir.ColumnRef{Index: 2, Name: "val", Type: ir.TypeInt}},
 								},
-								Type: prql.TypeInt,
+								Type: ir.TypeInt,
 							},
 						},
 						{
 							Name: "lst",
-							Value: &prql.Call{
+							Value: &ir.Call{
 								Func: "std.last",
-								Args: []prql.CallArg{
-									{Value: &prql.ColumnRef{Index: 2, Name: "val", Type: prql.TypeInt}},
+								Args: []ir.CallArg{
+									{Value: &ir.ColumnRef{Index: 2, Name: "val", Type: ir.TypeInt}},
 								},
-								Type: prql.TypeInt,
+								Type: ir.TypeInt,
 							},
 						},
 						{
 							Name: "prev",
-							Value: &prql.Call{
+							Value: &ir.Call{
 								Func: "std.lag",
-								Args: []prql.CallArg{
-									{Value: &prql.ColumnRef{Index: 2, Name: "val", Type: prql.TypeInt}},
+								Args: []ir.CallArg{
+									{Value: &ir.ColumnRef{Index: 2, Name: "val", Type: ir.TypeInt}},
 								},
-								Type: prql.TypeInt,
+								Type: ir.TypeInt,
 							},
 						},
 						{
 							Name: "nxt",
-							Value: &prql.Call{
+							Value: &ir.Call{
 								Func: "std.lead",
-								Args: []prql.CallArg{
-									{Value: &prql.ColumnRef{Index: 2, Name: "val", Type: prql.TypeInt}},
+								Args: []ir.CallArg{
+									{Value: &ir.ColumnRef{Index: 2, Name: "val", Type: ir.TypeInt}},
 								},
-								Type: prql.TypeInt,
+								Type: ir.TypeInt,
 							},
 						},
-						{Name: "lag2def", Value: &prql.Call{
+						{Name: "lag2def", Value: &ir.Call{
 							Func: "std.lag",
-							Args: []prql.CallArg{
-								{Value: &prql.ColumnRef{Index: 2, Name: "val", Type: prql.TypeInt}},
+							Args: []ir.CallArg{
+								{Value: &ir.ColumnRef{Index: 2, Name: "val", Type: ir.TypeInt}},
 								{Value: litInt(2)},
 								{Value: litInt(-1)},
 							},
-							Type: prql.TypeInt,
+							Type: ir.TypeInt,
 						}},
 					},
 				},
@@ -139,109 +140,109 @@ func TestExecWindow_RankingAndNavigation(t *testing.T) {
 
 func TestExecWindow_FrameRowsAndAllAggregates(t *testing.T) {
 	cat := buildExecTestDB(t, 64*4096, 0, false).cat
-	cols := []prql.Column{
-		{Name: "id", Type: prql.TypeInt},
-		{Name: "x", Type: prql.TypeInt},
-		{Name: "flag", Type: prql.TypeBool},
+	cols := []ir.Column{
+		{Name: "id", Type: ir.TypeInt},
+		{Name: "x", Type: ir.TypeInt},
+		{Name: "flag", Type: ir.TypeBool},
 	}
-	litInt := func(n int64) prql.Expr { return &prql.Literal{Value: n, Type: prql.TypeInt} }
-	litBool := func(b bool) prql.Expr { return &prql.Literal{Value: b, Type: prql.TypeBool} }
-	rows := [][]prql.Expr{
+	litInt := func(n int64) ir.Expr { return &ir.Literal{Value: n, Type: ir.TypeInt} }
+	litBool := func(b bool) ir.Expr { return &ir.Literal{Value: b, Type: ir.TypeBool} }
+	rows := [][]ir.Expr{
 		{litInt(1), litInt(10), litBool(true)},
 		{litInt(2), litInt(10), litBool(false)},
 		{litInt(3), litInt(20), litBool(true)},
 		{litInt(4), litInt(30), litBool(true)},
 	}
 
-	colX := &prql.ColumnRef{Index: 1, Name: "x", Type: prql.TypeInt}
-	colFlag := &prql.ColumnRef{Index: 2, Name: "flag", Type: prql.TypeBool}
+	colX := &ir.ColumnRef{Index: 1, Name: "x", Type: ir.TypeInt}
+	colFlag := &ir.ColumnRef{Index: 2, Name: "flag", Type: ir.TypeBool}
 
 	// rolling:2 (rows:-1..0)
 	sMinus1, eZero := -1.0, 0.0
-	pRoll := &prql.Pipeline{
-		Relation: &prql.Relation{Columns: cols, Rows: rows},
-		Columns: append(append([]prql.Column(nil), cols...),
-			prql.Column{Name: "cnt", Type: prql.TypeInt},
-			prql.Column{Name: "cd", Type: prql.TypeInt},
-			prql.Column{Name: "sm", Type: prql.TypeInt},
-			prql.Column{Name: "mn", Type: prql.TypeInt},
-			prql.Column{Name: "mx", Type: prql.TypeInt},
-			prql.Column{Name: "avg", Type: prql.TypeFloat},
-			prql.Column{Name: "sd", Type: prql.TypeFloat},
-			prql.Column{Name: "anyf", Type: prql.TypeBool},
-			prql.Column{Name: "allf", Type: prql.TypeBool},
-			prql.Column{Name: "arr", Type: prql.TypeJSON},
-			prql.Column{Name: "fst", Type: prql.TypeInt},
-			prql.Column{Name: "lst", Type: prql.TypeInt},
+	pRoll := &ir.Pipeline{
+		Relation: &ir.Relation{Columns: cols, Rows: rows},
+		Columns: append(append([]ir.Column(nil), cols...),
+			ir.Column{Name: "cnt", Type: ir.TypeInt},
+			ir.Column{Name: "cd", Type: ir.TypeInt},
+			ir.Column{Name: "sm", Type: ir.TypeInt},
+			ir.Column{Name: "mn", Type: ir.TypeInt},
+			ir.Column{Name: "mx", Type: ir.TypeInt},
+			ir.Column{Name: "avg", Type: ir.TypeFloat},
+			ir.Column{Name: "sd", Type: ir.TypeFloat},
+			ir.Column{Name: "anyf", Type: ir.TypeBool},
+			ir.Column{Name: "allf", Type: ir.TypeBool},
+			ir.Column{Name: "arr", Type: ir.TypeJSON},
+			ir.Column{Name: "fst", Type: ir.TypeInt},
+			ir.Column{Name: "lst", Type: ir.TypeInt},
 		),
-		Transforms: []prql.Transform{
-			&prql.Window{
-				Order: []prql.SortField{{Expr: &prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt}}},
-				Frame: &prql.WindowFrame{Kind: prql.FrameRows, Start: &sMinus1, End: &eZero},
-				Assignments: []prql.Assignment{
+		Transforms: []ir.Transform{
+			&ir.Window{
+				Order: []ir.SortField{{Expr: &ir.ColumnRef{Index: 0, Name: "id", Type: ir.TypeInt}}},
+				Frame: &ir.WindowFrame{Kind: ir.FrameRows, Start: &sMinus1, End: &eZero},
+				Assignments: []ir.Assignment{
 					{
 						Name:  "cnt",
-						Value: &prql.Call{Func: "std.count", Args: []prql.CallArg{{Value: colX}}, Type: prql.TypeInt},
+						Value: &ir.Call{Func: "std.count", Args: []ir.CallArg{{Value: colX}}, Type: ir.TypeInt},
 					},
 					{
 						Name: "cd",
-						Value: &prql.Call{
+						Value: &ir.Call{
 							Func: "std.count_distinct",
-							Args: []prql.CallArg{{Value: colX}},
-							Type: prql.TypeInt,
+							Args: []ir.CallArg{{Value: colX}},
+							Type: ir.TypeInt,
 						},
 					},
 					{
 						Name:  "sm",
-						Value: &prql.Call{Func: "std.sum", Args: []prql.CallArg{{Value: colX}}, Type: prql.TypeInt},
+						Value: &ir.Call{Func: "std.sum", Args: []ir.CallArg{{Value: colX}}, Type: ir.TypeInt},
 					},
 					{
 						Name:  "mn",
-						Value: &prql.Call{Func: "std.min", Args: []prql.CallArg{{Value: colX}}, Type: prql.TypeInt},
+						Value: &ir.Call{Func: "std.min", Args: []ir.CallArg{{Value: colX}}, Type: ir.TypeInt},
 					},
 					{
 						Name:  "mx",
-						Value: &prql.Call{Func: "std.max", Args: []prql.CallArg{{Value: colX}}, Type: prql.TypeInt},
+						Value: &ir.Call{Func: "std.max", Args: []ir.CallArg{{Value: colX}}, Type: ir.TypeInt},
 					},
 					{
 						Name: "avg",
-						Value: &prql.Call{
+						Value: &ir.Call{
 							Func: "std.average",
-							Args: []prql.CallArg{{Value: colX}},
-							Type: prql.TypeFloat,
+							Args: []ir.CallArg{{Value: colX}},
+							Type: ir.TypeFloat,
 						},
 					},
 					{
 						Name: "sd",
-						Value: &prql.Call{
+						Value: &ir.Call{
 							Func: "std.stddev",
-							Args: []prql.CallArg{{Value: colX}},
-							Type: prql.TypeFloat,
+							Args: []ir.CallArg{{Value: colX}},
+							Type: ir.TypeFloat,
 						},
 					},
 					{
 						Name:  "anyf",
-						Value: &prql.Call{Func: "std.any", Args: []prql.CallArg{{Value: colFlag}}, Type: prql.TypeBool},
+						Value: &ir.Call{Func: "std.any", Args: []ir.CallArg{{Value: colFlag}}, Type: ir.TypeBool},
 					},
 					{
 						Name:  "allf",
-						Value: &prql.Call{Func: "std.all", Args: []prql.CallArg{{Value: colFlag}}, Type: prql.TypeBool},
+						Value: &ir.Call{Func: "std.all", Args: []ir.CallArg{{Value: colFlag}}, Type: ir.TypeBool},
 					},
 					{
 						Name: "arr",
-						Value: &prql.Call{
+						Value: &ir.Call{
 							Func: "std.concat_array",
-							Args: []prql.CallArg{{Value: colX}},
-							Type: prql.TypeJSON,
+							Args: []ir.CallArg{{Value: colX}},
+							Type: ir.TypeJSON,
 						},
 					},
 					{
 						Name:  "fst",
-						Value: &prql.Call{Func: "std.first", Args: []prql.CallArg{{Value: colX}}, Type: prql.TypeInt},
+						Value: &ir.Call{Func: "std.first", Args: []ir.CallArg{{Value: colX}}, Type: ir.TypeInt},
 					},
 					{
 						Name:  "lst",
-						Value: &prql.Call{Func: "std.last", Args: []prql.CallArg{{Value: colX}}, Type: prql.TypeInt},
+						Value: &ir.Call{Func: "std.last", Args: []ir.CallArg{{Value: colX}}, Type: ir.TypeInt},
 					},
 				},
 			},
@@ -260,34 +261,34 @@ func TestExecWindow_FrameRowsAndAllAggregates(t *testing.T) {
 
 	// Out-of-bounds positive frame: rows:1..2 on last row -> empty frame (cnt=0, sm=NULL, fst=NULL, lst=NULL).
 	p1, p2 := 1.0, 2.0
-	pOOB := &prql.Pipeline{
-		Relation: &prql.Relation{Columns: cols, Rows: rows},
-		Columns: append(append([]prql.Column(nil), cols...),
-			prql.Column{Name: "cnt", Type: prql.TypeInt},
-			prql.Column{Name: "sm", Type: prql.TypeInt},
-			prql.Column{Name: "fst", Type: prql.TypeInt},
-			prql.Column{Name: "lst", Type: prql.TypeInt},
+	pOOB := &ir.Pipeline{
+		Relation: &ir.Relation{Columns: cols, Rows: rows},
+		Columns: append(append([]ir.Column(nil), cols...),
+			ir.Column{Name: "cnt", Type: ir.TypeInt},
+			ir.Column{Name: "sm", Type: ir.TypeInt},
+			ir.Column{Name: "fst", Type: ir.TypeInt},
+			ir.Column{Name: "lst", Type: ir.TypeInt},
 		),
-		Transforms: []prql.Transform{
-			&prql.Window{
-				Order: []prql.SortField{{Expr: &prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt}}},
-				Frame: &prql.WindowFrame{Kind: prql.FrameRows, Start: &p1, End: &p2},
-				Assignments: []prql.Assignment{
+		Transforms: []ir.Transform{
+			&ir.Window{
+				Order: []ir.SortField{{Expr: &ir.ColumnRef{Index: 0, Name: "id", Type: ir.TypeInt}}},
+				Frame: &ir.WindowFrame{Kind: ir.FrameRows, Start: &p1, End: &p2},
+				Assignments: []ir.Assignment{
 					{
 						Name:  "cnt",
-						Value: &prql.Call{Func: "std.count", Args: []prql.CallArg{{Value: colX}}, Type: prql.TypeInt},
+						Value: &ir.Call{Func: "std.count", Args: []ir.CallArg{{Value: colX}}, Type: ir.TypeInt},
 					},
 					{
 						Name:  "sm",
-						Value: &prql.Call{Func: "std.sum", Args: []prql.CallArg{{Value: colX}}, Type: prql.TypeInt},
+						Value: &ir.Call{Func: "std.sum", Args: []ir.CallArg{{Value: colX}}, Type: ir.TypeInt},
 					},
 					{
 						Name:  "fst",
-						Value: &prql.Call{Func: "std.first", Args: []prql.CallArg{{Value: colX}}, Type: prql.TypeInt},
+						Value: &ir.Call{Func: "std.first", Args: []ir.CallArg{{Value: colX}}, Type: ir.TypeInt},
 					},
 					{
 						Name:  "lst",
-						Value: &prql.Call{Func: "std.last", Args: []prql.CallArg{{Value: colX}}, Type: prql.TypeInt},
+						Value: &ir.Call{Func: "std.last", Args: []ir.CallArg{{Value: colX}}, Type: ir.TypeInt},
 					},
 				},
 			},
@@ -302,15 +303,15 @@ func TestExecWindow_FrameRowsAndAllAggregates(t *testing.T) {
 
 func TestExecWindow_FrameRangePeersNullsAndDesc(t *testing.T) {
 	cat := buildExecTestDB(t, 64*4096, 0, false).cat
-	cols := []prql.Column{
-		{Name: "k", Type: prql.TypeFloat},
-		{Name: "v", Type: prql.TypeInt},
+	cols := []ir.Column{
+		{Name: "k", Type: ir.TypeFloat},
+		{Name: "v", Type: ir.TypeInt},
 	}
-	litF := func(f float64) prql.Expr { return &prql.Literal{Value: f, Type: prql.TypeFloat} }
-	litI := func(n int64) prql.Expr { return &prql.Literal{Value: n, Type: prql.TypeInt} }
-	litN := func() prql.Expr { return &prql.Literal{Value: nil, Type: prql.TypeNull} }
+	litF := func(f float64) ir.Expr { return &ir.Literal{Value: f, Type: ir.TypeFloat} }
+	litI := func(n int64) ir.Expr { return &ir.Literal{Value: n, Type: ir.TypeInt} }
+	litN := func() ir.Expr { return &ir.Literal{Value: nil, Type: ir.TypeNull} }
 
-	rows := [][]prql.Expr{
+	rows := [][]ir.Expr{
 		{litF(1.0), litI(10)},
 		{litF(2.0), litI(20)},
 		{litF(2.0), litI(30)},
@@ -320,22 +321,22 @@ func TestExecWindow_FrameRangePeersNullsAndDesc(t *testing.T) {
 	}
 	// ASC range:-1..1 (both Start and End non-zero, exercising searchRangeLower + searchRangeUpper):
 	sM1, e0, sP1 := -1.0, 0.0, 1.0
-	pAscRange := &prql.Pipeline{
-		Relation: &prql.Relation{Columns: cols, Rows: rows},
-		Columns:  append(append([]prql.Column(nil), cols...), prql.Column{Name: "sm", Type: prql.TypeInt}),
-		Transforms: []prql.Transform{
-			&prql.Window{
-				Order: []prql.SortField{
-					{Expr: &prql.ColumnRef{Index: 0, Name: "k", Type: prql.TypeFloat}, Desc: false},
+	pAscRange := &ir.Pipeline{
+		Relation: &ir.Relation{Columns: cols, Rows: rows},
+		Columns:  append(append([]ir.Column(nil), cols...), ir.Column{Name: "sm", Type: ir.TypeInt}),
+		Transforms: []ir.Transform{
+			&ir.Window{
+				Order: []ir.SortField{
+					{Expr: &ir.ColumnRef{Index: 0, Name: "k", Type: ir.TypeFloat}, Desc: false},
 				},
-				Frame: &prql.WindowFrame{Kind: prql.FrameRange, Start: &sM1, End: &sP1},
-				Assignments: []prql.Assignment{
+				Frame: &ir.WindowFrame{Kind: ir.FrameRange, Start: &sM1, End: &sP1},
+				Assignments: []ir.Assignment{
 					{
 						Name: "sm",
-						Value: &prql.Call{
+						Value: &ir.Call{
 							Func: "std.sum",
-							Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Name: "v", Type: prql.TypeInt}}},
-							Type: prql.TypeInt,
+							Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Name: "v", Type: ir.TypeInt}}},
+							Type: ir.TypeInt,
 						},
 					},
 				},
@@ -356,22 +357,22 @@ func TestExecWindow_FrameRangePeersNullsAndDesc(t *testing.T) {
 	// k=2.0 -> [1.0, 2.0, 2.0] -> sum=60 (both peers included!)
 	// k=5.0 -> [5.0] -> sum=50
 	// k=NULL -> [NULL, NULL] -> sum=300 (NULL only matches NULL peers!)
-	pAsc := &prql.Pipeline{
-		Relation: &prql.Relation{Columns: cols, Rows: rows},
-		Columns:  append(append([]prql.Column(nil), cols...), prql.Column{Name: "sm", Type: prql.TypeInt}),
-		Transforms: []prql.Transform{
-			&prql.Window{
-				Order: []prql.SortField{
-					{Expr: &prql.ColumnRef{Index: 0, Name: "k", Type: prql.TypeFloat}, Desc: false},
+	pAsc := &ir.Pipeline{
+		Relation: &ir.Relation{Columns: cols, Rows: rows},
+		Columns:  append(append([]ir.Column(nil), cols...), ir.Column{Name: "sm", Type: ir.TypeInt}),
+		Transforms: []ir.Transform{
+			&ir.Window{
+				Order: []ir.SortField{
+					{Expr: &ir.ColumnRef{Index: 0, Name: "k", Type: ir.TypeFloat}, Desc: false},
 				},
-				Frame: &prql.WindowFrame{Kind: prql.FrameRange, Start: &sM1, End: &e0},
-				Assignments: []prql.Assignment{
+				Frame: &ir.WindowFrame{Kind: ir.FrameRange, Start: &sM1, End: &e0},
+				Assignments: []ir.Assignment{
 					{
 						Name: "sm",
-						Value: &prql.Call{
+						Value: &ir.Call{
 							Func: "std.sum",
-							Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Name: "v", Type: prql.TypeInt}}},
-							Type: prql.TypeInt,
+							Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Name: "v", Type: ir.TypeInt}}},
+							Type: ir.TypeInt,
 						},
 					},
 				},
@@ -391,20 +392,20 @@ func TestExecWindow_FrameRangePeersNullsAndDesc(t *testing.T) {
 	// k=2.0 -> [2.0, 2.0] -> 50 (5.0 is 3 away)
 	// k=1.0 -> [2.0, 2.0, 1.0] -> 60 (1.0+1 = 2.0)
 	// k=NULL -> [NULL, NULL] -> 300
-	pDesc := &prql.Pipeline{
-		Relation: &prql.Relation{Columns: cols, Rows: rows},
-		Columns:  append(append([]prql.Column(nil), cols...), prql.Column{Name: "sm", Type: prql.TypeInt}),
-		Transforms: []prql.Transform{
-			&prql.Window{
-				Order: []prql.SortField{{Expr: &prql.ColumnRef{Index: 0, Name: "k", Type: prql.TypeFloat}, Desc: true}},
-				Frame: &prql.WindowFrame{Kind: prql.FrameRange, Start: &sM1, End: &e0},
-				Assignments: []prql.Assignment{
+	pDesc := &ir.Pipeline{
+		Relation: &ir.Relation{Columns: cols, Rows: rows},
+		Columns:  append(append([]ir.Column(nil), cols...), ir.Column{Name: "sm", Type: ir.TypeInt}),
+		Transforms: []ir.Transform{
+			&ir.Window{
+				Order: []ir.SortField{{Expr: &ir.ColumnRef{Index: 0, Name: "k", Type: ir.TypeFloat}, Desc: true}},
+				Frame: &ir.WindowFrame{Kind: ir.FrameRange, Start: &sM1, End: &e0},
+				Assignments: []ir.Assignment{
 					{
 						Name: "sm",
-						Value: &prql.Call{
+						Value: &ir.Call{
 							Func: "std.sum",
-							Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Name: "v", Type: prql.TypeInt}}},
-							Type: prql.TypeInt,
+							Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Name: "v", Type: ir.TypeInt}}},
+							Type: ir.TypeInt,
 						},
 					},
 				},
@@ -420,27 +421,27 @@ func TestExecWindow_FrameRangePeersNullsAndDesc(t *testing.T) {
 	}
 
 	// expanding:true (rows:..0) and Date FrameRange (range:-2..0 days).
-	dCols := []prql.Column{{Name: "d", Type: prql.TypeDate}, {Name: "v", Type: prql.TypeInt}}
-	dRows := [][]prql.Expr{
-		{&prql.Literal{Value: int32(10), Type: prql.TypeDate}, litI(1)},
-		{&prql.Literal{Value: int32(12), Type: prql.TypeDate}, litI(2)},
-		{&prql.Literal{Value: int32(15), Type: prql.TypeDate}, litI(4)},
+	dCols := []ir.Column{{Name: "d", Type: ir.TypeDate}, {Name: "v", Type: ir.TypeInt}}
+	dRows := [][]ir.Expr{
+		{&ir.Literal{Value: int32(10), Type: ir.TypeDate}, litI(1)},
+		{&ir.Literal{Value: int32(12), Type: ir.TypeDate}, litI(2)},
+		{&ir.Literal{Value: int32(15), Type: ir.TypeDate}, litI(4)},
 	}
 	sM2 := -2.0
-	pDate := &prql.Pipeline{
-		Relation: &prql.Relation{Columns: dCols, Rows: dRows},
-		Columns:  append(append([]prql.Column(nil), dCols...), prql.Column{Name: "sm", Type: prql.TypeInt}),
-		Transforms: []prql.Transform{
-			&prql.Window{
-				Order: []prql.SortField{{Expr: &prql.ColumnRef{Index: 0, Name: "d", Type: prql.TypeDate}}},
-				Frame: &prql.WindowFrame{Kind: prql.FrameRange, Start: &sM2, End: &e0},
-				Assignments: []prql.Assignment{
+	pDate := &ir.Pipeline{
+		Relation: &ir.Relation{Columns: dCols, Rows: dRows},
+		Columns:  append(append([]ir.Column(nil), dCols...), ir.Column{Name: "sm", Type: ir.TypeInt}),
+		Transforms: []ir.Transform{
+			&ir.Window{
+				Order: []ir.SortField{{Expr: &ir.ColumnRef{Index: 0, Name: "d", Type: ir.TypeDate}}},
+				Frame: &ir.WindowFrame{Kind: ir.FrameRange, Start: &sM2, End: &e0},
+				Assignments: []ir.Assignment{
 					{
 						Name: "sm",
-						Value: &prql.Call{
+						Value: &ir.Call{
 							Func: "std.sum",
-							Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Name: "v", Type: prql.TypeInt}}},
-							Type: prql.TypeInt,
+							Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Name: "v", Type: ir.TypeInt}}},
+							Type: ir.TypeInt,
 						},
 					},
 				},
@@ -452,20 +453,20 @@ func TestExecWindow_FrameRangePeersNullsAndDesc(t *testing.T) {
 		t.Fatalf("Date FrameRange sums = %+v, want [1, 3, 4]", gotDate)
 	}
 
-	pExp := &prql.Pipeline{
-		Relation: &prql.Relation{Columns: dCols, Rows: dRows},
-		Columns:  append(append([]prql.Column(nil), dCols...), prql.Column{Name: "sm", Type: prql.TypeInt}),
-		Transforms: []prql.Transform{
-			&prql.Window{
-				Order: []prql.SortField{{Expr: &prql.ColumnRef{Index: 0, Name: "d", Type: prql.TypeDate}}},
-				Frame: &prql.WindowFrame{Kind: prql.FrameRows, Start: nil, End: &e0},
-				Assignments: []prql.Assignment{
+	pExp := &ir.Pipeline{
+		Relation: &ir.Relation{Columns: dCols, Rows: dRows},
+		Columns:  append(append([]ir.Column(nil), dCols...), ir.Column{Name: "sm", Type: ir.TypeInt}),
+		Transforms: []ir.Transform{
+			&ir.Window{
+				Order: []ir.SortField{{Expr: &ir.ColumnRef{Index: 0, Name: "d", Type: ir.TypeDate}}},
+				Frame: &ir.WindowFrame{Kind: ir.FrameRows, Start: nil, End: &e0},
+				Assignments: []ir.Assignment{
 					{
 						Name: "sm",
-						Value: &prql.Call{
+						Value: &ir.Call{
 							Func: "std.sum",
-							Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Name: "v", Type: prql.TypeInt}}},
-							Type: prql.TypeInt,
+							Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Name: "v", Type: ir.TypeInt}}},
+							Type: ir.TypeInt,
 						},
 					},
 				},
@@ -520,47 +521,47 @@ func TestExecSetOp_AppendAndByNameStreaming(t *testing.T) {
 	}
 
 	// append by:name with missing columns (NULL) and int -> float widening.
-	pByName := &prql.Pipeline{
-		Relation: &prql.Relation{
-			Columns: []prql.Column{
-				{Name: "id", Type: prql.TypeInt},
-				{Name: "v", Type: prql.TypeInt},
+	pByName := &ir.Pipeline{
+		Relation: &ir.Relation{
+			Columns: []ir.Column{
+				{Name: "id", Type: ir.TypeInt},
+				{Name: "v", Type: ir.TypeInt},
 			},
-			Rows: [][]prql.Expr{
+			Rows: [][]ir.Expr{
 				{
-					&prql.Literal{Value: int64(1), Type: prql.TypeInt},
-					&prql.Literal{Value: int64(10), Type: prql.TypeInt},
+					&ir.Literal{Value: int64(1), Type: ir.TypeInt},
+					&ir.Literal{Value: int64(10), Type: ir.TypeInt},
 				},
 			},
 		},
-		Columns: []prql.Column{
-			{Name: "id", Type: prql.TypeInt},
-			{Name: "v", Type: prql.TypeFloat},
-			{Name: "extra", Type: prql.TypeText},
+		Columns: []ir.Column{
+			{Name: "id", Type: ir.TypeInt},
+			{Name: "v", Type: ir.TypeFloat},
+			{Name: "extra", Type: ir.TypeText},
 		},
-		Transforms: []prql.Transform{
-			&prql.SetOp{
+		Transforms: []ir.Transform{
+			&ir.SetOp{
 				Kind:   "append",
 				ByName: true,
-				Relation: &prql.Pipeline{
-					Relation: &prql.Relation{
-						Columns: []prql.Column{
-							{Name: "extra", Type: prql.TypeText},
-							{Name: "v", Type: prql.TypeFloat},
-							{Name: "id", Type: prql.TypeInt},
+				Relation: &ir.Pipeline{
+					Relation: &ir.Relation{
+						Columns: []ir.Column{
+							{Name: "extra", Type: ir.TypeText},
+							{Name: "v", Type: ir.TypeFloat},
+							{Name: "id", Type: ir.TypeInt},
 						},
-						Rows: [][]prql.Expr{
+						Rows: [][]ir.Expr{
 							{
-								&prql.Literal{Value: "hi", Type: prql.TypeText},
-								&prql.Literal{Value: 2.5, Type: prql.TypeFloat},
-								&prql.Literal{Value: int64(2), Type: prql.TypeInt},
+								&ir.Literal{Value: "hi", Type: ir.TypeText},
+								&ir.Literal{Value: 2.5, Type: ir.TypeFloat},
+								&ir.Literal{Value: int64(2), Type: ir.TypeInt},
 							},
 						},
 					},
-					Columns: []prql.Column{
-						{Name: "extra", Type: prql.TypeText},
-						{Name: "v", Type: prql.TypeFloat},
-						{Name: "id", Type: prql.TypeInt},
+					Columns: []ir.Column{
+						{Name: "extra", Type: ir.TypeText},
+						{Name: "v", Type: ir.TypeFloat},
+						{Name: "id", Type: ir.TypeInt},
 					},
 				},
 			},
@@ -580,13 +581,13 @@ func TestExecSetOp_AppendAndByNameStreaming(t *testing.T) {
 
 func TestExecSetOp_RemoveAndIntersectMultiset(t *testing.T) {
 	cat := buildExecTestDB(t, 64*4096, 0, false).cat
-	colsI := []prql.Column{{Name: "x", Type: prql.TypeInt}}
-	colsF := []prql.Column{{Name: "x", Type: prql.TypeFloat}}
-	litI := func(n int64) prql.Expr { return &prql.Literal{Value: n, Type: prql.TypeInt} }
-	litF := func(f float64) prql.Expr { return &prql.Literal{Value: f, Type: prql.TypeFloat} }
-	litN := func() prql.Expr { return &prql.Literal{Value: nil, Type: prql.TypeNull} }
+	colsI := []ir.Column{{Name: "x", Type: ir.TypeInt}}
+	colsF := []ir.Column{{Name: "x", Type: ir.TypeFloat}}
+	litI := func(n int64) ir.Expr { return &ir.Literal{Value: n, Type: ir.TypeInt} }
+	litF := func(f float64) ir.Expr { return &ir.Literal{Value: f, Type: ir.TypeFloat} }
+	litN := func() ir.Expr { return &ir.Literal{Value: nil, Type: ir.TypeNull} }
 
-	leftRows := [][]prql.Expr{
+	leftRows := [][]ir.Expr{
 		{litI(1)},
 		{litI(1)},
 		{litI(1)},
@@ -594,7 +595,7 @@ func TestExecSetOp_RemoveAndIntersectMultiset(t *testing.T) {
 		{litN()},
 		{litN()},
 	}
-	rightRows := [][]prql.Expr{
+	rightRows := [][]ir.Expr{
 		{litF(1.0)},
 		{litF(1.0)},
 		{litF(3.0)},
@@ -602,14 +603,14 @@ func TestExecSetOp_RemoveAndIntersectMultiset(t *testing.T) {
 	}
 
 	// Remove: [1,1,1,2,NULL,NULL] EXCEPT ALL [1.0,1.0,3.0,NULL] -> [1.0, 2.0, NULL]
-	pRem := &prql.Pipeline{
-		Relation: &prql.Relation{Columns: colsI, Rows: leftRows},
+	pRem := &ir.Pipeline{
+		Relation: &ir.Relation{Columns: colsI, Rows: leftRows},
 		Columns:  colsF,
-		Transforms: []prql.Transform{
-			&prql.SetOp{
+		Transforms: []ir.Transform{
+			&ir.SetOp{
 				Kind: "remove",
-				Relation: &prql.Pipeline{
-					Relation: &prql.Relation{Columns: colsF, Rows: rightRows},
+				Relation: &ir.Pipeline{
+					Relation: &ir.Relation{Columns: colsF, Rows: rightRows},
 					Columns:  colsF,
 				},
 			},
@@ -621,14 +622,14 @@ func TestExecSetOp_RemoveAndIntersectMultiset(t *testing.T) {
 	}
 
 	// Intersect: [1,1,1,2,NULL,NULL] INTERSECT ALL [1.0,1.0,3.0,NULL] -> [1.0, 1.0, NULL]
-	pInt := &prql.Pipeline{
-		Relation: &prql.Relation{Columns: colsI, Rows: leftRows},
+	pInt := &ir.Pipeline{
+		Relation: &ir.Relation{Columns: colsI, Rows: leftRows},
 		Columns:  colsF,
-		Transforms: []prql.Transform{
-			&prql.SetOp{
+		Transforms: []ir.Transform{
+			&ir.SetOp{
 				Kind: "intersect",
-				Relation: &prql.Pipeline{
-					Relation: &prql.Relation{Columns: colsF, Rows: rightRows},
+				Relation: &ir.Pipeline{
+					Relation: &ir.Relation{Columns: colsF, Rows: rightRows},
 					Columns:  colsF,
 				},
 			},
@@ -642,19 +643,19 @@ func TestExecSetOp_RemoveAndIntersectMultiset(t *testing.T) {
 	// -0.0 == +0.0 and NaN == NaN multiset matching.
 	negZero := math.Copysign(0, -1)
 	nanVal := math.NaN()
-	pFloat := &prql.Pipeline{
-		Relation: &prql.Relation{
+	pFloat := &ir.Pipeline{
+		Relation: &ir.Relation{
 			Columns: colsF,
-			Rows:    [][]prql.Expr{{litF(negZero)}, {litF(nanVal)}, {litF(nanVal)}},
+			Rows:    [][]ir.Expr{{litF(negZero)}, {litF(nanVal)}, {litF(nanVal)}},
 		},
 		Columns: colsF,
-		Transforms: []prql.Transform{
-			&prql.SetOp{
+		Transforms: []ir.Transform{
+			&ir.SetOp{
 				Kind: "remove",
-				Relation: &prql.Pipeline{
-					Relation: &prql.Relation{
+				Relation: &ir.Pipeline{
+					Relation: &ir.Relation{
 						Columns: colsF,
-						Rows:    [][]prql.Expr{{litF(+0.0)}, {litF(nanVal)}},
+						Rows:    [][]ir.Expr{{litF(+0.0)}, {litF(nanVal)}},
 					},
 					Columns: colsF,
 				},

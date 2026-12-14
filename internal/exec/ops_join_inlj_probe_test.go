@@ -13,6 +13,7 @@ import (
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -56,11 +57,11 @@ func buildRangeINLJExecDB(t *testing.T, cacheSizeBytes int64, numItems, numProbe
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "cat", Type: prql.TypeText, Nullable: true},
-			{Name: "cc", Type: prql.TypeInt, Nullable: true},
-			{Name: "score", Type: prql.TypeFloat, Nullable: true},
-			{Name: "note", Type: prql.TypeText, Nullable: true},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "cat", Type: ir.TypeText, Nullable: true},
+			{Name: "cc", Type: ir.TypeInt, Nullable: true},
+			{Name: "score", Type: ir.TypeFloat, Nullable: true},
+			{Name: "note", Type: ir.TypeText, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -87,12 +88,12 @@ func buildRangeINLJExecDB(t *testing.T, cacheSizeBytes int64, numItems, numProbe
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "lo", Type: prql.TypeInt, Nullable: true},
-			{Name: "hi", Type: prql.TypeInt, Nullable: true},
-			{Name: "flo", Type: prql.TypeFloat, Nullable: true},
-			{Name: "cat", Type: prql.TypeText, Nullable: true},
-			{Name: "txt", Type: prql.TypeText, Nullable: true},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "lo", Type: ir.TypeInt, Nullable: true},
+			{Name: "hi", Type: ir.TypeInt, Nullable: true},
+			{Name: "flo", Type: ir.TypeFloat, Nullable: true},
+			{Name: "cat", Type: ir.TypeText, Nullable: true},
+			{Name: "txt", Type: ir.TypeText, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatal(err)

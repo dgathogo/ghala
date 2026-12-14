@@ -18,6 +18,7 @@ import (
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/valcmp"
@@ -26,7 +27,7 @@ import (
 
 type execPlanFolder struct{}
 
-func (execPlanFolder) FoldConst(expr prql.Expr) (record.Value, bool, error) {
+func (execPlanFolder) FoldConst(expr ir.Expr) (record.Value, bool, error) {
 	return exec.FoldConstant(expr)
 }
 
@@ -105,13 +106,13 @@ func buildExecTestDB(t *testing.T, cacheSizeBytes int64, numUsers int, toastBody
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "bio", Type: prql.TypeText, Nullable: true},
-			{Name: "age", Type: prql.TypeInt, Nullable: false},
-			{Name: "avatar", Type: prql.TypeBlob, Nullable: true},
-			{Name: "email", Type: prql.TypeText, Nullable: false, Unique: true},
-			{Name: "org_id", Type: prql.TypeInt, Nullable: false},
-			{Name: "score", Type: prql.TypeFloat, Nullable: true},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "bio", Type: ir.TypeText, Nullable: true},
+			{Name: "age", Type: ir.TypeInt, Nullable: false},
+			{Name: "avatar", Type: ir.TypeBlob, Nullable: true},
+			{Name: "email", Type: ir.TypeText, Nullable: false, Unique: true},
+			{Name: "org_id", Type: ir.TypeInt, Nullable: false},
+			{Name: "score", Type: ir.TypeFloat, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable users: %v", err)
@@ -150,9 +151,9 @@ func buildExecTestDB(t *testing.T, cacheSizeBytes int64, numUsers int, toastBody
 		ClusteredPK: false,
 		PKColumns:   []string{"tenant", "code"},
 		Columns: []catalog.ColumnDef{
-			{Name: "tenant", Type: prql.TypeText, Nullable: false},
-			{Name: "code", Type: prql.TypeInt, Nullable: false},
-			{Name: "note", Type: prql.TypeText, Nullable: true},
+			{Name: "tenant", Type: ir.TypeText, Nullable: false},
+			{Name: "code", Type: ir.TypeInt, Nullable: false},
+			{Name: "note", Type: ir.TypeText, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable items: %v", err)
@@ -1055,13 +1056,13 @@ func TestExec_EdgeCasesAndMultiBatch(t *testing.T) {
 	}
 
 	// 2. Values > DefaultBatchSize (1050 rows) & 0-row Values.
-	relRows := make([][]prql.Expr, 1050)
+	relRows := make([][]ir.Expr, 1050)
 	for i := range relRows {
-		relRows[i] = []prql.Expr{&prql.Literal{Value: int64(i + 1), Type: prql.TypeInt}}
+		relRows[i] = []ir.Expr{&ir.Literal{Value: int64(i + 1), Type: ir.TypeInt}}
 	}
-	pBigVal := &prql.Pipeline{
-		Relation: &prql.Relation{
-			Columns: []prql.Column{{Name: "n", Type: prql.TypeInt}},
+	pBigVal := &ir.Pipeline{
+		Relation: &ir.Relation{
+			Columns: []ir.Column{{Name: "n", Type: ir.TypeInt}},
 			Rows:    relRows,
 		},
 	}
@@ -1085,9 +1086,9 @@ func TestExec_EdgeCasesAndMultiBatch(t *testing.T) {
 		t.Fatalf("big Values ChunksOut=%d, want 2", opBigVal.Stats().ChunksOut)
 	}
 
-	pZeroVal := &prql.Pipeline{
-		Relation: &prql.Relation{
-			Columns: []prql.Column{{Name: "n", Type: prql.TypeInt}},
+	pZeroVal := &ir.Pipeline{
+		Relation: &ir.Relation{
+			Columns: []ir.Column{{Name: "n", Type: ir.TypeInt}},
 			Rows:    nil,
 		},
 	}
@@ -1327,9 +1328,9 @@ func TestExec_LongIndexBoundsAndDynamicRebind(t *testing.T) {
 		_ = cb.AddTable(catalog.TableDef{
 			Name: "docs", RootPageID: tblRoot, ClusteredPK: true, PKColumns: []string{"id"},
 			Columns: []catalog.ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-				{Name: "org_id", Type: prql.TypeInt, Nullable: false},
-				{Name: "email", Type: prql.TypeText, Nullable: false},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+				{Name: "org_id", Type: ir.TypeInt, Nullable: false},
+				{Name: "email", Type: ir.TypeText, Nullable: false},
 			},
 		})
 		_ = cb.AddIndex(catalog.IndexDef{
@@ -1457,12 +1458,12 @@ func TestExec_LongIndexBoundsAndDynamicRebind(t *testing.T) {
 			t.Fatalf("null-first Values = %v, want [NULL, 5]", gotNullFirst)
 		}
 
-		pMixNum := &prql.Pipeline{
-			Relation: &prql.Relation{
-				Columns: []prql.Column{{Name: "a", Type: prql.TypeUnknown}},
-				Rows: [][]prql.Expr{
-					{&prql.Literal{Value: int64(1), Type: prql.TypeInt}},
-					{&prql.Literal{Value: float64(2.5), Type: prql.TypeFloat}},
+		pMixNum := &ir.Pipeline{
+			Relation: &ir.Relation{
+				Columns: []ir.Column{{Name: "a", Type: ir.TypeUnknown}},
+				Rows: [][]ir.Expr{
+					{&ir.Literal{Value: int64(1), Type: ir.TypeInt}},
+					{&ir.Literal{Value: float64(2.5), Type: ir.TypeFloat}},
 				},
 			},
 		}
@@ -1484,20 +1485,20 @@ func TestExec_LongIndexBoundsAndDynamicRebind(t *testing.T) {
 
 func TestExec_CrossBatchTypesAndEscapedBlobIndex(t *testing.T) {
 	t.Run("multibatch_null_then_int_sort_topn", func(t *testing.T) {
-		rows := make([][]prql.Expr, exec.DefaultBatchSize+1)
+		rows := make([][]ir.Expr, exec.DefaultBatchSize+1)
 		for i := range exec.DefaultBatchSize {
-			rows[i] = []prql.Expr{&prql.Literal{Value: nil, Type: prql.TypeNull}}
+			rows[i] = []ir.Expr{&ir.Literal{Value: nil, Type: ir.TypeNull}}
 		}
-		rows[exec.DefaultBatchSize] = []prql.Expr{&prql.Literal{Value: int64(42), Type: prql.TypeInt}}
+		rows[exec.DefaultBatchSize] = []ir.Expr{&ir.Literal{Value: int64(42), Type: ir.TypeInt}}
 
 		// Sort over 1024 NULLs in batch 0 + int 42 in batch 1.
-		pSort := &prql.Pipeline{
-			Relation: &prql.Relation{
-				Columns: []prql.Column{{Name: "a", Type: prql.TypeUnknown}},
+		pSort := &ir.Pipeline{
+			Relation: &ir.Relation{
+				Columns: []ir.Column{{Name: "a", Type: ir.TypeUnknown}},
 				Rows:    rows,
 			},
-			Transforms: []prql.Transform{
-				&prql.Sort{Fields: []prql.SortField{{Expr: &prql.ColumnRef{Index: 0, Name: "a"}}}},
+			Transforms: []ir.Transform{
+				&ir.Sort{Fields: []ir.SortField{{Expr: &ir.ColumnRef{Index: 0, Name: "a"}}}},
 			},
 		}
 		physSort, err := plan.OptimizeQuery(pSort, plan.OptimizeOptions{})
@@ -1518,11 +1519,11 @@ func TestExec_CrossBatchTypesAndEscapedBlobIndex(t *testing.T) {
 		}
 
 		// TopN over 1024 NULLs in batch 0 + int 42 in batch 1.
-		pTopN := &prql.Pipeline{
+		pTopN := &ir.Pipeline{
 			Relation: pSort.Relation,
-			Transforms: []prql.Transform{
-				&prql.Sort{Fields: []prql.SortField{{Expr: &prql.ColumnRef{Index: 0, Name: "a"}}}},
-				&prql.Take{End: &prql.Literal{Value: int64(1), Type: prql.TypeInt}},
+			Transforms: []ir.Transform{
+				&ir.Sort{Fields: []ir.SortField{{Expr: &ir.ColumnRef{Index: 0, Name: "a"}}}},
+				&ir.Take{End: &ir.Literal{Value: int64(1), Type: ir.TypeInt}},
 			},
 		}
 		physTopN, err := plan.OptimizeQuery(pTopN, plan.OptimizeOptions{})
@@ -1544,20 +1545,20 @@ func TestExec_CrossBatchTypesAndEscapedBlobIndex(t *testing.T) {
 	})
 
 	t.Run("multibatch_int_then_float_sort_topn", func(t *testing.T) {
-		rows := make([][]prql.Expr, exec.DefaultBatchSize+1)
+		rows := make([][]ir.Expr, exec.DefaultBatchSize+1)
 		for i := range exec.DefaultBatchSize {
-			rows[i] = []prql.Expr{&prql.Literal{Value: int64(i + 10), Type: prql.TypeInt}}
+			rows[i] = []ir.Expr{&ir.Literal{Value: int64(i + 10), Type: ir.TypeInt}}
 		}
-		rows[exec.DefaultBatchSize] = []prql.Expr{&prql.Literal{Value: float64(2.5), Type: prql.TypeFloat}}
+		rows[exec.DefaultBatchSize] = []ir.Expr{&ir.Literal{Value: float64(2.5), Type: ir.TypeFloat}}
 
-		pTopN := &prql.Pipeline{
-			Relation: &prql.Relation{
-				Columns: []prql.Column{{Name: "a", Type: prql.TypeUnknown}},
+		pTopN := &ir.Pipeline{
+			Relation: &ir.Relation{
+				Columns: []ir.Column{{Name: "a", Type: ir.TypeUnknown}},
 				Rows:    rows,
 			},
-			Transforms: []prql.Transform{
-				&prql.Sort{Fields: []prql.SortField{{Expr: &prql.ColumnRef{Index: 0, Name: "a"}}}},
-				&prql.Take{End: &prql.Literal{Value: int64(2), Type: prql.TypeInt}},
+			Transforms: []ir.Transform{
+				&ir.Sort{Fields: []ir.SortField{{Expr: &ir.ColumnRef{Index: 0, Name: "a"}}}},
+				&ir.Take{End: &ir.Literal{Value: int64(2), Type: ir.TypeInt}},
 			},
 		}
 		physTopN, err := plan.OptimizeQuery(pTopN, plan.OptimizeOptions{})
@@ -1579,15 +1580,15 @@ func TestExec_CrossBatchTypesAndEscapedBlobIndex(t *testing.T) {
 	})
 
 	t.Run("multibatch_genuine_bool_then_int_rejected", func(t *testing.T) {
-		rows := make([][]prql.Expr, exec.DefaultBatchSize+1)
+		rows := make([][]ir.Expr, exec.DefaultBatchSize+1)
 		for i := range exec.DefaultBatchSize {
-			rows[i] = []prql.Expr{&prql.Literal{Value: false, Type: prql.TypeBool}}
+			rows[i] = []ir.Expr{&ir.Literal{Value: false, Type: ir.TypeBool}}
 		}
-		rows[exec.DefaultBatchSize] = []prql.Expr{&prql.Literal{Value: int64(42), Type: prql.TypeInt}}
+		rows[exec.DefaultBatchSize] = []ir.Expr{&ir.Literal{Value: int64(42), Type: ir.TypeInt}}
 
-		p := &prql.Pipeline{
-			Relation: &prql.Relation{
-				Columns: []prql.Column{{Name: "a", Type: prql.TypeUnknown}},
+		p := &ir.Pipeline{
+			Relation: &ir.Relation{
+				Columns: []ir.Column{{Name: "a", Type: ir.TypeUnknown}},
 				Rows:    rows,
 			},
 		}
@@ -1637,8 +1638,8 @@ func TestExec_CrossBatchTypesAndEscapedBlobIndex(t *testing.T) {
 		_ = b.AddTable(catalog.TableDef{
 			Name: "blobs", RootPageID: tblRoot, ClusteredPK: true, PKColumns: []string{"id"},
 			Columns: []catalog.ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-				{Name: "payload", Type: prql.TypeBlob, Nullable: false},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+				{Name: "payload", Type: ir.TypeBlob, Nullable: false},
 			},
 		})
 		_ = b.AddIndex(catalog.IndexDef{
@@ -1688,19 +1689,19 @@ func TestExec_CrossBatchTypesAndEscapedBlobIndex(t *testing.T) {
 
 		// 950 zero bytes + 0x05 -> > 1900 escaped bytes; truncates to 948 zero bytes so row 2 must be filtered out!
 		longZeroBlob := append(make([]byte, 950), 0x05)
-		pFwd := &prql.Pipeline{
+		pFwd := &ir.Pipeline{
 			Source: "blobs",
-			Transforms: []prql.Transform{
-				&prql.Filter{
-					Predicate: &prql.Binary{
+			Transforms: []ir.Transform{
+				&ir.Filter{
+					Predicate: &ir.Binary{
 						Op:    token.TokenGt,
-						Left:  &prql.ColumnRef{Index: 1, Name: "payload", Type: prql.TypeBlob},
-						Right: &prql.Param{Index: 1, Name: "1", Type: prql.TypeBlob},
-						Type:  prql.TypeBool,
+						Left:  &ir.ColumnRef{Index: 1, Name: "payload", Type: ir.TypeBlob},
+						Right: &ir.Param{Index: 1, Name: "1", Type: ir.TypeBlob},
+						Type:  ir.TypeBool,
 					},
 				},
-				&prql.Sort{
-					Fields: []prql.SortField{{Expr: &prql.ColumnRef{Index: 1, Name: "payload", Type: prql.TypeBlob}}},
+				&ir.Sort{
+					Fields: []ir.SortField{{Expr: &ir.ColumnRef{Index: 1, Name: "payload", Type: ir.TypeBlob}}},
 				},
 			},
 		}
@@ -1713,13 +1714,13 @@ func TestExec_CrossBatchTypesAndEscapedBlobIndex(t *testing.T) {
 			t.Fatalf("Build blob fwd: %v", err)
 		}
 
-		pRev := &prql.Pipeline{
+		pRev := &ir.Pipeline{
 			Source: "blobs",
-			Transforms: []prql.Transform{
+			Transforms: []ir.Transform{
 				pFwd.Transforms[0],
-				&prql.Sort{
-					Fields: []prql.SortField{
-						{Expr: &prql.ColumnRef{Index: 1, Name: "payload", Type: prql.TypeBlob}, Desc: true},
+				&ir.Sort{
+					Fields: []ir.SortField{
+						{Expr: &ir.ColumnRef{Index: 1, Name: "payload", Type: ir.TypeBlob}, Desc: true},
 					},
 				},
 			},
@@ -1774,11 +1775,11 @@ func TestExec_CrossBatchTypesAndEscapedBlobIndex(t *testing.T) {
 
 		physMaxOff := &plan.PhysicalPlan{
 			Root: &plan.PhysicalLimit{
-				Input:   &plan.PhysicalValues{Columns: []prql.Column{{Name: "id", Type: prql.TypeInt}}},
+				Input:   &plan.PhysicalValues{Columns: []ir.Column{{Name: "id", Type: ir.TypeInt}}},
 				Offset:  math.MaxInt64,
-				EndExpr: &prql.Literal{Value: int64(5), Type: prql.TypeInt},
+				EndExpr: &ir.Literal{Value: int64(5), Type: ir.TypeInt},
 			},
-			Schema: []prql.Column{{Name: "id", Type: prql.TypeInt}},
+			Schema: []ir.Column{{Name: "id", Type: ir.TypeInt}},
 		}
 		cpMaxOff, err := exec.Build(physMaxOff)
 		if err != nil {
@@ -1851,7 +1852,7 @@ func TestIndexOnlyScan_ZeroTableReadsAndLosslessDecode(t *testing.T) {
 	b := catalog.NewBuilder(1, page.ID(1))
 	if err := b.AddEnum(catalog.EnumDef{
 		Name: "Role",
-		Members: []prql.EnumMember{
+		Members: []ir.EnumMember{
 			{Name: "guest", Value: 0},
 			{Name: "admin", Value: 1},
 		},
@@ -1861,8 +1862,8 @@ func TestIndexOnlyScan_ZeroTableReadsAndLosslessDecode(t *testing.T) {
 	if err := b.AddType(catalog.CompositeDef{
 		Name: "Addr",
 		Fields: []catalog.CompositeFieldDef{
-			{FieldID: 1, Name: "city", Type: prql.TypeText},
-			{FieldID: 2, Name: "zip", Type: prql.TypeInt},
+			{FieldID: 1, Name: "city", Type: ir.TypeText},
+			{FieldID: 2, Name: "zip", Type: ir.TypeInt},
 		},
 	}); err != nil {
 		t.Fatalf("AddComposite: %v", err)
@@ -1873,13 +1874,13 @@ func TestIndexOnlyScan_ZeroTableReadsAndLosslessDecode(t *testing.T) {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "org_id", Type: prql.TypeInt, Nullable: false},
-			{Name: "email", Type: prql.TypeText, Nullable: false, Unique: true},
-			{Name: "score", Type: prql.TypeFloat, Nullable: true},
-			{Name: "role", Type: prql.TypeEnum, TypeName: "Role", Nullable: true},
-			{Name: "addr", Type: prql.TypeComposite, TypeName: "Addr", Nullable: true},
-			{Name: "bio", Type: prql.TypeText, Nullable: true},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "org_id", Type: ir.TypeInt, Nullable: false},
+			{Name: "email", Type: ir.TypeText, Nullable: false, Unique: true},
+			{Name: "score", Type: ir.TypeFloat, Nullable: true},
+			{Name: "role", Type: ir.TypeEnum, TypeName: "Role", Nullable: true},
+			{Name: "addr", Type: ir.TypeComposite, TypeName: "Addr", Nullable: true},
+			{Name: "bio", Type: ir.TypeText, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable: %v", err)
@@ -2201,8 +2202,8 @@ func TestExprAndCompositeIndexExecution(t *testing.T) {
 	if err := b.AddType(catalog.CompositeDef{
 		Name: "Location",
 		Fields: []catalog.CompositeFieldDef{
-			{FieldID: 1, Name: "city", Type: prql.TypeText},
-			{FieldID: 2, Name: "zip", Type: prql.TypeInt},
+			{FieldID: 1, Name: "city", Type: ir.TypeText},
+			{FieldID: 2, Name: "zip", Type: ir.TypeInt},
 		},
 	}); err != nil {
 		t.Fatalf("AddType: %v", err)
@@ -2213,11 +2214,11 @@ func TestExprAndCompositeIndexExecution(t *testing.T) {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "org_id", Type: prql.TypeInt, Nullable: false},
-			{Name: "name", Type: prql.TypeText, Nullable: false},
-			{Name: "location", Type: prql.TypeComposite, TypeName: "Location", Nullable: true},
-			{Name: "meta", Type: prql.TypeJSON, Nullable: true},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "org_id", Type: ir.TypeInt, Nullable: false},
+			{Name: "name", Type: ir.TypeText, Nullable: false},
+			{Name: "location", Type: ir.TypeComposite, TypeName: "Location", Nullable: true},
+			{Name: "meta", Type: ir.TypeJSON, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable: %v", err)
@@ -2237,7 +2238,7 @@ func TestExprAndCompositeIndexExecution(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Compile %q: %v", ddl, err)
 		}
-		ci := stmts[0].(*prql.CreateIndexStmt)
+		ci := stmts[0].(*ir.CreateIndexStmt)
 		keys := make([]catalog.IndexKeyDef, len(ci.Keys))
 		for j, k := range ci.Keys {
 			colName := k.Column
@@ -2596,9 +2597,9 @@ func TestDynamicJSONIndexAndParityExecution(t *testing.T) {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "name", Type: prql.TypeText, Nullable: false},
-			{Name: "meta", Type: prql.TypeJSON, Nullable: false},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "name", Type: ir.TypeText, Nullable: false},
+			{Name: "meta", Type: ir.TypeJSON, Nullable: false},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable: %v", err)
@@ -2616,7 +2617,7 @@ func TestDynamicJSONIndexAndParityExecution(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Compile %q: %v", ddl, err)
 		}
-		ci := stmts[0].(*prql.CreateIndexStmt)
+		ci := stmts[0].(*ir.CreateIndexStmt)
 		keys := make([]catalog.IndexKeyDef, len(ci.Keys))
 		for j, k := range ci.Keys {
 			colName := k.Column

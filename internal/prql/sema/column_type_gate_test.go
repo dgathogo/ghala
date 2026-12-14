@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // Contract: array, tuple, and function types are not column types. The
@@ -17,7 +17,7 @@ import (
 
 func lowerDDL(t *testing.T, input string) error {
 	t.Helper()
-	stmt, err := parser.ParseDDL(input)
+	stmt, err := syntax.ParseDDL(input)
 	if err != nil {
 		t.Fatalf("parse %q: %v", input, err)
 	}

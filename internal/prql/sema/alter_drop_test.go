@@ -4,11 +4,11 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 func TestLowerAlterDropColumn(t *testing.T) {
-	stmt, err := parser.ParseStatement("alter table users drop column age")
+	stmt, err := syntax.ParseStatement("alter table users drop column age")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

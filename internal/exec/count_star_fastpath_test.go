@@ -11,7 +11,7 @@ import (
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -51,10 +51,10 @@ func buildCountStarTestDB(t *testing.T, cacheBytes int64, numRows int, withIndex
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "a_tag", Type: prql.TypeText, Nullable: true},
-			{Name: "score", Type: prql.TypeInt, Nullable: true},
-			{Name: "bio", Type: prql.TypeText, Nullable: true},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "a_tag", Type: ir.TypeText, Nullable: true},
+			{Name: "score", Type: ir.TypeInt, Nullable: true},
+			{Name: "bio", Type: ir.TypeText, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatal(err)

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"ghala.dev/internal/prql/ast"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // Contract: enum member values are hard-bounded to the 16-bit range the
@@ -12,10 +12,10 @@ import (
 // outside [-32768, 32767] is rejected at compile time with a structured
 // sentinel; boundary values are accepted.
 
-func enumWithValue(v int64) ast.Statement {
-	return &ast.CreateEnumStmt{
+func enumWithValue(v int64) syntax.Statement {
+	return &syntax.CreateEnumStmt{
 		Name: "grade",
-		Members: []ast.EnumMember{
+		Members: []syntax.EnumMember{
 			{Name: "a", Value: v},
 		},
 	}

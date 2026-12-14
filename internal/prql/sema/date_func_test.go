@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // Contract: the date.* scalar functions resolve with the right canonical name
@@ -64,7 +64,7 @@ func TestResolveDateFunctionsArgCount(t *testing.T) {
 		`from users | derive { x = prql.version date.now }`,
 		`from users | derive { x = date.diff 1 date.now date.now }`,
 	} {
-		stmt, err := parser.ParsePipeline(query)
+		stmt, err := syntax.ParsePipeline(query)
 		if err != nil {
 			t.Fatalf("parse %q: %v", query, err)
 		}

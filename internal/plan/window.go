@@ -5,7 +5,7 @@ import (
 	"math"
 	"slices"
 
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 )
 
 func isValidWindowFunc(fn string) (arityMin, arityMax int, isAgg, ok bool) {
@@ -29,15 +29,15 @@ func isRowCountWindowCall(call WindowCall) bool {
 	if len(call.Args) == 0 {
 		return true
 	}
-	_, isRow := call.Args[0].Value.(*prql.RowRef)
+	_, isRow := call.Args[0].Value.(*ir.RowRef)
 	return isRow
 }
 
-func cloneWindowFrame(f *prql.WindowFrame) *prql.WindowFrame {
+func cloneWindowFrame(f *ir.WindowFrame) *ir.WindowFrame {
 	if f == nil {
 		return nil
 	}
-	cp := &prql.WindowFrame{Kind: f.Kind}
+	cp := &ir.WindowFrame{Kind: f.Kind}
 	if f.Start != nil {
 		v := *f.Start
 		cp.Start = &v
@@ -54,7 +54,7 @@ func cloneWindowCall(c WindowCall) WindowCall {
 	cp.Segments = slices.Clone(c.Segments)
 	cp.Fields = cloneColumns(c.Fields)
 	if len(c.Args) > 0 {
-		cp.Args = make([]prql.CallArg, len(c.Args))
+		cp.Args = make([]ir.CallArg, len(c.Args))
 		copy(cp.Args, c.Args)
 	}
 	return cp
@@ -87,21 +87,21 @@ func cloneWindowOutputs(outs []WindowOutput) []WindowOutput {
 	return out
 }
 
-func cloneSortFields(fields []prql.SortField) []prql.SortField {
+func cloneSortFields(fields []ir.SortField) []ir.SortField {
 	if len(fields) == 0 {
 		return nil
 	}
-	out := make([]prql.SortField, len(fields))
+	out := make([]ir.SortField, len(fields))
 	copy(out, fields)
 	return out
 }
 
-func validateWindowFrame(f *prql.WindowFrame, orderLen int) error {
+func validateWindowFrame(f *ir.WindowFrame, orderLen int) error {
 	if f == nil {
 		return nil
 	}
 	switch f.Kind {
-	case prql.FrameRows:
+	case ir.FrameRows:
 		for _, bound := range []*float64{f.Start, f.End} {
 			if bound == nil {
 				continue
@@ -110,7 +110,7 @@ func validateWindowFrame(f *prql.WindowFrame, orderLen int) error {
 				return fmt.Errorf("%w: rows window frame bound %v must be a finite integer", ErrInvalidPlan, *bound)
 			}
 		}
-	case prql.FrameRange:
+	case ir.FrameRange:
 		hasNonZero := false
 		for _, bound := range []*float64{f.Start, f.End} {
 			if bound == nil {
@@ -137,7 +137,7 @@ func findWindowOutputBySegments(outputs []WindowOutput, segs []string) int {
 	if len(segs) == 0 {
 		return -1
 	}
-	cols := make([]prql.Column, len(outputs))
+	cols := make([]ir.Column, len(outputs))
 	for i, o := range outputs {
 		cols[i] = o.Column
 	}
@@ -146,8 +146,8 @@ func findWindowOutputBySegments(outputs []WindowOutput, segs []string) int {
 
 func lowerWindow(
 	input LogicalNode,
-	keys []prql.Assignment,
-	win *prql.Window,
+	keys []ir.Assignment,
+	win *ir.Window,
 	includeRowKey bool,
 ) (*LogicalWindow, error) {
 	if win == nil || len(win.Assignments) == 0 {
@@ -159,7 +159,7 @@ func lowerWindow(
 
 	inSchema := input.Schema()
 	hasRK := includeRowKey && len(inSchema) > 0 && inSchema[len(inSchema)-1].Name == rowKeyColName
-	keyAssigns := make([]prql.Assignment, len(keys))
+	keyAssigns := make([]ir.Assignment, len(keys))
 	for i, k := range keys {
 		if k.Value == nil {
 			return nil, fmt.Errorf("%w: window partition key %d has nil expression", ErrInvalidPlan, i)
@@ -168,7 +168,7 @@ func lowerWindow(
 		if len(segs) == 0 && k.Name != "" {
 			segs = []string{k.Name}
 		}
-		keyAssigns[i] = prql.Assignment{
+		keyAssigns[i] = ir.Assignment{
 			Name:     k.Name,
 			Segments: slices.Clone(segs),
 			Value:    k.Value,
@@ -201,7 +201,7 @@ func lowerWindow(
 		}
 
 		var outEntry WindowOutput
-		if call, isCall := a.Value.(*prql.Call); isCall {
+		if call, isCall := a.Value.(*ir.Call); isCall {
 			if minA, maxA, _, valid := isValidWindowFunc(call.Func); valid {
 				if len(call.Args) < minA || len(call.Args) > maxA {
 					return nil, fmt.Errorf("%w: window function %q expects %d..%d arguments, got %d",
@@ -271,7 +271,7 @@ func lowerWindow(
 		}
 	}
 
-	outCols := make([]prql.Column, len(outputs))
+	outCols := make([]ir.Column, len(outputs))
 	for i, o := range outputs {
 		outCols[i] = cloneColumn(o.Column)
 	}
@@ -296,13 +296,13 @@ func foldWindow(n *LogicalWindow, opts OptimizeOptions) (LogicalNode, error) {
 		return &LogicalEmpty{Columns: cloneColumns(n.OutputCols)}, nil
 	}
 
-	newKeys := make([]prql.Assignment, len(n.PartitionKeys))
+	newKeys := make([]ir.Assignment, len(n.PartitionKeys))
 	for i, k := range n.PartitionKeys {
 		fk, err := foldExpr(k.Value, opts.Folder, 0)
 		if err != nil {
 			return nil, err
 		}
-		newKeys[i] = prql.Assignment{
+		newKeys[i] = ir.Assignment{
 			Name:     k.Name,
 			Segments: slices.Clone(k.Segments),
 			Value:    fk,
@@ -344,9 +344,9 @@ func foldWindow(n *LogicalWindow, opts OptimizeOptions) (LogicalNode, error) {
 	return &cp, nil
 }
 
-func pushFilterIntoWindow(pred prql.Expr, win *LogicalWindow) LogicalNode {
+func pushFilterIntoWindow(pred ir.Expr, win *LogicalWindow) LogicalNode {
 	conjuncts := splitConjuncts(pred)
-	var pushable, stay []prql.Expr
+	var pushable, stay []ir.Expr
 	for _, c := range conjuncts {
 		if rewritten, ok := rewriteFilterForWindow(c, win); ok {
 			if len(stay) == 0 || (isPureErrorFreeExpr(c) && isPureErrorFreeExpr(rewritten)) {
@@ -371,14 +371,14 @@ func pushFilterIntoWindow(pred prql.Expr, win *LogicalWindow) LogicalNode {
 	}
 }
 
-func rewriteFilterForWindow(c prql.Expr, win *LogicalWindow) (prql.Expr, bool) {
+func rewriteFilterForWindow(c ir.Expr, win *LogicalWindow) (ir.Expr, bool) {
 	if c == nil || len(win.PartitionKeys) == 0 {
 		return nil, false
 	}
 
-	var partRefs []*prql.ColumnRef
+	var partRefs []*ir.ColumnRef
 	for _, pk := range win.PartitionKeys {
-		if ref, ok := pk.Value.(*prql.ColumnRef); ok {
+		if ref, ok := pk.Value.(*ir.ColumnRef); ok {
 			partRefs = append(partRefs, ref)
 		}
 	}
@@ -399,13 +399,13 @@ func rewriteFilterForWindow(c prql.Expr, win *LogicalWindow) (prql.Expr, bool) {
 	}
 
 	usesPartKey := false
-	var rewrite func(prql.Expr) (prql.Expr, bool)
-	rewrite = func(e prql.Expr) (prql.Expr, bool) {
+	var rewrite func(ir.Expr) (ir.Expr, bool)
+	rewrite = func(e ir.Expr) (ir.Expr, bool) {
 		if e == nil {
 			return nil, true
 		}
 		switch ex := e.(type) {
-		case *prql.ColumnRef:
+		case *ir.ColumnRef:
 			if ex.Index < 0 || ex.Index >= len(win.Outputs) {
 				return nil, false
 			}
@@ -420,13 +420,13 @@ func rewriteFilterForWindow(c prql.Expr, win *LogicalWindow) (prql.Expr, bool) {
 			cp := *ex
 			cp.Index = out.InputCol
 			return &cp, true
-		case *prql.RowRef, *prql.ExcludedRef:
+		case *ir.RowRef, *ir.ExcludedRef:
 			return nil, false
-		case *prql.Literal, *prql.BlobLit, *prql.EnumRef, *prql.Param:
+		case *ir.Literal, *ir.BlobLit, *ir.EnumRef, *ir.Param:
 			return e, true
 		default:
 			okAll := true
-			out, _ := mapExprChildren(e, func(ch prql.Expr) (prql.Expr, error) {
+			out, _ := mapExprChildren(e, func(ch ir.Expr) (ir.Expr, error) {
 				r, ok := rewrite(ch)
 				if !ok {
 					okAll = false
@@ -508,18 +508,18 @@ func pruneWindowNode(n *PhysicalWindow, needed []bool) (PhysicalNode, []int) {
 
 	newIn, childMap := pruneAndReindex(n.Input, childNeed)
 
-	newKeys := make([]prql.Assignment, len(n.PartitionKeys))
+	newKeys := make([]ir.Assignment, len(n.PartitionKeys))
 	for i, pk := range n.PartitionKeys {
-		newKeys[i] = prql.Assignment{
+		newKeys[i] = ir.Assignment{
 			Name:     pk.Name,
 			Segments: slices.Clone(pk.Segments),
 			Value:    remapExprCols(pk.Value, childMap),
 		}
 	}
 
-	newOrder := make([]prql.SortField, len(n.OrderBy))
+	newOrder := make([]ir.SortField, len(n.OrderBy))
 	for i, sf := range n.OrderBy {
-		newOrder[i] = prql.SortField{
+		newOrder[i] = ir.SortField{
 			Expr: remapExprCols(sf.Expr, childMap),
 			Desc: sf.Desc,
 		}
@@ -544,7 +544,7 @@ func pruneWindowNode(n *PhysicalWindow, needed []bool) (PhysicalNode, []int) {
 
 	outMap := make([]int, len(n.Outputs))
 	var newOuts []WindowOutput
-	var newCols []prql.Column
+	var newCols []ir.Column
 	for i, out := range n.Outputs {
 		if i < len(needed) && !needed[i] {
 			outMap[i] = -1

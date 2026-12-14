@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // windowProvider is a table with the columns the window tests reference.
@@ -65,7 +65,7 @@ func TestLowerRankOrder(t *testing.T) {
 
 // TestLowerRankWithoutSort confirms rank without a preceding sort is rejected.
 func TestLowerRankWithoutSort(t *testing.T) {
-	stmt, err := parser.ParseStatement(`from users | derive { r = rank }`)
+	stmt, err := syntax.ParseStatement(`from users | derive { r = rank }`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestLowerWindowRangeFrame(t *testing.T) {
 }
 
 func TestLowerWindowRangeRequiresSort(t *testing.T) {
-	stmt, err := parser.ParseStatement(
+	stmt, err := syntax.ParseStatement(
 		`from users | window range:-2..0 (derive { running = sum age })`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -155,7 +155,7 @@ func TestLowerWindowRangeRequiresSort(t *testing.T) {
 
 // TestLowerWindowUnknownFrame confirms an unknown frame is unimplemented.
 func TestLowerWindowUnknownFrame(t *testing.T) {
-	stmt, err := parser.ParseStatement(
+	stmt, err := syntax.ParseStatement(
 		`from users | window foo:1 (derive { running = sum age })`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)

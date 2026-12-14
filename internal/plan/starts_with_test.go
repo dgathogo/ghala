@@ -6,7 +6,7 @@ import (
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 )
 
 func buildStartsWithCatalog(t *testing.T) *catalog.Catalog {
@@ -18,11 +18,11 @@ func buildStartsWithCatalog(t *testing.T) *catalog.Catalog {
 		ClusteredPK: false,
 		PKColumns:   []string{"stationuuid"},
 		Columns: []catalog.ColumnDef{
-			{Name: "stationuuid", Type: prql.TypeText, PrimaryKey: true, Nullable: false},
-			{Name: "name", Type: prql.TypeText, Nullable: true},
-			{Name: "country", Type: prql.TypeText, Nullable: false},
-			{Name: "votes", Type: prql.TypeInt, Nullable: false},
-			{Name: "meta", Type: prql.TypeJSON, Nullable: true},
+			{Name: "stationuuid", Type: ir.TypeText, PrimaryKey: true, Nullable: false},
+			{Name: "name", Type: ir.TypeText, Nullable: true},
+			{Name: "country", Type: ir.TypeText, Nullable: false},
+			{Name: "votes", Type: ir.TypeInt, Nullable: false},
+			{Name: "meta", Type: ir.TypeJSON, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable stations: %v", err)
@@ -58,10 +58,10 @@ func buildStartsWithCatalog(t *testing.T) *catalog.Catalog {
 			TableName:  "stations",
 			RootPageID: page.ID(6),
 			Keys: []catalog.IndexKeyDef{{
-				Expr: &prql.Call{
+				Expr: &ir.Call{
 					Func: "std.text.lower",
-					Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Name: "name", Type: prql.TypeText}}},
-					Type: prql.TypeText,
+					Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Name: "name", Type: ir.TypeText}}},
+					Type: ir.TypeText,
 				},
 				ExprText: "text.lower name",
 			}},
@@ -71,13 +71,13 @@ func buildStartsWithCatalog(t *testing.T) *catalog.Catalog {
 			TableName:  "stations",
 			RootPageID: page.ID(7),
 			Keys: []catalog.IndexKeyDef{{
-				Expr: &prql.Call{
+				Expr: &ir.Call{
 					Func: "std.json.get",
-					Args: []prql.CallArg{
-						{Value: &prql.ColumnRef{Index: 4, Name: "meta", Type: prql.TypeJSON}},
-						{Value: &prql.Literal{Type: prql.TypeText, Value: "$.tag"}},
+					Args: []ir.CallArg{
+						{Value: &ir.ColumnRef{Index: 4, Name: "meta", Type: ir.TypeJSON}},
+						{Value: &ir.Literal{Type: ir.TypeText, Value: "$.tag"}},
 					},
-					Type: prql.TypeUnknown,
+					Type: ir.TypeUnknown,
 				},
 				ExprText: `json.get meta "$.tag"`,
 			}},
@@ -115,7 +115,7 @@ func TestStartsWith_PlanLowering(t *testing.T) {
 		}
 		return p
 	}
-	optPipe := func(p *prql.Pipeline) *plan.PhysicalPlan {
+	optPipe := func(p *ir.Pipeline) *plan.PhysicalPlan {
 		t.Helper()
 		phys, err := plan.OptimizeQuery(p, opts)
 		if err != nil {
@@ -123,20 +123,20 @@ func TestStartsWith_PlanLowering(t *testing.T) {
 		}
 		return phys
 	}
-	pipeWithCall := func(prefix, target prql.Expr) *prql.Pipeline {
-		return &prql.Pipeline{
+	pipeWithCall := func(prefix, target ir.Expr) *ir.Pipeline {
+		return &ir.Pipeline{
 			Source:  "stations",
 			Columns: tblCols,
-			Transforms: []prql.Transform{
-				&prql.Filter{
-					Predicate: &prql.Call{
+			Transforms: []ir.Transform{
+				&ir.Filter{
+					Predicate: &ir.Call{
 						Func: "std.text.starts_with",
-						Args: []prql.CallArg{{Value: prefix}, {Value: target}},
-						Type: prql.TypeBool,
+						Args: []ir.CallArg{{Value: prefix}, {Value: target}},
+						Type: ir.TypeBool,
 					},
 				},
-				&prql.Select{
-					Fields: []prql.Expr{&prql.ColumnRef{Index: 0, Name: "stationuuid", Type: prql.TypeText}},
+				&ir.Select{
+					Fields: []ir.Expr{&ir.ColumnRef{Index: 0, Name: "stationuuid", Type: ir.TypeText}},
 					Names:  []string{"stationuuid"},
 				},
 			},
@@ -177,8 +177,8 @@ func TestStartsWith_PlanLowering(t *testing.T) {
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				pipe := pipeWithCall(
-					&prql.Literal{Type: prql.TypeText, Value: tc.prefix},
-					&prql.ColumnRef{Index: 1, Name: "name", Type: prql.TypeText},
+					&ir.Literal{Type: ir.TypeText, Value: tc.prefix},
+					&ir.ColumnRef{Index: 1, Name: "name", Type: ir.TypeText},
 				)
 				p := optPipe(pipe)
 				if _, hasFlt := findNode[*plan.PhysicalFilter](p.Root); hasFlt {
@@ -204,8 +204,8 @@ func TestStartsWith_PlanLowering(t *testing.T) {
 	t.Run("all U+10FFFF uses lower bound and retains residual Filter", func(t *testing.T) {
 		prefix := "\U0010ffff\U0010ffff"
 		pipe := pipeWithCall(
-			&prql.Literal{Type: prql.TypeText, Value: prefix},
-			&prql.ColumnRef{Index: 1, Name: "name", Type: prql.TypeText},
+			&ir.Literal{Type: ir.TypeText, Value: prefix},
+			&ir.ColumnRef{Index: 1, Name: "name", Type: ir.TypeText},
 		)
 		p := optPipe(pipe)
 		if _, hasFlt := findNode[*plan.PhysicalFilter](p.Root); !hasFlt {
@@ -224,61 +224,61 @@ func TestStartsWith_PlanLowering(t *testing.T) {
 	t.Run("non-lowered cases retain residual Filter and do not pick bounds", func(t *testing.T) {
 		nonLowered := []struct {
 			name string
-			pipe *prql.Pipeline
+			pipe *ir.Pipeline
 		}{
 			{
 				"empty_prefix",
 				pipeWithCall(
-					&prql.Literal{Type: prql.TypeText, Value: ""},
-					&prql.ColumnRef{Index: 1, Name: "name", Type: prql.TypeText},
+					&ir.Literal{Type: ir.TypeText, Value: ""},
+					&ir.ColumnRef{Index: 1, Name: "name", Type: ir.TypeText},
 				),
 			},
 			{
 				"null_prefix",
 				pipeWithCall(
-					&prql.Literal{Type: prql.TypeNull, Value: nil},
-					&prql.ColumnRef{Index: 1, Name: "name", Type: prql.TypeText},
+					&ir.Literal{Type: ir.TypeNull, Value: nil},
+					&ir.ColumnRef{Index: 1, Name: "name", Type: ir.TypeText},
 				),
 			},
 			{
 				"invalid_utf8",
 				pipeWithCall(
-					&prql.Literal{Type: prql.TypeText, Value: "a\xff"},
-					&prql.ColumnRef{Index: 1, Name: "name", Type: prql.TypeText},
+					&ir.Literal{Type: ir.TypeText, Value: "a\xff"},
+					&ir.ColumnRef{Index: 1, Name: "name", Type: ir.TypeText},
 				),
 			},
 			{
 				"non_text_literal",
 				pipeWithCall(
-					&prql.Literal{Type: prql.TypeInt, Value: int64(42)},
-					&prql.ColumnRef{Index: 1, Name: "name", Type: prql.TypeText},
+					&ir.Literal{Type: ir.TypeInt, Value: int64(42)},
+					&ir.ColumnRef{Index: 1, Name: "name", Type: ir.TypeText},
 				),
 			},
 			{
 				"non_text_column",
 				pipeWithCall(
-					&prql.Literal{Type: prql.TypeText, Value: "1"},
-					&prql.ColumnRef{Index: 3, Name: "votes", Type: prql.TypeInt},
+					&ir.Literal{Type: ir.TypeText, Value: "1"},
+					&ir.ColumnRef{Index: 3, Name: "votes", Type: ir.TypeInt},
 				),
 			},
 			{
 				"param_prefix",
 				pipeWithCall(
-					&prql.Param{Index: 1, Type: prql.TypeText},
-					&prql.ColumnRef{Index: 1, Name: "name", Type: prql.TypeText},
+					&ir.Param{Index: 1, Type: ir.TypeText},
+					&ir.ColumnRef{Index: 1, Name: "name", Type: ir.TypeText},
 				),
 			},
 			{
 				"dynamic_json_index",
 				pipeWithCall(
-					&prql.Literal{Type: prql.TypeText, Value: "go"},
-					&prql.Call{
+					&ir.Literal{Type: ir.TypeText, Value: "go"},
+					&ir.Call{
 						Func: "std.json.get",
-						Args: []prql.CallArg{
-							{Value: &prql.ColumnRef{Index: 4, Name: "meta", Type: prql.TypeJSON}},
-							{Value: &prql.Literal{Type: prql.TypeText, Value: "$.tag"}},
+						Args: []ir.CallArg{
+							{Value: &ir.ColumnRef{Index: 4, Name: "meta", Type: ir.TypeJSON}},
+							{Value: &ir.Literal{Type: ir.TypeText, Value: "$.tag"}},
 						},
-						Type: prql.TypeUnknown,
+						Type: ir.TypeUnknown,
 					},
 				),
 			},

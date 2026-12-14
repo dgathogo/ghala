@@ -18,7 +18,7 @@ import (
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/valcmp"
 )
@@ -204,11 +204,11 @@ func (b *opBase) buildExplain(name, detail string, children []Operator) ExplainN
 	}
 }
 
-func (b *opBase) evalContext(schema []prql.Column) *EvalContext {
+func (b *opBase) evalContext(schema []ir.Column) *EvalContext {
 	return b.initEvalContext(&EvalContext{}, schema)
 }
 
-func (b *opBase) initEvalContext(dst *EvalContext, schema []prql.Column) *EvalContext {
+func (b *opBase) initEvalContext(dst *EvalContext, schema []ir.Column) *EvalContext {
 	*dst = EvalContext{
 		Params: b.params,
 		Now:    b.env.now,
@@ -268,7 +268,7 @@ func splitProjectedCols(cols []uint16, totalCols int) (allInts, recInts []int, r
 	return allInts, recInts, rowKeyPos, nil
 }
 
-func tableScanColumnTypes(tbl *catalog.TableDef, prqlCols []prql.Column, proj []uint16) []ColumnType {
+func tableScanColumnTypes(tbl *catalog.TableDef, prqlCols []ir.Column, proj []uint16) []ColumnType {
 	out := columnTypesFromPRQL(prqlCols)
 	if tbl == nil || len(out) != len(proj) {
 		return out
@@ -341,7 +341,7 @@ func decodeProjectedRowIntoChunk(
 
 type compiledEmpty struct {
 	outSchema  []ColumnType
-	prqlCols   []prql.Column
+	prqlCols   []ir.Column
 	explainStr string
 }
 
@@ -353,8 +353,8 @@ func compileEmptyNode(n *plan.PhysicalEmpty) *compiledEmpty {
 	}
 }
 
-func (c *compiledEmpty) schema() []ColumnType      { return c.outSchema }
-func (c *compiledEmpty) prqlSchema() []prql.Column { return c.prqlCols }
+func (c *compiledEmpty) schema() []ColumnType    { return c.outSchema }
+func (c *compiledEmpty) prqlSchema() []ir.Column { return c.prqlCols }
 func (c *compiledEmpty) instantiate(env *execEnv, params Params) (Operator, error) {
 	return &emptyOp{
 		opBase:     newOpBase(env, c.outSchema, params),
@@ -402,7 +402,7 @@ func (o *emptyOp) Rebind(params Params) error {
 
 type compiledValues struct {
 	outSchema  []ColumnType
-	prqlCols   []prql.Column
+	prqlCols   []ir.Column
 	rows       [][]*ExprEvaluator
 	explainStr string
 }
@@ -437,8 +437,8 @@ func compileValuesNode(n *plan.PhysicalValues) (*compiledValues, error) {
 	}, nil
 }
 
-func (c *compiledValues) schema() []ColumnType      { return c.outSchema }
-func (c *compiledValues) prqlSchema() []prql.Column { return c.prqlCols }
+func (c *compiledValues) schema() []ColumnType    { return c.outSchema }
+func (c *compiledValues) prqlSchema() []ir.Column { return c.prqlCols }
 func (c *compiledValues) instantiate(env *execEnv, params Params) (Operator, error) {
 	return &valuesOp{
 		opBase: newOpBase(env, c.outSchema, params),
@@ -511,14 +511,14 @@ func (o *valuesOp) resolveBatchChunk(batchLen int) error {
 		o.colResolved = make([]bool, numCols)
 		for c := range numCols {
 			isDyn := c < len(o.tmpl.prqlCols) &&
-				(o.tmpl.prqlCols[c].Type == prql.TypeUnknown || o.tmpl.prqlCols[c].Type == prql.TypeNull)
+				(o.tmpl.prqlCols[c].Type == ir.TypeUnknown || o.tmpl.prqlCols[c].Type == ir.TypeNull)
 			o.colResolved[c] = !isDyn
 		}
 	}
 
 	for c := range numCols {
 		isDyn := c < len(o.tmpl.prqlCols) &&
-			(o.tmpl.prqlCols[c].Type == prql.TypeUnknown || o.tmpl.prqlCols[c].Type == prql.TypeNull)
+			(o.tmpl.prqlCols[c].Type == ir.TypeUnknown || o.tmpl.prqlCols[c].Type == ir.TypeNull)
 		for r := range batchLen {
 			val := o.batchRows[r][c]
 			if val.IsNull() {
@@ -639,7 +639,7 @@ type compiledVirtualScan struct {
 	tableName     string
 	projectedCols []uint16
 	outSchema     []ColumnType
-	prqlCols      []prql.Column
+	prqlCols      []ir.Column
 	explainStr    string
 }
 
@@ -656,8 +656,8 @@ func compileVirtualScanNode(n *plan.PhysicalVirtualScan) (*compiledVirtualScan, 
 	}, nil
 }
 
-func (c *compiledVirtualScan) schema() []ColumnType      { return c.outSchema }
-func (c *compiledVirtualScan) prqlSchema() []prql.Column { return c.prqlCols }
+func (c *compiledVirtualScan) schema() []ColumnType    { return c.outSchema }
+func (c *compiledVirtualScan) prqlSchema() []ir.Column { return c.prqlCols }
 func (c *compiledVirtualScan) instantiate(env *execEnv, params Params) (Operator, error) {
 	return &virtualScanOp{
 		opBase: newOpBase(env, c.outSchema, params),
@@ -786,7 +786,7 @@ type compiledTableScan struct {
 	recProjInts   []int
 	rowKeyPos     int
 	outSchema     []ColumnType
-	prqlCols      []prql.Column
+	prqlCols      []ir.Column
 	hasRange      bool
 	pkRange       compiledColRange
 	reverse       bool
@@ -828,8 +828,8 @@ func compileTableScanNode(n *plan.PhysicalTableScan) (*compiledTableScan, error)
 	return c, nil
 }
 
-func (c *compiledTableScan) schema() []ColumnType      { return c.outSchema }
-func (c *compiledTableScan) prqlSchema() []prql.Column { return c.prqlCols }
+func (c *compiledTableScan) schema() []ColumnType    { return c.outSchema }
+func (c *compiledTableScan) prqlSchema() []ir.Column { return c.prqlCols }
 func (c *compiledTableScan) instantiate(env *execEnv, params Params) (Operator, error) {
 	return &tableScanOp{
 		opBase: newOpBase(env, c.outSchema, params),
@@ -1307,7 +1307,7 @@ type compiledIndexScan struct {
 	recProjInts   []int
 	rowKeyPos     int
 	outSchema     []ColumnType
-	prqlCols      []prql.Column
+	prqlCols      []ir.Column
 	keyBounds     []compiledColRange
 	reverse       bool
 	unordered     bool
@@ -1490,7 +1490,7 @@ func compileIndexScanNode(n *plan.PhysicalIndexScan) (*compiledIndexScan, error)
 		isClusteredPKCol := func(colIdx int) bool {
 			return n.Table.ClusteredPK && len(n.Table.PKColumns) == 1 &&
 				colIdx >= 0 && colIdx < len(n.Table.Columns) &&
-				n.Table.Columns[colIdx].Type == prql.TypeInt &&
+				n.Table.Columns[colIdx].Type == ir.TypeInt &&
 				strings.EqualFold(n.Table.Columns[colIdx].Name, n.Table.PKColumns[0])
 		}
 		indexOnlyMap = make([]indexOnlyColMapping, len(n.ProjectedCols))
@@ -1552,8 +1552,8 @@ func compileIndexScanNode(n *plan.PhysicalIndexScan) (*compiledIndexScan, error)
 	}, nil
 }
 
-func (c *compiledIndexScan) schema() []ColumnType      { return c.outSchema }
-func (c *compiledIndexScan) prqlSchema() []prql.Column { return c.prqlCols }
+func (c *compiledIndexScan) schema() []ColumnType    { return c.outSchema }
+func (c *compiledIndexScan) prqlSchema() []ir.Column { return c.prqlCols }
 func (c *compiledIndexScan) instantiate(env *execEnv, params Params) (Operator, error) {
 	return &indexScanOp{
 		opBase:  newOpBase(env, c.outSchema, params),
@@ -2759,7 +2759,7 @@ type compiledIndexUnion struct {
 	recProjInts []int
 	rowKeyPos   int
 	outSchema   []ColumnType
-	prqlCols    []prql.Column
+	prqlCols    []ir.Column
 	explainStr  string
 }
 
@@ -2801,8 +2801,8 @@ func compileIndexUnionNode(n *plan.PhysicalIndexUnion) (*compiledIndexUnion, err
 	}, nil
 }
 
-func (c *compiledIndexUnion) schema() []ColumnType      { return c.outSchema }
-func (c *compiledIndexUnion) prqlSchema() []prql.Column { return c.prqlCols }
+func (c *compiledIndexUnion) schema() []ColumnType    { return c.outSchema }
+func (c *compiledIndexUnion) prqlSchema() []ir.Column { return c.prqlCols }
 func (c *compiledIndexUnion) instantiate(env *execEnv, params Params) (Operator, error) {
 	branches := make([]Operator, len(c.branches))
 	for i, b := range c.branches {
@@ -3060,7 +3060,7 @@ func (o *indexUnionOp) Rebind(params Params) error {
 type compiledFilter struct {
 	input      compiledNode
 	predEval   *ExprEvaluator
-	inPRQLCols []prql.Column
+	inPRQLCols []ir.Column
 	explainStr string
 }
 
@@ -3084,8 +3084,8 @@ func compileFilterNode(n *plan.PhysicalFilter) (*compiledFilter, error) {
 	}, nil
 }
 
-func (c *compiledFilter) schema() []ColumnType      { return c.input.schema() }
-func (c *compiledFilter) prqlSchema() []prql.Column { return c.input.prqlSchema() }
+func (c *compiledFilter) schema() []ColumnType    { return c.input.schema() }
+func (c *compiledFilter) prqlSchema() []ir.Column { return c.input.prqlSchema() }
 func (c *compiledFilter) instantiate(env *execEnv, params Params) (Operator, error) {
 	child, err := c.input.instantiate(env, params)
 	if err != nil {
@@ -3204,8 +3204,8 @@ type compiledProject struct {
 	passThroughCols []int
 	allPassThrough  bool
 	outSchema       []ColumnType
-	prqlCols        []prql.Column
-	inPRQLCols      []prql.Column
+	prqlCols        []ir.Column
+	inPRQLCols      []ir.Column
 	explainStr      string
 }
 
@@ -3236,7 +3236,7 @@ func compileProjectNode(n *plan.PhysicalProject) (*compiledProject, error) {
 			return nil, err
 		}
 		evals[i] = ev
-		if ref, ok := expr.(*prql.ColumnRef); ok && len(ref.Path) == 0 && ref.Index >= 0 && ref.Index < len(inTypes) {
+		if ref, ok := expr.(*ir.ColumnRef); ok && len(ref.Path) == 0 && ref.Index >= 0 && ref.Index < len(inTypes) {
 			passThroughCols[i] = ref.Index
 		} else {
 			passThroughCols[i] = -1
@@ -3255,8 +3255,8 @@ func compileProjectNode(n *plan.PhysicalProject) (*compiledProject, error) {
 	}, nil
 }
 
-func (c *compiledProject) schema() []ColumnType      { return c.outSchema }
-func (c *compiledProject) prqlSchema() []prql.Column { return c.prqlCols }
+func (c *compiledProject) schema() []ColumnType    { return c.outSchema }
+func (c *compiledProject) prqlSchema() []ir.Column { return c.prqlCols }
 func (c *compiledProject) instantiate(env *execEnv, params Params) (Operator, error) {
 	child, err := c.input.instantiate(env, params)
 	if err != nil {
@@ -3496,8 +3496,8 @@ func compileLimitNode(n *plan.PhysicalLimit) (*compiledLimit, error) {
 	}, nil
 }
 
-func (c *compiledLimit) schema() []ColumnType      { return c.input.schema() }
-func (c *compiledLimit) prqlSchema() []prql.Column { return c.input.prqlSchema() }
+func (c *compiledLimit) schema() []ColumnType    { return c.input.schema() }
+func (c *compiledLimit) prqlSchema() []ir.Column { return c.input.prqlSchema() }
 func (c *compiledLimit) instantiate(env *execEnv, params Params) (Operator, error) {
 	child, err := c.input.instantiate(env, params)
 	if err != nil {
@@ -3719,7 +3719,7 @@ type compiledSortKey struct {
 	directColIdx int
 }
 
-func compileSortKeys(fields []prql.SortField, inNode compiledNode) ([]compiledSortKey, error) {
+func compileSortKeys(fields []ir.SortField, inNode compiledNode) ([]compiledSortKey, error) {
 	if len(fields) == 0 {
 		return nil, fmt.Errorf("%w: sort requires at least one key", ErrInvalidArgument)
 	}
@@ -3820,7 +3820,7 @@ func closeSortKeyVectors(vecs []*Vector) {
 type compiledSort struct {
 	input      compiledNode
 	keys       []compiledSortKey
-	inPRQLCols []prql.Column
+	inPRQLCols []ir.Column
 	explainStr string
 }
 
@@ -3844,8 +3844,8 @@ func compileSortNode(n *plan.PhysicalSort) (*compiledSort, error) {
 	}, nil
 }
 
-func (c *compiledSort) schema() []ColumnType      { return c.input.schema() }
-func (c *compiledSort) prqlSchema() []prql.Column { return c.input.prqlSchema() }
+func (c *compiledSort) schema() []ColumnType    { return c.input.schema() }
+func (c *compiledSort) prqlSchema() []ir.Column { return c.input.prqlSchema() }
 func (c *compiledSort) instantiate(env *execEnv, params Params) (Operator, error) {
 	child, err := c.input.instantiate(env, params)
 	if err != nil {
@@ -4320,7 +4320,7 @@ type compiledTopN struct {
 	offset     int64
 	limit      int64
 	kCap       int64
-	inPRQLCols []prql.Column
+	inPRQLCols []ir.Column
 	explainStr string
 }
 
@@ -4350,8 +4350,8 @@ func compileTopNNode(n *plan.PhysicalTopN) (*compiledTopN, error) {
 	}, nil
 }
 
-func (c *compiledTopN) schema() []ColumnType      { return c.input.schema() }
-func (c *compiledTopN) prqlSchema() []prql.Column { return c.input.prqlSchema() }
+func (c *compiledTopN) schema() []ColumnType    { return c.input.schema() }
+func (c *compiledTopN) prqlSchema() []ir.Column { return c.input.prqlSchema() }
 func (c *compiledTopN) instantiate(env *execEnv, params Params) (Operator, error) {
 	child, err := c.input.instantiate(env, params)
 	if err != nil {

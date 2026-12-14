@@ -5,12 +5,13 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 )
 
 // fakeSchema is a fixed SchemaProvider for seam contract tests.
-type fakeSchema map[string][]prql.Column
+type fakeSchema map[string][]ir.Column
 
-func (f fakeSchema) Schema(name string) ([]prql.Column, error) {
+func (f fakeSchema) Schema(name string) ([]ir.Column, error) {
 	cols, ok := f[name]
 	if !ok {
 		return nil, errors.New("table not found: " + name)
@@ -18,27 +19,27 @@ func (f fakeSchema) Schema(name string) ([]prql.Column, error) {
 	return cols, nil
 }
 
-func (f fakeSchema) Enum(name string) (prql.EnumType, bool) {
+func (f fakeSchema) Enum(name string) (ir.EnumType, bool) {
 	if name == "userrole" || name == "UserRole" {
-		return prql.EnumType{
+		return ir.EnumType{
 			ID: 42,
-			Members: []prql.EnumMember{
+			Members: []ir.EnumMember{
 				{Name: "admin", Value: 0},
 				{Name: "member", Value: 1},
 			},
 		}, true
 	}
-	return prql.EnumType{}, false
+	return ir.EnumType{}, false
 }
 
 func (f fakeSchema) UniqueConstraints(string) ([][]string, bool) { return nil, false }
-func (f fakeSchema) Composite(string) ([]prql.Column, bool)      { return nil, false }
+func (f fakeSchema) Composite(string) ([]ir.Column, bool)        { return nil, false }
 
 func seamSchema() prql.SchemaProvider {
 	return fakeSchema{
 		"users": {
-			{Name: "id", Type: prql.TypeInt},
-			{Name: "name", Type: prql.TypeText},
+			{Name: "id", Type: ir.TypeInt},
+			{Name: "name", Type: ir.TypeText},
 		},
 	}
 }
@@ -56,10 +57,10 @@ insert users [ { id = 1, name = "Alice" } ]
 	if len(stmts) != 2 {
 		t.Fatalf("got %d statements, want 2", len(stmts))
 	}
-	if _, ok := stmts[0].(*prql.CreateTableStmt); !ok {
+	if _, ok := stmts[0].(*ir.CreateTableStmt); !ok {
 		t.Fatalf("statement 0 = %T, want *prql.CreateTableStmt", stmts[0])
 	}
-	if _, ok := stmts[1].(*prql.InsertStmt); !ok {
+	if _, ok := stmts[1].(*ir.InsertStmt); !ok {
 		t.Fatalf("statement 1 = %T, want *prql.InsertStmt", stmts[1])
 	}
 }
@@ -78,11 +79,11 @@ from users | filter id >= min_id
 	if len(stmts) != 1 {
 		t.Fatalf("got %d statements, want 1 (the let is compile-time only)", len(stmts))
 	}
-	ps, ok := stmts[0].(*prql.PipelineStmt)
+	ps, ok := stmts[0].(*ir.PipelineStmt)
 	if !ok {
 		t.Fatalf("statement 0 = %T, want *prql.PipelineStmt", stmts[0])
 	}
-	if _, ok := ps.Pipeline.Transforms[0].(*prql.Filter); !ok {
+	if _, ok := ps.Pipeline.Transforms[0].(*ir.Filter); !ok {
 		t.Fatalf("transform 0 = %T, want *prql.Filter", ps.Pipeline.Transforms[0])
 	}
 }
@@ -97,7 +98,7 @@ from adults | select { name }
 	if err != nil {
 		t.Fatalf("Compile error: %v", err)
 	}
-	ps, ok := stmts[0].(*prql.PipelineStmt)
+	ps, ok := stmts[0].(*ir.PipelineStmt)
 	if !ok || ps.Pipeline.Subquery == nil || ps.Pipeline.Subquery.Source != "users" {
 		t.Fatalf("from adults did not inline the bound pipeline: %#v", stmts[0])
 	}
@@ -164,14 +165,14 @@ func TestParseStatements_ThenLower(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Lower(0) error: %v", err)
 	}
-	if bg, ok := lowered0.(*prql.BeginStmt); !ok || bg.ReadOnly {
+	if bg, ok := lowered0.(*ir.BeginStmt); !ok || bg.ReadOnly {
 		t.Fatalf("statement 0 = %#v, want *prql.BeginStmt{ReadOnly:false}", lowered0)
 	}
 	lowered1, err := prql.Lower(stmts[1], seamSchema())
 	if err != nil {
 		t.Fatalf("Lower(1) error: %v", err)
 	}
-	if admin, ok := lowered1.(*prql.AdminStmt); !ok || admin.Kind != "commit" {
+	if admin, ok := lowered1.(*ir.AdminStmt); !ok || admin.Kind != "commit" {
 		t.Fatalf("statement 1 = %#v, want *prql.AdminStmt{Kind:commit}", lowered1)
 	}
 }
@@ -201,7 +202,7 @@ create table users { id = int, location = Address }
 		t.Fatalf("Compile error: %v", err)
 	}
 
-	ct, ok := stmts[0].(*prql.CreateTypeStmt)
+	ct, ok := stmts[0].(*ir.CreateTypeStmt)
 	if !ok {
 		t.Fatalf("statement 0 = %T, want *prql.CreateTypeStmt", stmts[0])
 	}
@@ -209,14 +210,14 @@ create table users { id = int, location = Address }
 		t.Errorf("composite field type names: %q, %q", ct.Fields[0].TypeName, ct.Fields[1].TypeName)
 	}
 
-	tbl, ok := stmts[1].(*prql.CreateTableStmt)
+	tbl, ok := stmts[1].(*ir.CreateTableStmt)
 	if !ok {
 		t.Fatalf("statement 1 = %T, want *prql.CreateTableStmt", stmts[1])
 	}
 	if tbl.Columns[0].TypeName != "int" || tbl.Columns[1].TypeName != "address" {
 		t.Errorf("column type names: %q, %q", tbl.Columns[0].TypeName, tbl.Columns[1].TypeName)
 	}
-	if tbl.Columns[1].Type != prql.TypeUnknown {
+	if tbl.Columns[1].Type != ir.TypeUnknown {
 		t.Errorf("user-defined column type = %v, want TypeUnknown", tbl.Columns[1].Type)
 	}
 }
@@ -228,11 +229,11 @@ func TestEnumMemberRef_Resolves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CompilePipeline error: %v", err)
 	}
-	derive, ok := p.Transforms[0].(*prql.Derive)
+	derive, ok := p.Transforms[0].(*ir.Derive)
 	if !ok {
 		t.Fatalf("transform 0 = %T, want *prql.Derive", p.Transforms[0])
 	}
-	ref, ok := derive.Assignments[0].Value.(*prql.EnumRef)
+	ref, ok := derive.Assignments[0].Value.(*ir.EnumRef)
 	if !ok {
 		t.Fatalf("assignment value = %T, want *prql.EnumRef", derive.Assignments[0].Value)
 	}
@@ -257,21 +258,21 @@ func TestV1CompileSeamLowering(t *testing.T) {
 	if len(stmts) != 6 {
 		t.Fatalf("got %d statements, want 6", len(stmts))
 	}
-	cv, ok := stmts[0].(*prql.CreateViewStmt)
+	cv, ok := stmts[0].(*ir.CreateViewStmt)
 	if !ok || cv.ReturnsRows() {
 		t.Fatalf("stmt 0 = %T, want *prql.CreateViewStmt with ReturnsRows() == false", stmts[0])
 	}
-	bg, ok := stmts[1].(*prql.BeginStmt)
+	bg, ok := stmts[1].(*ir.BeginStmt)
 	if !ok || !bg.ReadOnly || bg.ReturnsRows() {
 		t.Fatalf("stmt 1 = %#v, want *prql.BeginStmt{ReadOnly:true}", stmts[1])
 	}
-	if _, ok := stmts[2].(*prql.ReleaseStmt); !ok {
+	if _, ok := stmts[2].(*ir.ReleaseStmt); !ok {
 		t.Fatalf("stmt 2 = %T, want *prql.ReleaseStmt", stmts[2])
 	}
-	if _, ok := stmts[3].(*prql.VacuumStmt); !ok {
+	if _, ok := stmts[3].(*ir.VacuumStmt); !ok {
 		t.Fatalf("stmt 3 = %T, want *prql.VacuumStmt", stmts[3])
 	}
-	if dv, ok := stmts[4].(*prql.DropViewStmt); !ok || !dv.IfExists {
+	if dv, ok := stmts[4].(*ir.DropViewStmt); !ok || !dv.IfExists {
 		t.Fatalf("stmt 4 = %#v, want *prql.DropViewStmt{IfExists:true}", stmts[4])
 	}
 	if !stmts[5].ReturnsRows() {

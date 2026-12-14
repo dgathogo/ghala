@@ -14,11 +14,12 @@ import (
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/vfs"
 )
 
-func mustCompileStmt[T prql.Statement](t *testing.T, src string, schema prql.SchemaProvider) T {
+func mustCompileStmt[T ir.Statement](t *testing.T, src string, schema prql.SchemaProvider) T {
 	t.Helper()
 	stmts, err := prql.Compile(src, schema)
 	if err != nil {
@@ -93,7 +94,7 @@ func TestWriteCatalog_LazySysSchemaInitAndZeroWriteNoOp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mgr.BeginWrite 2: %v", err)
 	}
-	stmt := mustCompileStmt[*prql.CreateTableStmt](
+	stmt := mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		"create table t1 { id = int autoincrement primary_key, name = text }",
 		w2.Current(),
@@ -132,7 +133,7 @@ func TestWriteCatalog_EnumsAndComposites_CyclesAndDependencies(t *testing.T) {
 	}
 
 	// 1. CreateEnum & duplicate rejection.
-	eStmt := mustCompileStmt[*prql.CreateEnumStmt](t, "create enum Status { open = 1, closed = 2 }", w.Current())
+	eStmt := mustCompileStmt[*ir.CreateEnumStmt](t, "create enum Status { open = 1, closed = 2 }", w.Current())
 	eDef, err := w.CreateEnum(ctx, eStmt)
 	if err != nil {
 		t.Fatalf("CreateEnum Status: %v", err)
@@ -144,27 +145,27 @@ func TestWriteCatalog_EnumsAndComposites_CyclesAndDependencies(t *testing.T) {
 		t.Fatalf("duplicate CreateEnum err = %v, want ErrAlreadyExists", err)
 	}
 
-	eUnused := mustCompileStmt[*prql.CreateEnumStmt](t, "create enum UnusedEnum { a = 0 }", w.Current())
+	eUnused := mustCompileStmt[*ir.CreateEnumStmt](t, "create enum UnusedEnum { a = 0 }", w.Current())
 	if _, err := w.CreateEnum(ctx, eUnused); err != nil {
 		t.Fatalf("CreateEnum UnusedEnum: %v", err)
 	}
 
 	// 2. CreateType: reject unknown field type and direct cycle.
-	if _, err := w.CreateType(ctx, &prql.CreateTypeStmt{
+	if _, err := w.CreateType(ctx, &ir.CreateTypeStmt{
 		Name:   "BadUnknown",
-		Fields: []prql.TypeField{{Name: "x", Type: prql.TypeUnknown, TypeName: "NoSuchType"}},
+		Fields: []ir.TypeField{{Name: "x", Type: ir.TypeUnknown, TypeName: "NoSuchType"}},
 	}); !errors.Is(err, ErrInvalidSchema) {
 		t.Fatalf("unknown field type err = %v, want ErrInvalidSchema", err)
 	}
-	if _, err := w.CreateType(ctx, &prql.CreateTypeStmt{
+	if _, err := w.CreateType(ctx, &ir.CreateTypeStmt{
 		Name:   "Node",
-		Fields: []prql.TypeField{{Name: "next", Type: prql.TypeUnknown, TypeName: "Node"}},
+		Fields: []ir.TypeField{{Name: "next", Type: ir.TypeUnknown, TypeName: "Node"}},
 	}); !errors.Is(err, ErrTypeCycle) {
 		t.Fatalf("self-cyclic CreateType err = %v, want ErrTypeCycle", err)
 	}
 
 	// Valid nested composites referencing Status enum.
-	addrStmt := mustCompileStmt[*prql.CreateTypeStmt](
+	addrStmt := mustCompileStmt[*ir.CreateTypeStmt](
 		t,
 		"create type Address = { city = text, st = Status }",
 		w.Current(),
@@ -172,7 +173,7 @@ func TestWriteCatalog_EnumsAndComposites_CyclesAndDependencies(t *testing.T) {
 	if _, err := w.CreateType(ctx, addrStmt); err != nil {
 		t.Fatalf("CreateType Address: %v", err)
 	}
-	profStmt := mustCompileStmt[*prql.CreateTypeStmt](
+	profStmt := mustCompileStmt[*ir.CreateTypeStmt](
 		t,
 		"create type Profile = { addr = Address }",
 		w.Current(),
@@ -190,7 +191,7 @@ func TestWriteCatalog_EnumsAndComposites_CyclesAndDependencies(t *testing.T) {
 	}
 
 	// Create table referencing Profile + UnusedEnum in check + UnusedEnum in index expr + UnusedEnum in view.
-	tblStmt := mustCompileStmt[*prql.CreateTableStmt](
+	tblStmt := mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table people { id = int primary_key, prof = Profile, code = text check (UnusedEnum.a == UnusedEnum.a) }`,
 		w.Current(),
@@ -206,11 +207,11 @@ func TestWriteCatalog_EnumsAndComposites_CyclesAndDependencies(t *testing.T) {
 	}
 
 	// Also verify enum dependency in index expression and view.
-	eIdx := mustCompileStmt[*prql.CreateEnumStmt](t, "create enum TagEnum { x = 1 }", w.Current())
+	eIdx := mustCompileStmt[*ir.CreateEnumStmt](t, "create enum TagEnum { x = 1 }", w.Current())
 	if _, err := w.CreateEnum(ctx, eIdx); err != nil {
 		t.Fatalf("CreateEnum TagEnum: %v", err)
 	}
-	idxStmt := mustCompileStmt[*prql.CreateIndexStmt](
+	idxStmt := mustCompileStmt[*ir.CreateIndexStmt](
 		t,
 		`create index idx_tag_expr on people { (TagEnum.x == TagEnum.x) }`,
 		w.Current(),
@@ -226,7 +227,7 @@ func TestWriteCatalog_EnumsAndComposites_CyclesAndDependencies(t *testing.T) {
 	}
 
 	// Now TagEnum used by view.
-	vStmt := mustCompileStmt[*prql.CreateViewStmt](
+	vStmt := mustCompileStmt[*ir.CreateViewStmt](
 		t,
 		`create view v_tag = (from people | derive { t = TagEnum.x } | select { id, t })`,
 		w.Current(),
@@ -293,11 +294,11 @@ func TestWriteCatalog_CreateTable_ConstraintsFKsChecksAndIndexes(t *testing.T) {
 	}
 
 	// 1. Column limit > 2048 rejected.
-	tooManyCols := make([]prql.ColumnDef, prql.MaxColumns+1)
+	tooManyCols := make([]ir.ColumnDef, prql.MaxColumns+1)
 	for i := range tooManyCols {
-		tooManyCols[i] = prql.ColumnDef{Name: fmt.Sprintf("c%d", i), Type: prql.TypeInt}
+		tooManyCols[i] = ir.ColumnDef{Name: fmt.Sprintf("c%d", i), Type: ir.TypeInt}
 	}
-	if _, err := w.CreateTable(ctx, &prql.CreateTableStmt{
+	if _, err := w.CreateTable(ctx, &ir.CreateTableStmt{
 		Name:    "too_wide",
 		Columns: tooManyCols,
 	}); !errors.Is(err, ErrInvalidSchema) {
@@ -314,32 +315,32 @@ func TestWriteCatalog_CreateTable_ConstraintsFKsChecksAndIndexes(t *testing.T) {
 		"x + 1", // non-boolean
 	}
 	for _, chk := range badChecks {
-		if _, err := w.CreateTable(ctx, &prql.CreateTableStmt{
+		if _, err := w.CreateTable(ctx, &ir.CreateTableStmt{
 			Name: "bad_chk",
-			Columns: []prql.ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
-				{Name: "x", Type: prql.TypeInt, CheckText: chk},
+			Columns: []ir.ColumnDef{
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+				{Name: "x", Type: ir.TypeInt, CheckText: chk},
 			},
 		}); err == nil {
 			t.Fatalf("expected bad CHECK %q to fail", chk)
 		}
 	}
-	if _, err := w.CreateTable(ctx, &prql.CreateTableStmt{
+	if _, err := w.CreateTable(ctx, &ir.CreateTableStmt{
 		Name: "bad_null_def",
-		Columns: []prql.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
-			{Name: "x", Type: prql.TypeInt, NotNull: true, Default: &prql.Literal{Type: prql.TypeNull}},
+		Columns: []ir.ColumnDef{
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+			{Name: "x", Type: ir.TypeInt, NotNull: true, Default: &ir.Literal{Type: ir.TypeNull}},
 		},
 	}); !errors.Is(err, ErrInvalidSchema) {
 		t.Fatalf("NOT NULL default null err = %v, want ErrInvalidSchema", err)
 	}
 
 	// 3. Create parent table with non-clustered composite PK, unique col, and enum default.
-	eRole := mustCompileStmt[*prql.CreateEnumStmt](t, "create enum Role { admin = 0, user = 1 }", w.Current())
+	eRole := mustCompileStmt[*ir.CreateEnumStmt](t, "create enum Role { admin = 0, user = 1 }", w.Current())
 	if _, err := w.CreateEnum(ctx, eRole); err != nil {
 		t.Fatalf("CreateEnum: %v", err)
 	}
-	parentStmt := mustCompileStmt[*prql.CreateTableStmt](
+	parentStmt := mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table orgs { tenant = text, code = text, slug = text unique, role = Role default "user", primary_key { tenant, code } }`,
 		w.Current(),
@@ -368,15 +369,15 @@ func TestWriteCatalog_CreateTable_ConstraintsFKsChecksAndIndexes(t *testing.T) {
 	if !hasPKBacking || !hasSlugUnique {
 		t.Fatalf("missing expected indexes on orgs: %+v", parent.Indexes)
 	}
-	if _, ok := parent.Columns[3].DefaultExpr.(*prql.EnumRef); !ok {
+	if _, ok := parent.Columns[3].DefaultExpr.(*ir.EnumRef); !ok {
 		t.Fatalf("role DefaultExpr = %T, want *prql.EnumRef", parent.Columns[3].DefaultExpr)
 	}
 
 	// 4. IfNotExists returns existing table without error.
-	parentAgain, err := w.CreateTable(ctx, &prql.CreateTableStmt{
+	parentAgain, err := w.CreateTable(ctx, &ir.CreateTableStmt{
 		Name:        "orgs",
 		IfNotExists: true,
-		Columns:     []prql.ColumnDef{{Name: "id", Type: prql.TypeInt, PrimaryKey: true}},
+		Columns:     []ir.ColumnDef{{Name: "id", Type: ir.TypeInt, PrimaryKey: true}},
 	})
 	if err != nil {
 		t.Fatalf("CreateTable IfNotExists: %v", err)
@@ -389,21 +390,21 @@ func TestWriteCatalog_CreateTable_ConstraintsFKsChecksAndIndexes(t *testing.T) {
 	}
 
 	// 5. FK validation: reject non-unique target (tenant is only part of composite PK), missing table/col, type mismatch.
-	if _, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table bad_fk_nonunique { id = int primary_key, t = text references orgs(tenant) }`,
 		w.Current(),
 	)); !errors.Is(err, ErrInvalidSchema) {
 		t.Fatalf("FK to non-unique composite PK part err = %v, want ErrInvalidSchema", err)
 	}
-	if _, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table bad_fk_type { id = int primary_key, s = int references orgs(slug) }`,
 		w.Current(),
 	)); !errors.Is(err, ErrInvalidSchema) {
 		t.Fatalf("FK type mismatch err = %v, want ErrInvalidSchema", err)
 	}
-	if _, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table bad_fk_missing { id = int primary_key, x = int references ghost(id) }`,
 		w.Current(),
@@ -412,7 +413,7 @@ func TestWriteCatalog_CreateTable_ConstraintsFKsChecksAndIndexes(t *testing.T) {
 	}
 
 	// 6. Valid FK to UNIQUE column + self-referential FK to own PK + CHECK.
-	nodesStmt := mustCompileStmt[*prql.CreateTableStmt](
+	nodesStmt := mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table nodes { id = int autoincrement primary_key, org_slug = text references orgs(slug) on delete cascade, parent_id = int references nodes(id) on delete set null, weight = int check (weight > 0) }`,
 		w.Current(),
@@ -461,14 +462,14 @@ func TestWriteCatalog_AlterTable_AddDropRenameColumnAndTable(t *testing.T) {
 		t.Fatalf("mgr.BeginWrite: %v", err)
 	}
 
-	if _, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table dept { id = int primary_key, code = text unique }`,
 		w.Current(),
 	)); err != nil {
 		t.Fatalf("CreateTable dept: %v", err)
 	}
-	if _, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table emp { id = int autoincrement primary_key, dept_code = text references dept(code), email = text unique check (email != ""), score = int check (score >= 0), notes = text }`,
 		w.Current(),
@@ -477,21 +478,21 @@ func TestWriteCatalog_AlterTable_AddDropRenameColumnAndTable(t *testing.T) {
 	}
 
 	// Create multi-col index, covering index, expr index, text index, and view.
-	if _, err := w.CreateIndex(ctx, mustCompileStmt[*prql.CreateIndexStmt](
+	if _, err := w.CreateIndex(ctx, mustCompileStmt[*ir.CreateIndexStmt](
 		t,
 		`create index idx_emp_score_notes on emp { score, notes }`,
 		w.Current(),
 	)); err != nil {
 		t.Fatalf("CreateIndex multi: %v", err)
 	}
-	if _, err := w.CreateIndex(ctx, mustCompileStmt[*prql.CreateIndexStmt](
+	if _, err := w.CreateIndex(ctx, mustCompileStmt[*ir.CreateIndexStmt](
 		t,
 		`create index idx_emp_dept_inc on emp { dept_code } include { notes }`,
 		w.Current(),
 	)); err != nil {
 		t.Fatalf("CreateIndex include: %v", err)
 	}
-	if _, err := w.CreateIndex(ctx, mustCompileStmt[*prql.CreateIndexStmt](
+	if _, err := w.CreateIndex(ctx, mustCompileStmt[*ir.CreateIndexStmt](
 		t,
 		`create index idx_emp_lower_email on emp { (text.lower email) }`,
 		w.Current(),
@@ -504,14 +505,14 @@ func TestWriteCatalog_AlterTable_AddDropRenameColumnAndTable(t *testing.T) {
 	}
 	tidxRoot := tidxPage.ID()
 	tidxPage.Release()
-	if _, err := w.CreateTextIndex(ctx, mustCompileStmt[*prql.CreateIndexStmt](
+	if _, err := w.CreateTextIndex(ctx, mustCompileStmt[*ir.CreateIndexStmt](
 		t,
 		`create text index tidx_emp_notes on emp { notes } tokenizer:words`,
 		w.Current(),
 	), tidxRoot); err != nil {
 		t.Fatalf("CreateTextIndex: %v", err)
 	}
-	if _, err := w.CreateView(ctx, mustCompileStmt[*prql.CreateViewStmt](
+	if _, err := w.CreateView(ctx, mustCompileStmt[*ir.CreateViewStmt](
 		t,
 		`create view v_emp_scores = (from emp | select { id, score })`,
 		w.Current(),
@@ -520,26 +521,26 @@ func TestWriteCatalog_AlterTable_AddDropRenameColumnAndTable(t *testing.T) {
 	}
 
 	// AddColumn error cases: NOT NULL with NULL initialDefault, type mismatch, duplicate col.
-	if _, err := w.AddColumn(ctx, "emp", &prql.ColumnDef{
-		Name: "bad_nn", Type: prql.TypeInt, NotNull: true,
+	if _, err := w.AddColumn(ctx, "emp", &ir.ColumnDef{
+		Name: "bad_nn", Type: ir.TypeInt, NotNull: true,
 	}, record.NullValue()); !errors.Is(err, ErrInvalidSchema) {
 		t.Fatalf("AddColumn NOT NULL with NULL initialDefault err = %v, want ErrInvalidSchema", err)
 	}
-	if _, err := w.AddColumn(ctx, "emp", &prql.ColumnDef{
-		Name: "bad_type", Type: prql.TypeInt, NotNull: true,
+	if _, err := w.AddColumn(ctx, "emp", &ir.ColumnDef{
+		Name: "bad_type", Type: ir.TypeInt, NotNull: true,
 	}, record.TextValue("nope")); !errors.Is(err, ErrInvalidSchema) {
 		t.Fatalf("AddColumn type mismatch err = %v, want ErrInvalidSchema", err)
 	}
-	if _, err := w.AddColumn(ctx, "emp", &prql.ColumnDef{
-		Name: "score", Type: prql.TypeInt,
+	if _, err := w.AddColumn(ctx, "emp", &ir.ColumnDef{
+		Name: "score", Type: ir.TypeInt,
 	}, record.NullValue()); !errors.Is(err, ErrAlreadyExists) {
 		t.Fatalf("AddColumn duplicate err = %v, want ErrAlreadyExists", err)
 	}
 
 	// Valid AddColumn with InitialDefault + inline unique + cross-column CHECK.
-	empAfterAdd, err := w.AddColumn(ctx, "emp", &prql.ColumnDef{
+	empAfterAdd, err := w.AddColumn(ctx, "emp", &ir.ColumnDef{
 		Name:      "badge",
-		Type:      prql.TypeText,
+		Type:      ir.TypeText,
 		NotNull:   true,
 		Unique:    true,
 		CheckText: `badge != "" && score >= 0`,
@@ -565,9 +566,9 @@ func TestWriteCatalog_AlterTable_AddDropRenameColumnAndTable(t *testing.T) {
 	}
 
 	// Add an independent column with a single-column index so we can test DropColumn dropping it.
-	if _, err := w.AddColumn(ctx, "emp", &prql.ColumnDef{
+	if _, err := w.AddColumn(ctx, "emp", &ir.ColumnDef{
 		Name:   "temp_tag",
-		Type:   prql.TypeText,
+		Type:   ir.TypeText,
 		Unique: true,
 	}, record.NullValue()); err != nil {
 		t.Fatalf("AddColumn temp_tag: %v", err)
@@ -610,8 +611,8 @@ func TestWriteCatalog_AlterTable_AddDropRenameColumnAndTable(t *testing.T) {
 	}
 
 	// Next AddColumn MUST assign monotonic ColumnID 8 (never reuse 7)!
-	empAfterReAdd, err := w.AddColumn(ctx, "emp", &prql.ColumnDef{
-		Name: "extra", Type: prql.TypeInt, NotNull: true,
+	empAfterReAdd, err := w.AddColumn(ctx, "emp", &ir.ColumnDef{
+		Name: "extra", Type: ir.TypeInt, NotNull: true,
 	}, record.IntValue(42))
 	if err != nil {
 		t.Fatalf("AddColumn extra: %v", err)
@@ -723,14 +724,14 @@ func TestWriteCatalog_DropTableDropIndexAndViews(t *testing.T) {
 		t.Fatalf("mgr.BeginWrite: %v", err)
 	}
 
-	if _, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table parent { id = text primary_key, tag = text unique }`,
 		w.Current(),
 	)); err != nil {
 		t.Fatalf("CreateTable parent: %v", err)
 	}
-	if _, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table child { id = int primary_key, ptag = text references parent(tag) }`,
 		w.Current(),
@@ -754,64 +755,64 @@ func TestWriteCatalog_DropTableDropIndexAndViews(t *testing.T) {
 	}
 
 	// Non-deterministic index expression (`date.now`) and non-KeyOrderable index key rejected.
-	if _, err := w.CreateIndex(ctx, &prql.CreateIndexStmt{
+	if _, err := w.CreateIndex(ctx, &ir.CreateIndexStmt{
 		Name:  "idx_bad_nondet",
 		Table: "child",
-		Keys: []prql.IndexKey{{
-			Expr: &prql.Call{Func: "std.date.now", Type: prql.TypeTimestamp},
+		Keys: []ir.IndexKey{{
+			Expr: &ir.Call{Func: "std.date.now", Type: ir.TypeTimestamp},
 		}},
 	}); !errors.Is(err, ErrInvalidSchema) {
 		t.Fatalf("non-deterministic index expr err = %v, want ErrInvalidSchema", err)
 	}
-	if _, err := w.CreateIndex(ctx, &prql.CreateIndexStmt{
+	if _, err := w.CreateIndex(ctx, &ir.CreateIndexStmt{
 		Name:  "idx_bad_json",
 		Table: "child",
-		Keys: []prql.IndexKey{{
+		Keys: []ir.IndexKey{{
 			ExprText: "`{}`",
-			Expr:     &prql.Literal{Type: prql.TypeJSON, Value: "{}"},
+			Expr:     &ir.Literal{Type: ir.TypeJSON, Value: "{}"},
 		}},
 	}); !errors.Is(err, ErrInvalidSchema) {
 		t.Fatalf("non-KeyOrderable index expr err = %v, want ErrInvalidSchema", err)
 	}
 
 	// CreateIndex IfNotExists + CreateTextIndex validation + DropIndex for text index.
-	if _, err := w.CreateIndex(ctx, mustCompileStmt[*prql.CreateIndexStmt](
+	if _, err := w.CreateIndex(ctx, mustCompileStmt[*ir.CreateIndexStmt](
 		t,
 		`create index idx_child_ptag on child { ptag }`,
 		w.Current(),
 	)); err != nil {
 		t.Fatalf("CreateIndex idx_child_ptag: %v", err)
 	}
-	if _, err := w.CreateIndex(ctx, &prql.CreateIndexStmt{
+	if _, err := w.CreateIndex(ctx, &ir.CreateIndexStmt{
 		Name:        "idx_child_ptag",
 		Table:       "child",
-		Keys:        []prql.IndexKey{{Column: "ptag", Segments: []string{"ptag"}}},
+		Keys:        []ir.IndexKey{{Column: "ptag", Segments: []string{"ptag"}}},
 		IfNotExists: true,
 	}); err != nil {
 		t.Fatalf("CreateIndex IfNotExists: %v", err)
 	}
-	if _, err := w.CreateTextIndex(ctx, &prql.CreateIndexStmt{
+	if _, err := w.CreateTextIndex(ctx, &ir.CreateIndexStmt{
 		Name:      "tidx_bad_col",
 		Table:     "child",
-		Keys:      []prql.IndexKey{{Column: "id", Segments: []string{"id"}}},
+		Keys:      []ir.IndexKey{{Column: "id", Segments: []string{"id"}}},
 		IsText:    true,
 		Tokenizer: "words",
 	}, 0); !errors.Is(err, ErrInvalidSchema) {
 		t.Fatalf("CreateTextIndex non-text col err = %v, want ErrInvalidSchema", err)
 	}
-	if _, err := w.CreateTextIndex(ctx, &prql.CreateIndexStmt{
+	if _, err := w.CreateTextIndex(ctx, &ir.CreateIndexStmt{
 		Name:      "tidx_bad_tok",
 		Table:     "child",
-		Keys:      []prql.IndexKey{{Column: "ptag", Segments: []string{"ptag"}}},
+		Keys:      []ir.IndexKey{{Column: "ptag", Segments: []string{"ptag"}}},
 		IsText:    true,
 		Tokenizer: "invalid_tok",
 	}, 0); !errors.Is(err, ErrInvalidSchema) {
 		t.Fatalf("CreateTextIndex bad tokenizer err = %v, want ErrInvalidSchema", err)
 	}
-	tidxDef, err := w.CreateTextIndex(ctx, &prql.CreateIndexStmt{
+	tidxDef, err := w.CreateTextIndex(ctx, &ir.CreateIndexStmt{
 		Name:      "tidx_child_ptag",
 		Table:     "child",
-		Keys:      []prql.IndexKey{{Column: "ptag", Segments: []string{"ptag"}}},
+		Keys:      []ir.IndexKey{{Column: "ptag", Segments: []string{"ptag"}}},
 		IsText:    true,
 		Tokenizer: "trigram",
 	}, 0)
@@ -834,11 +835,11 @@ func TestWriteCatalog_DropTableDropIndexAndViews(t *testing.T) {
 	_ = bNull.AddTable(TableDef{
 		Name: "bad_null_init", RootPageID: 2, ClusteredPK: true, PKColumns: []string{"id"},
 		Columns: []ColumnDef{
-			{ColumnID: 1, Name: "id", Type: prql.TypeInt, PrimaryKey: true},
+			{ColumnID: 1, Name: "id", Type: ir.TypeInt, PrimaryKey: true},
 			{
 				ColumnID:          2,
 				Name:              "x",
-				Type:              prql.TypeInt,
+				Type:              ir.TypeInt,
 				Nullable:          false,
 				HasInitialDefault: true,
 				InitialDefault:    record.NullValue(),
@@ -850,14 +851,14 @@ func TestWriteCatalog_DropTableDropIndexAndViews(t *testing.T) {
 	}
 
 	// Create views v1 -> child, v2 -> v1.
-	if _, err := w.CreateView(ctx, mustCompileStmt[*prql.CreateViewStmt](
+	if _, err := w.CreateView(ctx, mustCompileStmt[*ir.CreateViewStmt](
 		t,
 		`create view v1 = (from child | select { id, ptag })`,
 		w.Current(),
 	)); err != nil {
 		t.Fatalf("CreateView v1: %v", err)
 	}
-	if _, err := w.CreateView(ctx, mustCompileStmt[*prql.CreateViewStmt](
+	if _, err := w.CreateView(ctx, mustCompileStmt[*ir.CreateViewStmt](
 		t,
 		`create view v2 = (from v1 | select { id })`,
 		w.Current(),
@@ -866,21 +867,21 @@ func TestWriteCatalog_DropTableDropIndexAndViews(t *testing.T) {
 	}
 
 	// IfNotExists / duplicate / OrReplace + Cycle detection on views.
-	if _, err := w.CreateView(ctx, &prql.CreateViewStmt{
+	if _, err := w.CreateView(ctx, &ir.CreateViewStmt{
 		Name:           "v1",
 		CanonicalQuery: "from child | select { id }",
 		IfNotExists:    true,
 	}); err != nil {
 		t.Fatalf("CreateView IfNotExists err = %v", err)
 	}
-	if _, err := w.CreateView(ctx, &prql.CreateViewStmt{
+	if _, err := w.CreateView(ctx, &ir.CreateViewStmt{
 		Name:           "v1",
 		CanonicalQuery: "from child | select { id }",
 	}); !errors.Is(err, ErrAlreadyExists) {
 		t.Fatalf("duplicate CreateView err = %v, want ErrAlreadyExists", err)
 	}
 	// Cyclic via OrReplace (v1 -> v2 -> v1)!
-	if _, err := w.CreateView(ctx, &prql.CreateViewStmt{
+	if _, err := w.CreateView(ctx, &ir.CreateViewStmt{
 		Name:           "v1",
 		CanonicalQuery: "from v2 | select { id }",
 		OrReplace:      true,
@@ -888,7 +889,7 @@ func TestWriteCatalog_DropTableDropIndexAndViews(t *testing.T) {
 		t.Fatalf("cyclic OrReplace CreateView err = %v, want ErrInvalidSchema", err)
 	}
 	// Direct self-cycle via OrReplace (v1 -> v1)!
-	if _, err := w.CreateView(ctx, &prql.CreateViewStmt{
+	if _, err := w.CreateView(ctx, &ir.CreateViewStmt{
 		Name:           "v1",
 		CanonicalQuery: "from v1 | select { id }",
 		OrReplace:      true,
@@ -947,7 +948,7 @@ func TestWriteCatalog_SequencesOverflowAndNoEpochBump(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mgr.BeginWrite 1: %v", err)
 	}
-	if _, err := w1.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w1.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table orders { id = int autoincrement primary_key, item = text }`,
 		w1.Current(),
@@ -1033,7 +1034,7 @@ func TestWriteCatalog_SavepointRewindAndUncommittedRollback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mgr.BeginWrite abort: %v", err)
 	}
-	if _, err := wAbort.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := wAbort.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table ghost { id = int primary_key }`,
 		wAbort.Current(),
@@ -1062,7 +1063,7 @@ func TestWriteCatalog_SavepointRewindAndUncommittedRollback(t *testing.T) {
 	if err := wRewind.Savepoint("before_ddl"); err != nil {
 		t.Fatalf("w.Savepoint: %v", err)
 	}
-	if _, err := wRewind.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := wRewind.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table temp_t { id = int primary_key }`,
 		wRewind.Current(),
@@ -1095,7 +1096,7 @@ func TestWriteCatalog_SavepointRewindAndUncommittedRollback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mgr.BeginWrite nested: %v", err)
 	}
-	if _, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table t1 { id = int autoincrement primary_key, v = int }`,
 		w.Current(),
@@ -1111,7 +1112,7 @@ func TestWriteCatalog_SavepointRewindAndUncommittedRollback(t *testing.T) {
 	if err := w.Savepoint("sp"); err != nil {
 		t.Fatalf("w.Savepoint sp#1: %v", err)
 	}
-	if _, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table t2 { id = int primary_key }`,
 		w.Current(),
@@ -1124,8 +1125,8 @@ func TestWriteCatalog_SavepointRewindAndUncommittedRollback(t *testing.T) {
 	if err := w.Savepoint("sp"); err != nil {
 		t.Fatalf("w.Savepoint sp#2: %v", err)
 	}
-	if _, err := w.AddColumn(ctx, "t2", &prql.ColumnDef{
-		Name: "extra", Type: prql.TypeText,
+	if _, err := w.AddColumn(ctx, "t2", &ir.ColumnDef{
+		Name: "extra", Type: ir.TypeText,
 	}, record.NullValue()); err != nil {
 		t.Fatalf("AddColumn t2.extra: %v", err)
 	}
@@ -1206,7 +1207,7 @@ func TestWriteCatalog_GroupCommitSequentialBeginWriteAndMVCC_Race(t *testing.T) 
 			if err != nil {
 				return err
 			}
-			_, err = w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+			_, err = w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 				t,
 				`create table a { id = int autoincrement primary_key }`,
 				w.Current(),
@@ -1221,7 +1222,7 @@ func TestWriteCatalog_GroupCommitSequentialBeginWriteAndMVCC_Race(t *testing.T) 
 			if err != nil {
 				return err
 			}
-			_, err = w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+			_, err = w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 				t,
 				`create table b { id = int autoincrement primary_key }`,
 				w.Current(),
@@ -1237,7 +1238,7 @@ func TestWriteCatalog_GroupCommitSequentialBeginWriteAndMVCC_Race(t *testing.T) 
 			if err != nil {
 				return err
 			}
-			if _, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+			if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 				t,
 				`create table c_aborted { id = int primary_key }`,
 				w.Current(),
@@ -1290,7 +1291,7 @@ func TestWriteCatalog_GroupCommitSequentialBeginWriteAndMVCC_Race(t *testing.T) 
 	if ta, _ := wb.Current().Table("a"); ta.SequenceVal != 1 {
 		t.Fatalf("wb missed wa's uncommitted sequence update: got %d, want 1", ta.SequenceVal)
 	}
-	if _, err := wb.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := wb.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table d { id = int primary_key }`,
 		wb.Current(),
@@ -1361,7 +1362,7 @@ func TestWriteCatalog_GroupCommitSequentialBeginWriteAndMVCC_Race(t *testing.T) 
 				if err != nil {
 					return err
 				}
-				_, err = w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+				_, err = w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 					t,
 					fmt.Sprintf("create table mvcc_%d { id = int primary_key }", i),
 					w.Current(),
@@ -1428,7 +1429,7 @@ func TestWriteCatalog_AtomicDDLSavepointRollbackOnMidFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mgr.BeginWrite seed: %v", err)
 	}
-	if _, err := wSeed.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := wSeed.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table seed { id = int primary_key }`,
 		wSeed.Current(),
@@ -1454,7 +1455,7 @@ func TestWriteCatalog_AtomicDDLSavepointRollbackOnMidFailure(t *testing.T) {
 	pagesBefore1 := tx1.TotalPages()
 	sbBefore1 := tx1.Superblock()
 
-	if _, err := w1.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w1.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table partial_tbl { id = int primary_key, u1 = text unique, u2 = text unique }`,
 		w1.Current(),
@@ -1478,7 +1479,7 @@ func TestWriteCatalog_AtomicDDLSavepointRollbackOnMidFailure(t *testing.T) {
 	// 2. Fail mid-CreateIndex during writeCatalogToSysSchema SetSchemaMeta after index B+Tree allocation.
 	frw1.allocCountdown = 0
 	frw1.setMetaFail = true
-	if _, err := w1.CreateIndex(ctx, mustCompileStmt[*prql.CreateIndexStmt](
+	if _, err := w1.CreateIndex(ctx, mustCompileStmt[*ir.CreateIndexStmt](
 		t,
 		`create index idx_seed_id on seed { id }`,
 		w1.Current(),
@@ -1550,14 +1551,14 @@ func TestWriteCatalog_DropColumnReindexesExpressionIndex(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mgr.BeginWrite: %v", err)
 	}
-	if _, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table metrics { id = int primary_key, a = int, b = int, c = int }`,
 		w.Current(),
 	)); err != nil {
 		t.Fatalf("CreateTable: %v", err)
 	}
-	if _, err := w.CreateIndex(ctx, mustCompileStmt[*prql.CreateIndexStmt](
+	if _, err := w.CreateIndex(ctx, mustCompileStmt[*ir.CreateIndexStmt](
 		t,
 		`create index idx_bc on metrics { (b + c) }`,
 		w.Current(),
@@ -1579,12 +1580,12 @@ func TestWriteCatalog_DropColumnReindexesExpressionIndex(t *testing.T) {
 		if !ok || len(idx.Keys) != 1 {
 			t.Fatalf("missing idx_bc: %+v ok=%v", idx, ok)
 		}
-		bin, ok := idx.Keys[0].Expr.(*prql.Binary)
+		bin, ok := idx.Keys[0].Expr.(*ir.Binary)
 		if !ok {
 			t.Fatalf("idx_bc expr = %T, want *prql.Binary", idx.Keys[0].Expr)
 		}
-		left, ok1 := bin.Left.(*prql.ColumnRef)
-		right, ok2 := bin.Right.(*prql.ColumnRef)
+		left, ok1 := bin.Left.(*ir.ColumnRef)
+		right, ok2 := bin.Right.(*ir.ColumnRef)
 		if !ok1 || !ok2 {
 			t.Fatalf("expected ColumnRefs in expr, got (%T, %T)", bin.Left, bin.Right)
 		}
@@ -1643,14 +1644,14 @@ func TestWriteCatalog_DropEnumChecksDefaultExprAndPipelineTransforms(t *testing.
 	if err != nil {
 		t.Fatalf("mgr.BeginWrite: %v", err)
 	}
-	if _, err := w.CreateEnum(ctx, mustCompileStmt[*prql.CreateEnumStmt](
+	if _, err := w.CreateEnum(ctx, mustCompileStmt[*ir.CreateEnumStmt](
 		t,
 		`create enum UnusedEnum { a = 0, b = 1 }`,
 		w.Current(),
 	)); err != nil {
 		t.Fatalf("CreateEnum: %v", err)
 	}
-	if _, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table cfg { id = int primary_key, flag = bool default (UnusedEnum.a == UnusedEnum.a) }`,
 		w.Current(),
@@ -1691,7 +1692,7 @@ func TestWriteCatalog_SavepointReRegistersOnCommitAndEdgeChecks(t *testing.T) {
 	if err := w.Savepoint("sp"); err != nil {
 		t.Fatalf("w.Savepoint: %v", err)
 	}
-	if _, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table t1 { id = int primary_key }`,
 		w.Current(),
@@ -1704,7 +1705,7 @@ func TestWriteCatalog_SavepointReRegistersOnCommitAndEdgeChecks(t *testing.T) {
 	if err := w.RollbackTo("sp"); err != nil {
 		t.Fatalf("w.RollbackTo: %v", err)
 	}
-	if _, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table t2 { id = int primary_key }`,
 		w.Current(),
@@ -1726,8 +1727,8 @@ func TestWriteCatalog_SavepointReRegistersOnCommitAndEdgeChecks(t *testing.T) {
 	_ = bEmptyTN.AddTable(TableDef{
 		Name: "bad_enum", RootPageID: 2, ClusteredPK: true, PKColumns: []string{"id"},
 		Columns: []ColumnDef{
-			{ColumnID: 1, Name: "id", Type: prql.TypeInt, PrimaryKey: true},
-			{ColumnID: 2, Name: "st", Type: prql.TypeEnum, TypeName: ""},
+			{ColumnID: 1, Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+			{ColumnID: 2, Name: "st", Type: ir.TypeEnum, TypeName: ""},
 		},
 	})
 	if _, err := bEmptyTN.Build(); !errors.Is(err, ErrInvalidSchema) {
@@ -1745,9 +1746,9 @@ func TestWriteCatalog_SavepointReRegistersOnCommitAndEdgeChecks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mgr.BeginWrite 2: %v", err)
 	}
-	if _, err := w2.CreateTable(ctx, &prql.CreateTableStmt{
+	if _, err := w2.CreateTable(ctx, &ir.CreateTableStmt{
 		Name:    longName,
-		Columns: []prql.ColumnDef{{Name: "id", Type: prql.TypeInt, PrimaryKey: true}},
+		Columns: []ir.ColumnDef{{Name: "id", Type: ir.TypeInt, PrimaryKey: true}},
 	}); !errors.Is(err, ErrInvalidSchema) {
 		t.Fatalf("129-byte table name err = %v, want ErrInvalidSchema", err)
 	}
@@ -1756,9 +1757,9 @@ func TestWriteCatalog_SavepointReRegistersOnCommitAndEdgeChecks(t *testing.T) {
 	}
 
 	// 4. Enum member names > 128 bytes rejected.
-	if _, err := w2.CreateEnum(ctx, &prql.CreateEnumStmt{
+	if _, err := w2.CreateEnum(ctx, &ir.CreateEnumStmt{
 		Name:    "BigMemberEnum",
-		Members: []prql.EnumMember{{Name: longName, Value: 1}},
+		Members: []ir.EnumMember{{Name: longName, Value: 1}},
 	}); !errors.Is(err, ErrInvalidSchema) {
 		t.Fatalf("129-byte enum member err = %v, want ErrInvalidSchema", err)
 	}
@@ -1776,14 +1777,14 @@ func TestWriteCatalog_RenameTableQualifiedExprIndexAndCheckReload(t *testing.T) 
 	if err != nil {
 		t.Fatalf("mgr.BeginWrite: %v", err)
 	}
-	if _, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table emp { id = int primary_key, score = int check (score >= 0) }`,
 		w.Current(),
 	)); err != nil {
 		t.Fatalf("CreateTable emp: %v", err)
 	}
-	if _, err := w.CreateIndex(ctx, mustCompileStmt[*prql.CreateIndexStmt](
+	if _, err := w.CreateIndex(ctx, mustCompileStmt[*ir.CreateIndexStmt](
 		t,
 		`create index idx_q on emp { (emp.score + 1) }`,
 		w.Current(),
@@ -1840,21 +1841,21 @@ func TestWriteCatalog_CreateTableDryRunAvoidsCollidingAutoIndexNames(t *testing.
 	}
 
 	// Pre-create another table with explicit indexes named "pk_items" and "uidx_items_code".
-	if _, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table other { id = int primary_key, a = text, b = text }`,
 		w.Current(),
 	)); err != nil {
 		t.Fatalf("CreateTable other: %v", err)
 	}
-	if _, err := w.CreateIndex(ctx, mustCompileStmt[*prql.CreateIndexStmt](
+	if _, err := w.CreateIndex(ctx, mustCompileStmt[*ir.CreateIndexStmt](
 		t,
 		`create index pk_items on other { a }`,
 		w.Current(),
 	)); err != nil {
 		t.Fatalf("CreateIndex pk_items: %v", err)
 	}
-	if _, err := w.CreateIndex(ctx, mustCompileStmt[*prql.CreateIndexStmt](
+	if _, err := w.CreateIndex(ctx, mustCompileStmt[*ir.CreateIndexStmt](
 		t,
 		`create index uidx_items_code on other { b }`,
 		w.Current(),
@@ -1864,7 +1865,7 @@ func TestWriteCatalog_CreateTableDryRunAvoidsCollidingAutoIndexNames(t *testing.
 
 	// Creating table "items" with composite PK + inline unique column "code" must succeed
 	// by deduplicating auto-generated index names in BOTH dry-run and real allocation.
-	items, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	items, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table items { tenant = text, k = text, code = text unique, primary_key { tenant, k } }`,
 		w.Current(),
@@ -1907,14 +1908,14 @@ func TestWriteCatalog_ExprAndJSONGetIndexesReload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginWrite cat: %v", err)
 	}
-	if _, err := w.CreateType(ctx, mustCompileStmt[*prql.CreateTypeStmt](
+	if _, err := w.CreateType(ctx, mustCompileStmt[*ir.CreateTypeStmt](
 		t,
 		`create type loc = { city = text, zip = int }`,
 		w.Current(),
 	)); err != nil {
 		t.Fatalf("CreateType loc: %v", err)
 	}
-	if _, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table docs { id = int primary_key, name = text, location = loc, meta = json }`,
 		w.Current(),
@@ -1926,7 +1927,7 @@ func TestWriteCatalog_ExprAndJSONGetIndexesReload(t *testing.T) {
 		`create unique index idx_docs_lower_name on docs { (text.lower name) }`,
 		`create index idx_docs_json_kind on docs { (json.get "$.kind" meta) }`,
 	} {
-		if _, err := w.CreateIndex(ctx, mustCompileStmt[*prql.CreateIndexStmt](t, ddl, w.Current())); err != nil {
+		if _, err := w.CreateIndex(ctx, mustCompileStmt[*ir.CreateIndexStmt](t, ddl, w.Current())); err != nil {
 			t.Fatalf("CreateIndex %q: %v", ddl, err)
 		}
 	}
@@ -1974,8 +1975,8 @@ func TestSchemaBuilderParityAndCatalogEdgeChecks(t *testing.T) {
 			Name:       "t_chk",
 			RootPageID: 2,
 			Columns: []ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
-				{Name: "ts", Type: prql.TypeTimestamp, Nullable: true, CheckText: "ts <= date.now"},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+				{Name: "ts", Type: ir.TypeTimestamp, Nullable: true, CheckText: "ts <= date.now"},
 			},
 		})
 		if _, err := b.Build(); !errors.Is(err, ErrInvalidSchema) {
@@ -1987,11 +1988,11 @@ func TestSchemaBuilderParityAndCatalogEdgeChecks(t *testing.T) {
 			Name:       "t_def",
 			RootPageID: 2,
 			Columns: []ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
 				{
 					Name:            "ts",
-					Type:            prql.TypeTimestamp,
-					DefaultExpr:     &prql.Call{Func: "std.date.now", Type: prql.TypeTimestamp},
+					Type:            ir.TypeTimestamp,
+					DefaultExpr:     &ir.Call{Func: "std.date.now", Type: ir.TypeTimestamp},
 					DefaultExprText: "date.now",
 					HasDefault:      true,
 				},
@@ -2010,8 +2011,8 @@ func TestSchemaBuilderParityAndCatalogEdgeChecks(t *testing.T) {
 			Name:       "p",
 			RootPageID: 2,
 			Columns: []ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
-				{Name: "code", Type: prql.TypeText, Nullable: false},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+				{Name: "code", Type: ir.TypeText, Nullable: false},
 			},
 		})
 		_ = bOK.AddIndex(IndexDef{
@@ -2025,8 +2026,8 @@ func TestSchemaBuilderParityAndCatalogEdgeChecks(t *testing.T) {
 			Name:       "c",
 			RootPageID: 4,
 			Columns: []ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
-				{Name: "p_code", Type: prql.TypeText, Nullable: false},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+				{Name: "p_code", Type: ir.TypeText, Nullable: false},
 			},
 			ForeignKeys: []ForeignKeyDef{{
 				Name:             "fk_c_p_code",
@@ -2045,14 +2046,14 @@ func TestSchemaBuilderParityAndCatalogEdgeChecks(t *testing.T) {
 		_ = bMismatch.AddTable(TableDef{
 			Name:       "p",
 			RootPageID: 2,
-			Columns:    []ColumnDef{{Name: "id", Type: prql.TypeInt, PrimaryKey: true}},
+			Columns:    []ColumnDef{{Name: "id", Type: ir.TypeInt, PrimaryKey: true}},
 		})
 		_ = bMismatch.AddTable(TableDef{
 			Name:       "c",
 			RootPageID: 3,
 			Columns: []ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
-				{Name: "pid", Type: prql.TypeText},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+				{Name: "pid", Type: ir.TypeText},
 			},
 			ForeignKeys: []ForeignKeyDef{{
 				Name:             "fk_bad",
@@ -2074,8 +2075,8 @@ func TestSchemaBuilderParityAndCatalogEdgeChecks(t *testing.T) {
 			Name:       "t",
 			RootPageID: 2,
 			Columns: []ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
-				{Name: "a", Type: prql.TypeInt},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+				{Name: "a", Type: ir.TypeInt},
 			},
 		})
 		_ = bDupInc.AddIndex(IndexDef{
@@ -2094,8 +2095,8 @@ func TestSchemaBuilderParityAndCatalogEdgeChecks(t *testing.T) {
 			Name:       "t",
 			RootPageID: 2,
 			Columns: []ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
-				{Name: "meta", Type: prql.TypeJSON},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+				{Name: "meta", Type: ir.TypeJSON},
 			},
 		})
 		_ = bJSONExpr.AddIndex(IndexDef{
@@ -2111,10 +2112,10 @@ func TestSchemaBuilderParityAndCatalogEdgeChecks(t *testing.T) {
 
 	// 4. validateExprPurity halts sibling traversal on first error.
 	{
-		twoBad := &prql.Binary{
-			Left:  &prql.Param{Name: "1"},
-			Right: &prql.RowRef{},
-			Type:  prql.TypeBool,
+		twoBad := &ir.Binary{
+			Left:  &ir.Param{Name: "1"},
+			Right: &ir.RowRef{},
+			Type:  ir.TypeBool,
 		}
 		err := validateExprPurity(twoBad, true, true)
 		if err == nil || !strings.Contains(err.Error(), "bound parameters") {
@@ -2125,17 +2126,17 @@ func TestSchemaBuilderParityAndCatalogEdgeChecks(t *testing.T) {
 	// 5. DropEnum rejects enum referenced only inside Window.Order inside Group.Body.
 	{
 		e := &EnumDef{ID: 7, Name: "Pri"}
-		winPipe := &prql.Pipeline{
-			Transforms: []prql.Transform{
-				&prql.Group{
-					Keys: []prql.Assignment{{Name: "k"}},
-					Body: &prql.Window{
-						Order: []prql.SortField{{
-							Expr: &prql.EnumRef{EnumID: 7, TypeName: "Pri", Member: "hi"},
+		winPipe := &ir.Pipeline{
+			Transforms: []ir.Transform{
+				&ir.Group{
+					Keys: []ir.Assignment{{Name: "k"}},
+					Body: &ir.Window{
+						Order: []ir.SortField{{
+							Expr: &ir.EnumRef{EnumID: 7, TypeName: "Pri", Member: "hi"},
 						}},
-						Assignments: []prql.Assignment{{
+						Assignments: []ir.Assignment{{
 							Name:  "rn",
-							Value: &prql.Call{Func: "std.row_number"},
+							Value: &ir.Call{Func: "std.row_number"},
 						}},
 					},
 				},

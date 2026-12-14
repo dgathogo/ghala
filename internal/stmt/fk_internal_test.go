@@ -8,7 +8,7 @@ import (
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/pager"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/vfs"
 )
@@ -42,24 +42,24 @@ func TestOnDeleteSetNullTargetNotNullColumnRollback(t *testing.T) {
 			return err
 		}
 		// Verify DDL layer rejects ON DELETE SET NULL on NOT NULL column.
-		_, ddlErr := wcat.CreateTable(ctx, &prql.CreateTableStmt{
+		_, ddlErr := wcat.CreateTable(ctx, &ir.CreateTableStmt{
 			Name: "bad_nn_parent",
-			Columns: []prql.ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
+			Columns: []ir.ColumnDef{
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
 			},
 		})
 		if ddlErr != nil {
 			return ddlErr
 		}
-		_, ddlErr = wcat.CreateTable(ctx, &prql.CreateTableStmt{
+		_, ddlErr = wcat.CreateTable(ctx, &ir.CreateTableStmt{
 			Name: "bad_nn_child",
-			Columns: []prql.ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
+			Columns: []ir.ColumnDef{
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
 				{
 					Name:    "pid",
-					Type:    prql.TypeInt,
+					Type:    ir.TypeInt,
 					NotNull: true,
-					References: &prql.ForeignKey{
+					References: &ir.ForeignKey{
 						Table:    "bad_nn_parent",
 						Column:   "id",
 						OnDelete: "set null",
@@ -84,7 +84,7 @@ func TestOnDeleteSetNullTargetNotNullColumnRollback(t *testing.T) {
 			Name:       "p_nn",
 			RootPageID: parentBT.Root,
 			Columns: []catalog.ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
 			},
 		}); err != nil {
 			return err
@@ -93,8 +93,8 @@ func TestOnDeleteSetNullTargetNotNullColumnRollback(t *testing.T) {
 			Name:       "c_nn",
 			RootPageID: childBT.Root,
 			Columns: []catalog.ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-				{Name: "pid", Type: prql.TypeInt, Nullable: false},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+				{Name: "pid", Type: ir.TypeInt, Nullable: false},
 			},
 			ForeignKeys: []catalog.ForeignKeyDef{
 				{
@@ -118,7 +118,7 @@ func TestOnDeleteSetNullTargetNotNullColumnRollback(t *testing.T) {
 			Name:       "p_nn",
 			RootPageID: parentBT.Root,
 			Columns: []catalog.ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
 			},
 		}); err != nil {
 			return err
@@ -127,8 +127,8 @@ func TestOnDeleteSetNullTargetNotNullColumnRollback(t *testing.T) {
 			Name:       "c_nn",
 			RootPageID: childBT.Root,
 			Columns: []catalog.ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-				{Name: "pid", Type: prql.TypeInt, Nullable: false},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+				{Name: "pid", Type: ir.TypeInt, Nullable: false},
 			},
 			ForeignKeys: []catalog.ForeignKeyDef{
 				{

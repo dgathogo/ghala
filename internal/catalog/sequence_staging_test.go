@@ -8,7 +8,7 @@ import (
 
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -21,7 +21,7 @@ func TestWriteCatalog_SequenceStagingZeroCloneAndFlush(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+		_, err = w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 			t,
 			`create table t { id = int autoincrement primary_key, v = int }`,
 			w.Current(),
@@ -121,7 +121,7 @@ func TestWriteCatalog_SequenceStagingSavepointsAndDDL(t *testing.T) {
 				return err
 			}
 			for _, n := range names {
-				if _, err := w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+				if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 					t,
 					`create table `+n+` { id = int autoincrement primary_key }`,
 					w.Current(),
@@ -196,7 +196,7 @@ func TestWriteCatalog_SequenceStagingSavepointsAndDDL(t *testing.T) {
 	if _, err := w2.NextSequenceVal(ctx, "t1"); err != nil { // 5
 		t.Fatalf("NextSequenceVal 5: %v", err)
 	}
-	if _, err := w2.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w2.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table t2 { id = int autoincrement primary_key }`,
 		w2.Current(),
@@ -368,7 +368,7 @@ func TestWriteCatalog_SequenceStagingEdgeCases(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = w.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+		_, err = w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 			t,
 			`create table e1 { id = int autoincrement primary_key, v = int, note = text }`,
 			w.Current(),
@@ -427,7 +427,7 @@ func TestWriteCatalog_SequenceStagingEdgeCases(t *testing.T) {
 	// Failed DDL inside withTxSavepoint must preserve pre-DDL staged sequence state.
 	cCtx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := w.CreateTable(cCtx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := w.CreateTable(cCtx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table e_fail { id = int primary_key }`,
 		w.Current(),
@@ -442,9 +442,9 @@ func TestWriteCatalog_SequenceStagingEdgeCases(t *testing.T) {
 	if _, err := w.NextSequenceVal(ctx, "e1"); err != nil { // 2
 		t.Fatalf("NextSequenceVal 2 post-fail: %v", err)
 	}
-	if _, err := w.AddColumn(ctx, "e1", &prql.ColumnDef{
+	if _, err := w.AddColumn(ctx, "e1", &ir.ColumnDef{
 		Name: "extra",
-		Type: prql.TypeInt,
+		Type: ir.TypeInt,
 	}, record.NullValue()); err != nil {
 		t.Fatalf("AddColumn: %v", err)
 	}
@@ -463,7 +463,7 @@ func TestWriteCatalog_SequenceStagingEdgeCases(t *testing.T) {
 	if _, err := w.NextSequenceVal(ctx, "e1"); err != nil { // 4
 		t.Fatalf("NextSequenceVal 4: %v", err)
 	}
-	if _, err := w.CreateIndex(ctx, mustCompileStmt[*prql.CreateIndexStmt](
+	if _, err := w.CreateIndex(ctx, mustCompileStmt[*ir.CreateIndexStmt](
 		t,
 		`create index idx_e1_v on e1 { v }`,
 		w.Current(),
@@ -473,7 +473,7 @@ func TestWriteCatalog_SequenceStagingEdgeCases(t *testing.T) {
 	if _, err := w.NextSequenceVal(ctx, "e1"); err != nil { // 5
 		t.Fatalf("NextSequenceVal 5: %v", err)
 	}
-	if _, err := w.CreateView(ctx, mustCompileStmt[*prql.CreateViewStmt](
+	if _, err := w.CreateView(ctx, mustCompileStmt[*ir.CreateViewStmt](
 		t,
 		`create view v_e1 = (from e1 | select { id })`,
 		w.Current(),
@@ -496,7 +496,7 @@ func TestWriteCatalog_SequenceStagingEdgeCases(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = w2.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+		_, err = w2.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 			t,
 			`create table e2 { id = int autoincrement primary_key }`,
 			w2.Current(),
@@ -513,7 +513,7 @@ func TestWriteCatalog_SequenceStagingEdgeCases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mgr.BeginWrite wPart: %v", err)
 	}
-	if _, err := wPart.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := wPart.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table e3 { id = int autoincrement primary_key }`,
 		wPart.Current(),
@@ -577,14 +577,14 @@ func TestWriteCatalog_SetSequenceWatermark(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mgr.BeginWrite setup: %v", err)
 	}
-	if _, err := wSetup.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := wSetup.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table items { id = int primary_key autoincrement, name = text }`,
 		wSetup.Current(),
 	)); err != nil {
 		t.Fatalf("CreateTable items: %v", err)
 	}
-	if _, err := wSetup.CreateTable(ctx, mustCompileStmt[*prql.CreateTableStmt](
+	if _, err := wSetup.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table plain { id = int primary_key, name = text }`,
 		wSetup.Current(),

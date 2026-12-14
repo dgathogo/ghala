@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"ghala.dev/internal/exec"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -167,7 +167,7 @@ func (r *Rows) ensureColMeta() []colMeta {
 	return r.colMeta
 }
 
-func colMetaFromPRQL(pcols []prql.Column) []colMeta {
+func colMetaFromPRQL(pcols []ir.Column) []colMeta {
 	if len(pcols) == 0 {
 		return nil
 	}
@@ -186,7 +186,7 @@ func colMetaFromPRQL(pcols []prql.Column) []colMeta {
 	return out
 }
 
-func writePRQLSchemaKey(b *strings.Builder, cols []prql.Column) {
+func writePRQLSchemaKey(b *strings.Builder, cols []ir.Column) {
 	b.WriteByte('[')
 	for i, c := range cols {
 		if i > 0 {

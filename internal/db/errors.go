@@ -19,6 +19,7 @@ import (
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/stmt"
 	"ghala.dev/internal/vfs"
@@ -370,7 +371,7 @@ var errorMappingTable = []errMappingRule{
 			jsonb.ErrBufferTooSmall,
 			jsonb.ErrInvalidUTF8,
 			jsonb.ErrInvalidJSONPath,
-			prql.ErrNotDDL,
+			ir.ErrNotDDL,
 			prql.ErrEnumMemberLimit,
 			prql.ErrEnumValueOutOfRange,
 			prql.ErrUnknownFunction,

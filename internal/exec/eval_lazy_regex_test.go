@@ -4,17 +4,17 @@ import (
 	"sync"
 	"testing"
 
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/record"
 )
 
 func TestLazyRegexCacheNonRegexAndConcurrentRegex(t *testing.T) {
 	// Non-regex expression must not initialize regexCache.entries.
-	nonRegexExpr := &prql.Binary{
+	nonRegexExpr := &ir.Binary{
 		Op:    token.TokenPlus,
-		Left:  &prql.Literal{Type: prql.TypeInt, Value: int64(2)},
-		Right: &prql.Literal{Type: prql.TypeInt, Value: int64(3)},
+		Left:  &ir.Literal{Type: ir.TypeInt, Value: int64(2)},
+		Right: &ir.Literal{Type: ir.TypeInt, Value: int64(3)},
 	}
 	ev, err := NewExprEvaluator(nonRegexExpr, nil, nil)
 	if err != nil {
@@ -32,10 +32,10 @@ func TestLazyRegexCacheNonRegexAndConcurrentRegex(t *testing.T) {
 	}
 
 	// Dynamic regex evaluator initializes rc lazily under lock and stays race-safe.
-	dynRegexExpr := &prql.Binary{
+	dynRegexExpr := &ir.Binary{
 		Op:    token.TokenRegex,
-		Left:  &prql.ColumnRef{Index: 0},
-		Right: &prql.Param{Index: 1},
+		Left:  &ir.ColumnRef{Index: 0},
+		Right: &ir.Param{Index: 1},
 	}
 	dynEv, err := NewExprEvaluator(dynRegexExpr, []ColumnType{
 		{Type: record.TypeText},
@@ -83,18 +83,18 @@ func TestLazyRegexCacheNonRegexAndConcurrentRegex(t *testing.T) {
 	for i := range oversized {
 		oversized[i] = 'a'
 	}
-	badRegex := &prql.Binary{
+	badRegex := &ir.Binary{
 		Op:    token.TokenRegex,
-		Left:  &prql.Literal{Type: prql.TypeText, Value: "abc"},
-		Right: &prql.Literal{Type: prql.TypeText, Value: string(oversized)},
+		Left:  &ir.Literal{Type: ir.TypeText, Value: "abc"},
+		Right: &ir.Literal{Type: ir.TypeText, Value: string(oversized)},
 	}
 	if _, err := EvalScalar(badRegex, nil); err == nil {
 		t.Fatalf("expected error for oversized regex pattern")
 	}
-	badUTF8 := &prql.Binary{
+	badUTF8 := &ir.Binary{
 		Op:    token.TokenRegex,
-		Left:  &prql.Literal{Type: prql.TypeText, Value: "abc"},
-		Right: &prql.Literal{Type: prql.TypeText, Value: "\xff\xfe"},
+		Left:  &ir.Literal{Type: ir.TypeText, Value: "abc"},
+		Right: &ir.Literal{Type: ir.TypeText, Value: "\xff\xfe"},
 	}
 	if _, err := EvalScalar(badUTF8, nil); err == nil {
 		t.Fatalf("expected error for invalid UTF-8 regex pattern")

@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 
 	"ghala.dev/internal/jsonb"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/record"
 )
@@ -47,33 +47,33 @@ var (
 	fullWeekdayNames  = [7]string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
 )
 
-func irTypeToRecordType(t prql.Type) record.Type {
+func irTypeToRecordType(t ir.Type) record.Type {
 	switch t {
-	case prql.TypeNull:
+	case ir.TypeNull:
 		return record.TypeNull
-	case prql.TypeBool:
+	case ir.TypeBool:
 		return record.TypeBool
-	case prql.TypeInt:
+	case ir.TypeInt:
 		return record.TypeInt
-	case prql.TypeFloat:
+	case ir.TypeFloat:
 		return record.TypeFloat
-	case prql.TypeText:
+	case ir.TypeText:
 		return record.TypeText
-	case prql.TypeBlob:
+	case ir.TypeBlob:
 		return record.TypeBlob
-	case prql.TypeDate:
+	case ir.TypeDate:
 		return record.TypeDate
-	case prql.TypeTime:
+	case ir.TypeTime:
 		return record.TypeTime
-	case prql.TypeTimestamp:
+	case ir.TypeTimestamp:
 		return record.TypeTimestamp
-	case prql.TypeUUID:
+	case ir.TypeUUID:
 		return record.TypeUUID
-	case prql.TypeEnum:
+	case ir.TypeEnum:
 		return record.TypeEnum
-	case prql.TypeJSON:
+	case ir.TypeJSON:
 		return record.TypeJSON
-	case prql.TypeComposite, prql.TypeTuple:
+	case ir.TypeComposite, ir.TypeTuple:
 		return record.TypeStruct
 	default:
 		return record.TypeNull
@@ -149,29 +149,29 @@ func parseUUIDString(s string) (record.Value, error) {
 }
 
 // EvalLiteral evaluates a pure PRQL literal value without allocating an evaluator tree.
-func EvalLiteral(lit *prql.Literal) (record.Value, error) {
+func EvalLiteral(lit *ir.Literal) (record.Value, error) {
 	if lit == nil {
 		return record.NullValue(), fmt.Errorf("%w: nil literal", ErrInvalidArgument)
 	}
 	return evalLiteral(lit)
 }
 
-func evalLiteral(lit *prql.Literal) (record.Value, error) {
-	if lit.Type == prql.TypeNull || lit.Value == nil {
+func evalLiteral(lit *ir.Literal) (record.Value, error) {
+	if lit.Type == ir.TypeNull || lit.Value == nil {
 		return record.NullValue(), nil
 	}
 	switch lit.Type {
-	case prql.TypeBool:
+	case ir.TypeBool:
 		b, ok := lit.Value.(bool)
 		if !ok {
 			return record.Value{}, fmt.Errorf("%w: invalid bool literal %T", ErrInvalidArgument, lit.Value)
 		}
 		return record.BoolValue(b), nil
-	case prql.TypeInt:
+	case ir.TypeInt:
 		return literalIntValue(lit.Value)
-	case prql.TypeFloat:
+	case ir.TypeFloat:
 		return literalFloatValue(lit.Value)
-	case prql.TypeText:
+	case ir.TypeText:
 		s, ok := lit.Value.(string)
 		if !ok {
 			return record.Value{}, fmt.Errorf("%w: invalid text literal %T", ErrInvalidArgument, lit.Value)
@@ -180,7 +180,7 @@ func evalLiteral(lit *prql.Literal) (record.Value, error) {
 			return record.Value{}, record.ErrInvalidUTF8
 		}
 		return record.TextValue(s), nil
-	case prql.TypeBlob:
+	case ir.TypeBlob:
 		switch v := lit.Value.(type) {
 		case []byte:
 			return record.BlobValue(v), nil
@@ -189,7 +189,7 @@ func evalLiteral(lit *prql.Literal) (record.Value, error) {
 		default:
 			return record.Value{}, fmt.Errorf("%w: invalid blob literal %T", ErrInvalidArgument, lit.Value)
 		}
-	case prql.TypeDate:
+	case ir.TypeDate:
 		switch v := lit.Value.(type) {
 		case string:
 			return parseDateString(v)
@@ -203,7 +203,7 @@ func evalLiteral(lit *prql.Literal) (record.Value, error) {
 		default:
 			return record.Value{}, fmt.Errorf("%w: invalid date literal %T", ErrInvalidArgument, lit.Value)
 		}
-	case prql.TypeTime:
+	case ir.TypeTime:
 		switch v := lit.Value.(type) {
 		case string:
 			return parseTimeString(v)
@@ -212,13 +212,13 @@ func evalLiteral(lit *prql.Literal) (record.Value, error) {
 		default:
 			return record.Value{}, fmt.Errorf("%w: invalid time literal %T", ErrInvalidArgument, lit.Value)
 		}
-	case prql.TypeTimestamp:
+	case ir.TypeTimestamp:
 		s, ok := lit.Value.(string)
 		if !ok {
 			return record.Value{}, fmt.Errorf("%w: invalid timestamp literal %T", ErrInvalidArgument, lit.Value)
 		}
 		return parseTimestampString(s)
-	case prql.TypeUUID:
+	case ir.TypeUUID:
 		switch v := lit.Value.(type) {
 		case string:
 			return parseUUIDString(v)
@@ -227,7 +227,7 @@ func evalLiteral(lit *prql.Literal) (record.Value, error) {
 		default:
 			return record.Value{}, fmt.Errorf("%w: invalid uuid literal %T", ErrInvalidArgument, lit.Value)
 		}
-	case prql.TypeJSON:
+	case ir.TypeJSON:
 		switch v := lit.Value.(type) {
 		case string:
 			return record.JSONTextValue([]byte(v))
@@ -236,7 +236,7 @@ func evalLiteral(lit *prql.Literal) (record.Value, error) {
 		default:
 			return record.Value{}, fmt.Errorf("%w: invalid json literal %T", ErrInvalidArgument, lit.Value)
 		}
-	case prql.TypeEnum:
+	case ir.TypeEnum:
 		switch v := lit.Value.(type) {
 		case int16:
 			return record.EnumValue(v), nil
@@ -248,7 +248,7 @@ func evalLiteral(lit *prql.Literal) (record.Value, error) {
 		default:
 			return record.Value{}, fmt.Errorf("%w: unresolved enum literal %v", ErrInvalidArgument, lit.Value)
 		}
-	case prql.TypeUnknown:
+	case ir.TypeUnknown:
 		return evalDynamicLiteral(lit.Value)
 	default:
 		return record.Value{}, fmt.Errorf("%w: unsupported literal type %s", record.ErrTypeMismatch, lit.Type)
@@ -308,14 +308,14 @@ func evalDynamicLiteral(v any) (record.Value, error) {
 }
 
 // EvalParam evaluates a bound PRQL parameter without compiling an evaluator tree.
-func EvalParam(p *prql.Param, params Params) (record.Value, error) {
+func EvalParam(p *ir.Param, params Params) (record.Value, error) {
 	if p == nil {
 		return record.NullValue(), fmt.Errorf("%w: nil param", ErrInvalidArgument)
 	}
 	return coerceParamValue(p, params)
 }
 
-func coerceParamValue(p *prql.Param, params Params) (record.Value, error) {
+func coerceParamValue(p *ir.Param, params Params) (record.Value, error) {
 	if p.Index <= 0 || p.Index > len(params) {
 		return record.Value{}, fmt.Errorf(
 			"%w: parameter $%d out of range [1..%d]",
@@ -332,7 +332,7 @@ func coerceParamValue(p *prql.Param, params Params) (record.Value, error) {
 	if val.Type() == record.TypeText && !utf8.ValidString(val.Text()) {
 		return record.Value{}, record.ErrInvalidUTF8
 	}
-	if p.Type == prql.TypeUnknown || p.Type == prql.TypeNull {
+	if p.Type == ir.TypeUnknown || p.Type == ir.TypeNull {
 		return val, nil
 	}
 	target := irTypeToRecordType(p.Type)
@@ -762,29 +762,29 @@ func isStorableColumnType(ct ColumnType) bool {
 	return true
 }
 
-func inferExprColumnType(expr prql.Expr, inputTypes []ColumnType, schema []prql.Column) ColumnType {
+func inferExprColumnType(expr ir.Expr, inputTypes []ColumnType, schema []ir.Column) ColumnType {
 	switch ex := expr.(type) {
-	case *prql.Literal:
+	case *ir.Literal:
 		rt := irTypeToRecordType(ex.Type)
 		if rt == record.TypeNull {
 			return ColumnType{Type: record.TypeNull, Nullable: true}
 		}
 		return ColumnType{Type: rt, Nullable: false}
-	case *prql.BlobLit:
+	case *ir.BlobLit:
 		return ColumnType{Type: record.TypeBlob}
-	case *prql.EnumRef:
+	case *ir.EnumRef:
 		return ColumnType{Type: record.TypeEnum, EnumID: ex.EnumID}
-	case *prql.Param:
+	case *ir.Param:
 		rt := irTypeToRecordType(ex.Type)
 		if rt == record.TypeNull || rt == record.TypeStruct {
 			return ColumnType{Type: record.TypeNull, Nullable: true}
 		}
 		return ColumnType{Type: rt, Nullable: true, EnumID: ex.EnumID}
-	case *prql.ColumnRef:
+	case *ir.ColumnRef:
 		return inferColRefColumnType(ex.Index, ex.Path, ex.Type, ex.EnumID, inputTypes, schema)
-	case *prql.ExcludedRef:
+	case *ir.ExcludedRef:
 		return inferColRefColumnType(ex.Index, ex.Path, ex.Type, ex.EnumID, inputTypes, schema)
-	case *prql.RowRef:
+	case *ir.RowRef:
 		fields := make([]ColumnType, 0, len(ex.Names))
 		for i := range ex.Names {
 			idx := ex.Offset + i
@@ -798,7 +798,7 @@ func inferExprColumnType(expr prql.Expr, inputTypes []ColumnType, schema []prql.
 			return ColumnType{Type: record.TypeNull, Nullable: true}
 		}
 		return ColumnType{Type: record.TypeStruct, StructFields: fields}
-	case *prql.Tuple:
+	case *ir.Tuple:
 		if len(ex.Fields) == 0 {
 			return ColumnType{Type: record.TypeNull, Nullable: true}
 		}
@@ -811,20 +811,20 @@ func inferExprColumnType(expr prql.Expr, inputTypes []ColumnType, schema []prql.
 			fields[i] = ct
 		}
 		return ColumnType{Type: record.TypeStruct, StructFields: fields}
-	case *prql.IsNull:
+	case *ir.IsNull:
 		return ColumnType{Type: record.TypeBool}
-	case *prql.FString:
+	case *ir.FString:
 		return ColumnType{Type: record.TypeText, Nullable: true}
-	case *prql.Unary:
+	case *ir.Unary:
 		if ex.Op == token.TokenNot {
 			return ColumnType{Type: record.TypeBool, Nullable: true}
 		}
 		return inferExprColumnType(ex.Expr, inputTypes, schema)
-	case *prql.Binary:
+	case *ir.Binary:
 		return inferBinaryColumnType(ex, inputTypes, schema)
-	case *prql.Case:
+	case *ir.Case:
 		return inferCaseColumnType(ex, inputTypes, schema)
-	case *prql.Call:
+	case *ir.Call:
 		return inferCallColumnType(ex, inputTypes, schema)
 	default:
 		return ColumnType{Type: record.TypeNull, Nullable: true}
@@ -834,14 +834,14 @@ func inferExprColumnType(expr prql.Expr, inputTypes []ColumnType, schema []prql.
 func inferColRefColumnType(
 	colIdx int,
 	path []int,
-	irType prql.Type,
+	irType ir.Type,
 	enumID int,
 	inputTypes []ColumnType,
-	schema []prql.Column,
+	schema []ir.Column,
 ) ColumnType {
 	if colIdx >= 0 && colIdx < len(inputTypes) {
 		ct := inputTypes[colIdx]
-		var colMeta *prql.Column
+		var colMeta *ir.Column
 		if colIdx < len(schema) {
 			colMeta = &schema[colIdx]
 		}
@@ -869,7 +869,7 @@ func inferColRefColumnType(
 	return ColumnType{Type: rt, Nullable: true, EnumID: enumID}
 }
 
-func resolveStructFieldIdx(fid, numFields int, colMeta *prql.Column) int {
+func resolveStructFieldIdx(fid, numFields int, colMeta *ir.Column) int {
 	if colMeta != nil && len(colMeta.Fields) > 0 {
 		for i, f := range colMeta.Fields {
 			if f.FieldID == fid {
@@ -939,7 +939,7 @@ func combineColumnTypes(a, b ColumnType) ColumnType {
 	return ColumnType{Type: record.TypeNull, Nullable: true}
 }
 
-func inferBinaryColumnType(ex *prql.Binary, inputTypes []ColumnType, schema []prql.Column) ColumnType {
+func inferBinaryColumnType(ex *ir.Binary, inputTypes []ColumnType, schema []ir.Column) ColumnType {
 	switch ex.Op {
 	case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte,
 		token.TokenGt, token.TokenGte, token.TokenAnd, token.TokenOr,
@@ -962,7 +962,7 @@ func inferBinaryColumnType(ex *prql.Binary, inputTypes []ColumnType, schema []pr
 	}
 }
 
-func inferCaseColumnType(ex *prql.Case, inputTypes []ColumnType, schema []prql.Column) ColumnType {
+func inferCaseColumnType(ex *ir.Case, inputTypes []ColumnType, schema []ir.Column) ColumnType {
 	var acc ColumnType
 	for _, br := range ex.Branches {
 		vt := inferExprColumnType(br.Value, inputTypes, schema)
@@ -978,7 +978,7 @@ func inferCaseColumnType(ex *prql.Case, inputTypes []ColumnType, schema []prql.C
 	return ColumnType{Type: record.TypeNull, Nullable: true}
 }
 
-func inferCallColumnType(ex *prql.Call, inputTypes []ColumnType, schema []prql.Column) ColumnType {
+func inferCallColumnType(ex *ir.Call, inputTypes []ColumnType, schema []ir.Column) ColumnType {
 	switch ex.Func {
 	case "std.in", "std.eq", "std.ne", "std.gt", "std.lt", "std.gte", "std.lte",
 		"std.and", "std.or", "std.not", "std.regex_search",
@@ -1032,16 +1032,16 @@ func inferCallColumnType(ex *prql.Call, inputTypes []ColumnType, schema []prql.C
 	return ColumnType{Type: record.TypeNull, Nullable: true}
 }
 
-func resolveAsTargetType(call *prql.Call) (record.Type, bool) {
+func resolveAsTargetType(call *ir.Call) (record.Type, bool) {
 	if len(call.Args) == 2 {
 		switch arg0 := call.Args[0].Value.(type) {
-		case *prql.Literal:
+		case *ir.Literal:
 			if s, ok := arg0.Value.(string); ok {
 				if t, ok := parseCastTargetType(s); ok {
 					return t, true
 				}
 			}
-		case *prql.ColumnRef:
+		case *ir.ColumnRef:
 			if t, ok := parseCastTargetType(arg0.Name); ok {
 				return t, true
 			}

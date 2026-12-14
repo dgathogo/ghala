@@ -13,13 +13,14 @@ import (
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/record"
 )
 
 type execFolder struct{}
 
-func (execFolder) FoldConst(expr prql.Expr) (record.Value, bool, error) {
+func (execFolder) FoldConst(expr ir.Expr) (record.Value, bool, error) {
 	return exec.FoldConstant(expr)
 }
 
@@ -32,13 +33,13 @@ func buildTestCatalog(t *testing.T) *catalog.Catalog {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "bio", Type: prql.TypeText, Nullable: true},
-			{Name: "age", Type: prql.TypeInt, Nullable: false},
-			{Name: "avatar", Type: prql.TypeBlob, Nullable: true},
-			{Name: "email", Type: prql.TypeText, Nullable: false, Unique: true},
-			{Name: "org_id", Type: prql.TypeInt, Nullable: false},
-			{Name: "score", Type: prql.TypeFloat, Nullable: true},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "bio", Type: ir.TypeText, Nullable: true},
+			{Name: "age", Type: ir.TypeInt, Nullable: false},
+			{Name: "avatar", Type: ir.TypeBlob, Nullable: true},
+			{Name: "email", Type: ir.TypeText, Nullable: false, Unique: true},
+			{Name: "org_id", Type: ir.TypeInt, Nullable: false},
+			{Name: "score", Type: ir.TypeFloat, Nullable: true},
 		},
 	})
 	if err != nil {
@@ -71,9 +72,9 @@ func buildTestCatalog(t *testing.T) *catalog.Catalog {
 		ClusteredPK: false,
 		PKColumns:   []string{"tenant", "code"},
 		Columns: []catalog.ColumnDef{
-			{Name: "tenant", Type: prql.TypeText, Nullable: false},
-			{Name: "code", Type: prql.TypeInt, Nullable: false},
-			{Name: "payload", Type: prql.TypeText, Nullable: true},
+			{Name: "tenant", Type: ir.TypeText, Nullable: false},
+			{Name: "code", Type: ir.TypeInt, Nullable: false},
+			{Name: "payload", Type: ir.TypeText, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable items: %v", err)
@@ -98,7 +99,7 @@ func buildTestCatalog(t *testing.T) *catalog.Catalog {
 	return cat
 }
 
-func compilePipeline(t *testing.T, cat *catalog.Catalog, query string) *prql.Pipeline {
+func compilePipeline(t *testing.T, cat *catalog.Catalog, query string) *ir.Pipeline {
 	t.Helper()
 	p, err := prql.CompileQuery(query, cat)
 	if err != nil {
@@ -140,7 +141,7 @@ func TestOptimizeQuery_NilAndUnsupported(t *testing.T) {
 	}
 
 	// Cyclic subquery pointer guard.
-	cyclic := &prql.Pipeline{}
+	cyclic := &ir.Pipeline{}
 	cyclic.Subquery = cyclic
 	if _, err := plan.OptimizeQuery(cyclic, plan.OptimizeOptions{Catalog: cat}); !errors.Is(err, plan.ErrCyclicPlan) {
 		t.Fatalf("cyclic pipeline err = %v, want ErrCyclicPlan", err)
@@ -186,11 +187,11 @@ func TestOptimizeQuery_VirtualTablePushdownAndPruning(t *testing.T) {
 	if !ok {
 		t.Fatalf("root = %T, want *PhysicalFilter\n%s", phys.Root, phys.Explain())
 	}
-	bin, ok := flt.Predicate.(*prql.Binary)
+	bin, ok := flt.Predicate.(*ir.Binary)
 	if !ok {
 		t.Fatalf("predicate = %T, want *prql.Binary", flt.Predicate)
 	}
-	ref, ok := bin.Left.(*prql.ColumnRef)
+	ref, ok := bin.Left.(*ir.ColumnRef)
 	if !ok || ref.Index != 0 {
 		t.Fatalf("reindexed filter ref = %#v, want Index 0", bin.Left)
 	}
@@ -276,11 +277,11 @@ func TestOptimizeQuery_ToastSkippingColumnPruning(t *testing.T) {
 	// Reindexed filter must reference age at chunk index 1.
 	proj := phys.Root.(*plan.PhysicalProject)
 	flt := proj.Input.(*plan.PhysicalFilter)
-	bin := flt.Predicate.(*prql.Binary)
-	if ref := bin.Left.(*prql.ColumnRef); ref.Index != 1 {
+	bin := flt.Predicate.(*ir.Binary)
+	if ref := bin.Left.(*ir.ColumnRef); ref.Index != 1 {
 		t.Fatalf("reindexed age ref.Index = %d, want 1", ref.Index)
 	}
-	if ref := proj.Exprs[0].(*prql.ColumnRef); ref.Index != 0 {
+	if ref := proj.Exprs[0].(*ir.ColumnRef); ref.Index != 0 {
 		t.Fatalf("reindexed select id ref.Index = %d, want 0", ref.Index)
 	}
 
@@ -337,8 +338,8 @@ func TestOptimizeQuery_ConstantFoldingAndContradictions(t *testing.T) {
 	if !ok {
 		t.Fatalf("proj.Input = %T, want *PhysicalFilter", proj.Input)
 	}
-	bin := flt.Predicate.(*prql.Binary)
-	lit, ok := bin.Right.(*prql.Literal)
+	bin := flt.Predicate.(*ir.Binary)
+	lit, ok := bin.Right.(*ir.Literal)
 	if !ok || lit.Value != int64(10) {
 		t.Fatalf("folded RHS = %#v, want int64(10)", bin.Right)
 	}
@@ -591,7 +592,7 @@ func TestOptimizeQuery_ExtendedPassesAndConcurrency(t *testing.T) {
 
 	// 6. Missing table returns ErrNotFound / catalog.ErrNotFound.
 	if _, err := plan.OptimizeQuery(
-		&prql.Pipeline{Source: "missing_tbl"},
+		&ir.Pipeline{Source: "missing_tbl"},
 		plan.OptimizeOptions{Catalog: cat},
 	); !errors.Is(err, plan.ErrNotFound) ||
 		!errors.Is(err, catalog.ErrNotFound) {
@@ -617,7 +618,7 @@ func TestOptimizeQuery_EdgeCasesAndExplain(t *testing.T) {
 	b := catalog.NewBuilder(1, page.ID(1))
 	if err := b.AddEnum(catalog.EnumDef{
 		Name: "Role",
-		Members: []prql.EnumMember{
+		Members: []ir.EnumMember{
 			{Name: "guest", Value: 0},
 			{Name: "admin", Value: 1},
 		},
@@ -630,13 +631,13 @@ func TestOptimizeQuery_EdgeCasesAndExplain(t *testing.T) {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "d", Type: prql.TypeDate, Nullable: false},
-			{Name: "tm", Type: prql.TypeTime, Nullable: false},
-			{Name: "ts", Type: prql.TypeTimestamp, Nullable: false},
-			{Name: "role", Type: prql.TypeEnum, TypeName: "Role", Nullable: false},
-			{Name: "raw", Type: prql.TypeBlob, Nullable: true},
-			{Name: "score", Type: prql.TypeFloat, Nullable: true},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "d", Type: ir.TypeDate, Nullable: false},
+			{Name: "tm", Type: ir.TypeTime, Nullable: false},
+			{Name: "ts", Type: ir.TypeTimestamp, Nullable: false},
+			{Name: "role", Type: ir.TypeEnum, TypeName: "Role", Nullable: false},
+			{Name: "raw", Type: ir.TypeBlob, Nullable: true},
+			{Name: "score", Type: ir.TypeFloat, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable: %v", err)
@@ -658,8 +659,8 @@ func TestOptimizeQuery_EdgeCasesAndExplain(t *testing.T) {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "body", Type: prql.TypeText, Nullable: false},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "body", Type: ir.TypeText, Nullable: false},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable docs: %v", err)
@@ -678,7 +679,7 @@ func TestOptimizeQuery_EdgeCasesAndExplain(t *testing.T) {
 	if err := b.AddView(catalog.ViewDef{
 		Name:           "v_docs",
 		CanonicalQuery: "from docs | select { id }",
-		Columns:        []prql.Column{{Name: "id", Type: prql.TypeInt}},
+		Columns:        []ir.Column{{Name: "id", Type: ir.TypeInt}},
 	}); err != nil {
 		t.Fatalf("AddView: %v", err)
 	}
@@ -689,7 +690,7 @@ func TestOptimizeQuery_EdgeCasesAndExplain(t *testing.T) {
 
 	// View expands and SearchTransform on table with text index produces PhysicalFTSSearch.
 	if physView, err := plan.OptimizeQuery(
-		&prql.Pipeline{Source: "v_docs"},
+		&ir.Pipeline{Source: "v_docs"},
 		plan.OptimizeOptions{Catalog: cat},
 	); err != nil {
 		t.Fatalf("view err = %v, want nil", err)
@@ -786,12 +787,12 @@ func TestOptimizeQuery_LiteralsWithoutFolderAndNodeTraits(t *testing.T) {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "d", Type: prql.TypeDate, Nullable: false},
-			{Name: "tm", Type: prql.TypeTime, Nullable: false},
-			{Name: "ts", Type: prql.TypeTimestamp, Nullable: false},
-			{Name: "uid", Type: prql.TypeUUID, Nullable: false},
-			{Name: "note", Type: prql.TypeText, Nullable: true},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "d", Type: ir.TypeDate, Nullable: false},
+			{Name: "tm", Type: ir.TypeTime, Nullable: false},
+			{Name: "ts", Type: ir.TypeTimestamp, Nullable: false},
+			{Name: "uid", Type: ir.TypeUUID, Nullable: false},
+			{Name: "note", Type: ir.TypeText, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable: %v", err)
@@ -890,15 +891,15 @@ func TestOptimizeQuery_LiteralsWithoutFolderAndNodeTraits(t *testing.T) {
 	}
 
 	// UUID literal bound directly via IR.
-	pUUID := &prql.Pipeline{
+	pUUID := &ir.Pipeline{
 		Source: "logs",
-		Transforms: []prql.Transform{
-			&prql.Filter{
-				Predicate: &prql.Binary{
+		Transforms: []ir.Transform{
+			&ir.Filter{
+				Predicate: &ir.Binary{
 					Op:    token.TokenEq,
-					Left:  &prql.ColumnRef{Index: 4, Name: "uid", Type: prql.TypeUUID},
-					Right: &prql.Literal{Value: "00112233-4455-6677-8899-aabbccddeeff", Type: prql.TypeUUID},
-					Type:  prql.TypeBool,
+					Left:  &ir.ColumnRef{Index: 4, Name: "uid", Type: ir.TypeUUID},
+					Right: &ir.Literal{Value: "00112233-4455-6677-8899-aabbccddeeff", Type: ir.TypeUUID},
+					Type:  ir.TypeBool,
 				},
 			},
 		},
@@ -914,10 +915,10 @@ func TestOptimizeQuery_LiteralsWithoutFolderAndNodeTraits(t *testing.T) {
 }
 
 type stubFolder struct {
-	fn func(prql.Expr) (record.Value, bool, error)
+	fn func(ir.Expr) (record.Value, bool, error)
 }
 
-func (s stubFolder) FoldConst(expr prql.Expr) (record.Value, bool, error) {
+func (s stubFolder) FoldConst(expr ir.Expr) (record.Value, bool, error) {
 	return s.fn(expr)
 }
 
@@ -953,7 +954,7 @@ func TestOptimizeQuery_RegressionGuards(t *testing.T) {
 					phys.Explain(),
 				)
 			}
-			if call, ok := flt.Predicate.(*prql.Call); !ok || call.Func != "std.in" {
+			if call, ok := flt.Predicate.(*ir.Call); !ok || call.Func != "std.in" {
 				t.Fatalf("%q: residual = %T, want std.in call", q, flt.Predicate)
 			}
 		}
@@ -997,8 +998,8 @@ func TestOptimizeQuery_RegressionGuards(t *testing.T) {
 	for _, tc := range foldCases {
 		t.Run("fold_"+tc.name, func(t *testing.T) {
 			p := compilePipeline(t, cat, `from users | select { x = 1 + 1 }`)
-			folder := stubFolder{fn: func(e prql.Expr) (record.Value, bool, error) {
-				if _, isBin := e.(*prql.Binary); isBin {
+			folder := stubFolder{fn: func(e ir.Expr) (record.Value, bool, error) {
+				if _, isBin := e.(*ir.Binary); isBin {
 					return tc.val, true, nil
 				}
 				return record.Value{}, false, nil
@@ -1009,7 +1010,7 @@ func TestOptimizeQuery_RegressionGuards(t *testing.T) {
 			}
 			_ = phys.Explain()
 			if proj, ok := phys.Root.(*plan.PhysicalProject); ok {
-				if _, err := prql.FormatExpr(proj.Exprs[0]); err != nil {
+				if _, err := ir.FormatExpr(proj.Exprs[0]); err != nil {
 					t.Fatalf("%s FormatExpr(%#v): %v", tc.name, proj.Exprs[0], err)
 				}
 				if _, err := exec.EvalScalar(proj.Exprs[0], nil); err != nil {
@@ -1076,9 +1077,9 @@ func TestOptimizeQuery_RegressionGuards(t *testing.T) {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "ts", Type: prql.TypeTimestamp, Nullable: false},
-			{Name: "val", Type: prql.TypeFloat, Nullable: false},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "ts", Type: ir.TypeTimestamp, Nullable: false},
+			{Name: "val", Type: ir.TypeFloat, Nullable: false},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable metrics: %v", err)
@@ -1098,15 +1099,15 @@ func TestOptimizeQuery_RegressionGuards(t *testing.T) {
 	}
 
 	t.Run("timestamp_date_only_literal", func(t *testing.T) {
-		pTSDate := &prql.Pipeline{
+		pTSDate := &ir.Pipeline{
 			Source: "metrics",
-			Transforms: []prql.Transform{
-				&prql.Filter{
-					Predicate: &prql.Binary{
+			Transforms: []ir.Transform{
+				&ir.Filter{
+					Predicate: &ir.Binary{
 						Op:    token.TokenGte,
-						Left:  &prql.ColumnRef{Index: 1, Name: "ts", Type: prql.TypeTimestamp},
-						Right: &prql.Literal{Value: "2026-01-01", Type: prql.TypeTimestamp},
-						Type:  prql.TypeBool,
+						Left:  &ir.ColumnRef{Index: 1, Name: "ts", Type: ir.TypeTimestamp},
+						Right: &ir.Literal{Value: "2026-01-01", Type: ir.TypeTimestamp},
+						Type:  ir.TypeBool,
 					},
 				},
 			},
@@ -1127,19 +1128,19 @@ func TestOptimizeQuery_RegressionGuards(t *testing.T) {
 	})
 
 	t.Run("unary_plus_bounds", func(t *testing.T) {
-		pPlusPK := &prql.Pipeline{
+		pPlusPK := &ir.Pipeline{
 			Source: "metrics",
-			Transforms: []prql.Transform{
-				&prql.Filter{
-					Predicate: &prql.Binary{
+			Transforms: []ir.Transform{
+				&ir.Filter{
+					Predicate: &ir.Binary{
 						Op:   token.TokenEq,
-						Left: &prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt},
-						Right: &prql.Unary{
+						Left: &ir.ColumnRef{Index: 0, Name: "id", Type: ir.TypeInt},
+						Right: &ir.Unary{
 							Op:   token.TokenPlus,
-							Expr: &prql.Literal{Value: int64(5), Type: prql.TypeInt},
-							Type: prql.TypeInt,
+							Expr: &ir.Literal{Value: int64(5), Type: ir.TypeInt},
+							Type: ir.TypeInt,
 						},
-						Type: prql.TypeBool,
+						Type: ir.TypeBool,
 					},
 				},
 			},
@@ -1154,19 +1155,19 @@ func TestOptimizeQuery_RegressionGuards(t *testing.T) {
 			t.Fatalf("unary + PK = %T (%s), want exact TableScan PK=5", physPlusPK.Root, physPlusPK.Explain())
 		}
 
-		pPlusFlt := &prql.Pipeline{
+		pPlusFlt := &ir.Pipeline{
 			Source: "metrics",
-			Transforms: []prql.Transform{
-				&prql.Filter{
-					Predicate: &prql.Binary{
+			Transforms: []ir.Transform{
+				&ir.Filter{
+					Predicate: &ir.Binary{
 						Op:   token.TokenGte,
-						Left: &prql.ColumnRef{Index: 2, Name: "val", Type: prql.TypeFloat},
-						Right: &prql.Unary{
+						Left: &ir.ColumnRef{Index: 2, Name: "val", Type: ir.TypeFloat},
+						Right: &ir.Unary{
 							Op:   token.TokenPlus,
-							Expr: &prql.Literal{Value: float64(3.5), Type: prql.TypeFloat},
-							Type: prql.TypeFloat,
+							Expr: &ir.Literal{Value: float64(3.5), Type: ir.TypeFloat},
+							Type: ir.TypeFloat,
 						},
-						Type: prql.TypeBool,
+						Type: ir.TypeBool,
 					},
 				},
 			},
@@ -1219,8 +1220,8 @@ func TestOptimizeQuery_RegressionGuards(t *testing.T) {
 	for _, tc := range extremeDates {
 		t.Run("fold_"+tc.name, func(t *testing.T) {
 			p := compilePipeline(t, cat, `from users | select { x = 1 + 1 }`)
-			folder := stubFolder{fn: func(e prql.Expr) (record.Value, bool, error) {
-				if _, isBin := e.(*prql.Binary); isBin {
+			folder := stubFolder{fn: func(e ir.Expr) (record.Value, bool, error) {
+				if _, isBin := e.(*ir.Binary); isBin {
 					return tc.val, true, nil
 				}
 				return record.Value{}, false, nil
@@ -1230,7 +1231,7 @@ func TestOptimizeQuery_RegressionGuards(t *testing.T) {
 				t.Fatalf("OptimizeQuery(%s): %v", tc.name, err)
 			}
 			if proj, ok := phys.Root.(*plan.PhysicalProject); ok {
-				if _, err := prql.FormatExpr(proj.Exprs[0]); err != nil {
+				if _, err := ir.FormatExpr(proj.Exprs[0]); err != nil {
 					t.Fatalf("%s FormatExpr(%#v): %v", tc.name, proj.Exprs[0], err)
 				}
 				if _, err := exec.EvalScalar(proj.Exprs[0], nil); err != nil {
@@ -1298,9 +1299,9 @@ func TestOptimizeIncludeRowKeyEdgeCases(t *testing.T) {
 			ClusteredPK: true,
 			PKColumns:   []string{"id"},
 			Columns: []catalog.ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-				{Name: "k", Type: prql.TypeInt, Nullable: false},
-				{Name: "val", Type: prql.TypeInt, Nullable: false},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+				{Name: "k", Type: ir.TypeInt, Nullable: false},
+				{Name: "val", Type: ir.TypeInt, Nullable: false},
 			},
 		},
 		{
@@ -1309,9 +1310,9 @@ func TestOptimizeIncludeRowKeyEdgeCases(t *testing.T) {
 			ClusteredPK: true,
 			PKColumns:   []string{"id"},
 			Columns: []catalog.ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-				{Name: "k", Type: prql.TypeInt, Nullable: false},
-				{Name: "label", Type: prql.TypeText, Nullable: false},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+				{Name: "k", Type: ir.TypeInt, Nullable: false},
+				{Name: "label", Type: ir.TypeText, Nullable: false},
 			},
 		},
 		{
@@ -1320,9 +1321,9 @@ func TestOptimizeIncludeRowKeyEdgeCases(t *testing.T) {
 			ClusteredPK: true,
 			PKColumns:   []string{"id"},
 			Columns: []catalog.ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-				{Name: "v", Type: prql.TypeInt, Nullable: false},
-				{Name: "__ghala_row_key", Type: prql.TypeInt, Nullable: false},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+				{Name: "v", Type: ir.TypeInt, Nullable: false},
+				{Name: "__ghala_row_key", Type: ir.TypeInt, Nullable: false},
 			},
 		},
 	} {
@@ -1436,11 +1437,11 @@ func TestOptimizeQuery_ViewExpansion(t *testing.T) {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "bio", Type: prql.TypeText, Nullable: true},
-			{Name: "age", Type: prql.TypeInt, Nullable: false},
-			{Name: "email", Type: prql.TypeText, Nullable: false, Unique: true},
-			{Name: "org_id", Type: prql.TypeInt, Nullable: false},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "bio", Type: ir.TypeText, Nullable: true},
+			{Name: "age", Type: ir.TypeInt, Nullable: false},
+			{Name: "email", Type: ir.TypeText, Nullable: false, Unique: true},
+			{Name: "org_id", Type: ir.TypeInt, Nullable: false},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable users: %v", err)
@@ -1451,9 +1452,9 @@ func TestOptimizeQuery_ViewExpansion(t *testing.T) {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "user_id", Type: prql.TypeInt, Nullable: false},
-			{Name: "total", Type: prql.TypeInt, Nullable: false},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "user_id", Type: ir.TypeInt, Nullable: false},
+			{Name: "total", Type: ir.TypeInt, Nullable: false},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable orders: %v", err)
@@ -1546,7 +1547,7 @@ func TestOptimizeQuery_CoveringIndexOnlyScan(t *testing.T) {
 	b := catalog.NewBuilder(1, page.ID(1))
 	if err := b.AddEnum(catalog.EnumDef{
 		Name: "Status",
-		Members: []prql.EnumMember{
+		Members: []ir.EnumMember{
 			{Name: "active", Value: 0},
 			{Name: "disabled", Value: 1},
 		},
@@ -1556,8 +1557,8 @@ func TestOptimizeQuery_CoveringIndexOnlyScan(t *testing.T) {
 	if err := b.AddType(catalog.CompositeDef{
 		Name: "Addr",
 		Fields: []catalog.CompositeFieldDef{
-			{FieldID: 1, Name: "city", Type: prql.TypeText},
-			{FieldID: 2, Name: "zip", Type: prql.TypeInt},
+			{FieldID: 1, Name: "city", Type: ir.TypeText},
+			{FieldID: 2, Name: "zip", Type: ir.TypeInt},
 		},
 	}); err != nil {
 		t.Fatalf("AddComposite: %v", err)
@@ -1568,20 +1569,20 @@ func TestOptimizeQuery_CoveringIndexOnlyScan(t *testing.T) {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "org_id", Type: prql.TypeInt, Nullable: false},
-			{Name: "email", Type: prql.TypeText, Nullable: false},
-			{Name: "bio", Type: prql.TypeText, Nullable: true},
-			{Name: "score", Type: prql.TypeFloat, Nullable: true},
-			{Name: "status", Type: prql.TypeEnum, TypeName: "Status", Nullable: false},
-			{Name: "active", Type: prql.TypeBool, Nullable: false},
-			{Name: "d", Type: prql.TypeDate, Nullable: false},
-			{Name: "tm", Type: prql.TypeTime, Nullable: false},
-			{Name: "ts", Type: prql.TypeTimestamp, Nullable: false},
-			{Name: "uid", Type: prql.TypeUUID, Nullable: false},
-			{Name: "raw", Type: prql.TypeBlob, Nullable: false},
-			{Name: "meta", Type: prql.TypeJSON, Nullable: true},
-			{Name: "addr", Type: prql.TypeComposite, TypeName: "Addr", Nullable: true},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "org_id", Type: ir.TypeInt, Nullable: false},
+			{Name: "email", Type: ir.TypeText, Nullable: false},
+			{Name: "bio", Type: ir.TypeText, Nullable: true},
+			{Name: "score", Type: ir.TypeFloat, Nullable: true},
+			{Name: "status", Type: ir.TypeEnum, TypeName: "Status", Nullable: false},
+			{Name: "active", Type: ir.TypeBool, Nullable: false},
+			{Name: "d", Type: ir.TypeDate, Nullable: false},
+			{Name: "tm", Type: ir.TypeTime, Nullable: false},
+			{Name: "ts", Type: ir.TypeTimestamp, Nullable: false},
+			{Name: "uid", Type: ir.TypeUUID, Nullable: false},
+			{Name: "raw", Type: ir.TypeBlob, Nullable: false},
+			{Name: "meta", Type: ir.TypeJSON, Nullable: true},
+			{Name: "addr", Type: ir.TypeComposite, TypeName: "Addr", Nullable: true},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable accounts: %v", err)
@@ -1720,16 +1721,16 @@ func TestOptimizeQuery_ExpressionAndCompositeIndexes(t *testing.T) {
 	if err := b.AddEnum(catalog.EnumDef{
 		ID:      1,
 		Name:    "Zone",
-		Members: []prql.EnumMember{{Name: "east", Value: 1}, {Name: "west", Value: 2}},
+		Members: []ir.EnumMember{{Name: "east", Value: 1}, {Name: "west", Value: 2}},
 	}); err != nil {
 		t.Fatalf("AddEnum: %v", err)
 	}
 	if err := b.AddType(catalog.CompositeDef{
 		Name: "Location",
 		Fields: []catalog.CompositeFieldDef{
-			{FieldID: 1, Name: "city", Type: prql.TypeText},
-			{FieldID: 2, Name: "zip", Type: prql.TypeInt},
-			{FieldID: 3, Name: "zone", Type: prql.TypeEnum, TypeName: "Zone", EnumID: 1},
+			{FieldID: 1, Name: "city", Type: ir.TypeText},
+			{FieldID: 2, Name: "zip", Type: ir.TypeInt},
+			{FieldID: 3, Name: "zone", Type: ir.TypeEnum, TypeName: "Zone", EnumID: 1},
 		},
 	}); err != nil {
 		t.Fatalf("AddType: %v", err)
@@ -1740,11 +1741,11 @@ func TestOptimizeQuery_ExpressionAndCompositeIndexes(t *testing.T) {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "org_id", Type: prql.TypeInt, Nullable: false},
-			{Name: "name", Type: prql.TypeText, Nullable: false},
-			{Name: "location", Type: prql.TypeComposite, TypeName: "Location", Nullable: true},
-			{Name: "meta", Type: prql.TypeJSON, Nullable: true},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "org_id", Type: ir.TypeInt, Nullable: false},
+			{Name: "name", Type: ir.TypeText, Nullable: false},
+			{Name: "location", Type: ir.TypeComposite, TypeName: "Location", Nullable: true},
+			{Name: "meta", Type: ir.TypeJSON, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable: %v", err)
@@ -1766,7 +1767,7 @@ func TestOptimizeQuery_ExpressionAndCompositeIndexes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Compile %q: %v", ddl, err)
 		}
-		ci := stmts[0].(*prql.CreateIndexStmt)
+		ci := stmts[0].(*ir.CreateIndexStmt)
 		keys := make([]catalog.IndexKeyDef, len(ci.Keys))
 		for j, k := range ci.Keys {
 			colName := k.Column

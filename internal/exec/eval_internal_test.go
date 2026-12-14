@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/jsonb"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -21,7 +21,7 @@ func TestEvalInternal_ToastAndCorruptJSONBAndDynamicLiteral(t *testing.T) {
 		t.Fatalf("jsonGet(toast) err = %v, want record.ErrInvalidArgument", err)
 	}
 	toastRow := SliceRowView{toastText}
-	toastNode := &evalNode{children: []*evalNode{{expr: &prql.ColumnRef{Index: 0, Type: prql.TypeText}}}}
+	toastNode := &evalNode{children: []*evalNode{{expr: &ir.ColumnRef{Index: 0, Type: ir.TypeText}}}}
 	if _, err := evalTextUnaryCall(
 		toastNode,
 		"std.text.lower",
@@ -35,8 +35,8 @@ func TestEvalInternal_ToastAndCorruptJSONBAndDynamicLiteral(t *testing.T) {
 		t.Fatalf("evalTextUnaryCall(toast) err = %v, want record.ErrInvalidArgument", err)
 	}
 	predNode := &evalNode{children: []*evalNode{
-		{expr: &prql.Literal{Type: prql.TypeText, Value: "a"}},
-		{expr: &prql.ColumnRef{Index: 0, Type: prql.TypeText}},
+		{expr: &ir.Literal{Type: ir.TypeText, Value: "a"}},
+		{expr: &ir.ColumnRef{Index: 0, Type: ir.TypeText}},
 	}}
 	if _, err := evalTextPredCall(
 		predNode,
@@ -50,7 +50,7 @@ func TestEvalInternal_ToastAndCorruptJSONBAndDynamicLiteral(t *testing.T) {
 	) {
 		t.Fatalf("evalTextPredCall(toast) err = %v, want record.ErrInvalidArgument", err)
 	}
-	lenNode := &evalNode{children: []*evalNode{{expr: &prql.ColumnRef{Index: 0, Type: prql.TypeText}}}}
+	lenNode := &evalNode{children: []*evalNode{{expr: &ir.ColumnRef{Index: 0, Type: ir.TypeText}}}}
 	if _, err := evalTextSpecialCall(
 		lenNode,
 		"std.text.length",
@@ -105,9 +105,9 @@ func TestEvalInternal_ToastAndCorruptJSONBAndDynamicLiteral(t *testing.T) {
 	}
 
 	// evalDateCall TOAST guards
-	dateNull := &prql.Literal{Type: prql.TypeNull}
-	dateText := &prql.Literal{Type: prql.TypeText, Value: "day"}
-	toastCol := &prql.ColumnRef{Index: 0, Type: prql.TypeText}
+	dateNull := &ir.Literal{Type: ir.TypeNull}
+	dateText := &ir.Literal{Type: ir.TypeText, Value: "day"}
+	toastCol := &ir.ColumnRef{Index: 0, Type: ir.TypeText}
 	for _, tc := range []struct {
 		fn   string
 		args []*evalNode

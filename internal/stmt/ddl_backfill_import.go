@@ -14,12 +14,12 @@ import (
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/exec"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/vfs"
 )
 
-func renameAlterDDL(st *execState, s *prql.AlterTableStmt) error {
+func renameAlterDDL(st *execState, s *ir.AlterTableStmt) error {
 	if s.Rename == nil {
 		return ErrInvalidArgument
 	}
@@ -31,14 +31,14 @@ func renameAlterDDL(st *execState, s *prql.AlterTableStmt) error {
 	return err
 }
 
-func restartSequenceDDL(st *execState, s *prql.AlterTableStmt) error {
+func restartSequenceDDL(st *execState, s *ir.AlterTableStmt) error {
 	if s.Restart == nil || s.Restart.Value < 1 {
 		return fmt.Errorf("%w: restart value must be >= 1", ErrInvalidArgument)
 	}
 	return st.sctx.WCat.SetSequenceWatermark(st.ctx, s.Table, s.Restart.Column, s.Restart.Value-1)
 }
 
-func addColumnDDL(st *execState, s *prql.AlterTableStmt) error {
+func addColumnDDL(st *execState, s *ir.AlterTableStmt) error {
 	if s.Add == nil {
 		return ErrInvalidArgument
 	}
@@ -126,55 +126,55 @@ func addColumnDDL(st *execState, s *prql.AlterTableStmt) error {
 	return nil
 }
 
-func resolvePRQLColumnType(cat *catalog.Catalog, col *prql.ColumnDef) (prql.Type, string) {
+func resolvePRQLColumnType(cat *catalog.Catalog, col *ir.ColumnDef) (ir.Type, string) {
 	if col.TypeName != "" {
 		if _, ok := cat.Enum(col.TypeName); ok {
-			return prql.TypeEnum, col.TypeName
+			return ir.TypeEnum, col.TypeName
 		}
 		if _, ok := cat.Type(col.TypeName); ok {
-			return prql.TypeComposite, col.TypeName
+			return ir.TypeComposite, col.TypeName
 		}
 	}
 	return col.Type, col.TypeName
 }
 
-func exprReferencesColumns(expr prql.Expr) bool {
+func exprReferencesColumns(expr ir.Expr) bool {
 	found := false
-	var walk func(prql.Expr)
-	walk = func(node prql.Expr) {
+	var walk func(ir.Expr)
+	walk = func(node ir.Expr) {
 		if node == nil || found {
 			return
 		}
 		switch ex := node.(type) {
-		case *prql.ColumnRef, *prql.RowRef, *prql.ExcludedRef:
+		case *ir.ColumnRef, *ir.RowRef, *ir.ExcludedRef:
 			found = true
-		case *prql.Unary:
+		case *ir.Unary:
 			walk(ex.Expr)
-		case *prql.IsNull:
+		case *ir.IsNull:
 			walk(ex.Expr)
-		case *prql.Binary:
+		case *ir.Binary:
 			walk(ex.Left)
 			walk(ex.Right)
-		case *prql.Call:
+		case *ir.Call:
 			for _, a := range ex.Args {
 				walk(a.Value)
 			}
-		case *prql.FString:
+		case *ir.FString:
 			for _, p := range ex.Parts {
 				walk(p.Expr)
 			}
-		case *prql.Array:
+		case *ir.Array:
 			for _, it := range ex.Items {
 				walk(it)
 			}
-		case *prql.Tuple:
+		case *ir.Tuple:
 			for _, f := range ex.Fields {
 				walk(f.Value)
 			}
-		case *prql.Range:
+		case *ir.Range:
 			walk(ex.Start)
 			walk(ex.End)
-		case *prql.Case:
+		case *ir.Case:
 			for _, br := range ex.Branches {
 				walk(br.Condition)
 				walk(br.Value)
@@ -188,7 +188,7 @@ func exprReferencesColumns(expr prql.Expr) bool {
 func validateInitialDefaultSize(
 	st *execState,
 	cat *catalog.Catalog,
-	targetType prql.Type,
+	targetType ir.Type,
 	targetTypeName string,
 	val record.Value,
 ) error {
@@ -237,7 +237,7 @@ func valueRawSize(val record.Value) uint64 {
 
 func buildSingleColSpec(
 	cat *catalog.Catalog,
-	targetType prql.Type,
+	targetType ir.Type,
 	targetTypeName string,
 ) (record.ColumnSpec, error) {
 	rt, ok := prqlTypeToRecordType(targetType)
@@ -344,7 +344,7 @@ func validateAddColumnChecks(
 func evaluateNamedCheckPreds(
 	st *execState,
 	checks []compiledCheck,
-	tablePRQL []prql.Column,
+	tablePRQL []ir.Column,
 	vals []record.Value,
 	targetName string,
 ) error {
@@ -415,7 +415,7 @@ func backfillAddColumnUniqueIndex(
 	newIdx := &updatedTbl.Indexes[len(updatedTbl.Indexes)-1]
 	kBytes, err := encodeSingleKeyBytes(newCol, initialDefault)
 	if err != nil {
-		return wrapIndexKeySizeErr(err, newCol.Type == prql.TypeText)
+		return wrapIndexKeySizeErr(err, newCol.Type == ir.TypeText)
 	}
 
 	if !initialDefault.IsNull() {
@@ -691,7 +691,7 @@ func backfillIndexStreaming(
 	st *execState,
 	cat *catalog.Catalog,
 	tbl *catalog.TableDef,
-	tablePRQL []prql.Column,
+	tablePRQL []ir.Column,
 	tblBT btree.Table,
 	idx *catalog.IndexDef,
 	hasTextKey bool,
@@ -737,7 +737,7 @@ func indexHasTextKey(cat *catalog.Catalog, tbl *catalog.TableDef, idx *catalog.I
 	for _, k := range idx.Keys {
 		if k.Expr != nil {
 			et := indexKeyExprType(k.Expr)
-			if et == prql.TypeText || et == prql.TypeUnknown {
+			if et == ir.TypeText || et == ir.TypeUnknown {
 				return true
 			}
 			continue
@@ -754,70 +754,70 @@ func indexHasTextKey(cat *catalog.Catalog, tbl *catalog.TableDef, idx *catalog.I
 			continue
 		}
 		if len(segs) == 1 {
-			if col.Type == prql.TypeText {
+			if col.Type == ir.TypeText {
 				return true
 			}
 			continue
 		}
-		if leafCompositeFieldType(cat, col, segs[1:]) == prql.TypeText {
+		if leafCompositeFieldType(cat, col, segs[1:]) == ir.TypeText {
 			return true
 		}
 	}
 	return false
 }
 
-func indexKeyExprType(e prql.Expr) prql.Type {
+func indexKeyExprType(e ir.Expr) ir.Type {
 	switch ex := e.(type) {
-	case *prql.Literal:
+	case *ir.Literal:
 		return ex.Type
-	case *prql.BlobLit:
+	case *ir.BlobLit:
 		return ex.Type
-	case *prql.ColumnRef:
+	case *ir.ColumnRef:
 		return ex.Type
-	case *prql.ExcludedRef:
+	case *ir.ExcludedRef:
 		return ex.Type
-	case *prql.Param:
+	case *ir.Param:
 		return ex.Type
-	case *prql.Unary:
+	case *ir.Unary:
 		return ex.Type
-	case *prql.Binary:
+	case *ir.Binary:
 		return ex.Type
-	case *prql.IsNull:
-		return prql.TypeBool
-	case *prql.Call:
+	case *ir.IsNull:
+		return ir.TypeBool
+	case *ir.Call:
 		return ex.Type
-	case *prql.FString:
-		return prql.TypeText
-	case *prql.Array:
+	case *ir.FString:
+		return ir.TypeText
+	case *ir.Array:
 		return ex.Type
-	case *prql.Tuple:
+	case *ir.Tuple:
 		return ex.Type
-	case *prql.Range:
+	case *ir.Range:
 		return ex.Type
-	case *prql.Case:
+	case *ir.Case:
 		return ex.Type
-	case *prql.RowRef:
+	case *ir.RowRef:
 		return ex.Type
-	case *prql.EnumRef:
+	case *ir.EnumRef:
 		return ex.Type
 	default:
-		return prql.TypeUnknown
+		return ir.TypeUnknown
 	}
 }
 
-func leafCompositeFieldType(cat *catalog.Catalog, col catalog.ColumnDef, path []string) prql.Type {
+func leafCompositeFieldType(cat *catalog.Catalog, col catalog.ColumnDef, path []string) ir.Type {
 	if cat == nil {
-		return prql.TypeUnknown
+		return ir.TypeUnknown
 	}
 	curType := col.Type
 	curTypeName := col.TypeName
 	for _, seg := range path {
-		if curType != prql.TypeComposite || curTypeName == "" {
-			return prql.TypeUnknown
+		if curType != ir.TypeComposite || curTypeName == "" {
+			return ir.TypeUnknown
 		}
 		comp, ok := cat.Type(curTypeName)
 		if !ok {
-			return prql.TypeUnknown
+			return ir.TypeUnknown
 		}
 		found := false
 		for _, f := range comp.Fields {
@@ -829,7 +829,7 @@ func leafCompositeFieldType(cat *catalog.Catalog, col catalog.ColumnDef, path []
 			}
 		}
 		if !found {
-			return prql.TypeUnknown
+			return ir.TypeUnknown
 		}
 	}
 	return curType
@@ -850,7 +850,7 @@ type vfsReadCloser struct {
 func (v *vfsReadCloser) Read(p []byte) (int, error) { return v.r.Read(p) }
 func (v *vfsReadCloser) Close() error               { return v.f.Close() }
 
-func importTableDDL(st *execState, s *prql.ImportTableStmt) error {
+func importTableDDL(st *execState, s *ir.ImportTableStmt) error {
 	if s.Name == "" {
 		return ErrInvalidArgument
 	}
@@ -915,19 +915,19 @@ func importTableDDL(st *execState, s *prql.ImportTableStmt) error {
 		openFn,
 		opts,
 		func(cols []csvColumn) error {
-			colDefs := make([]prql.ColumnDef, len(cols))
+			colDefs := make([]ir.ColumnDef, len(cols))
 			for i, c := range cols {
 				if !utf8.ValidString(c.Name) {
 					return record.ErrInvalidUTF8
 				}
 				pt := csvKindToPRQLType(c.Kind)
-				colDefs[i] = prql.ColumnDef{
+				colDefs[i] = ir.ColumnDef{
 					Name:     c.Name,
 					Type:     pt,
 					TypeName: pt.String(),
 				}
 			}
-			created, cerr := st.sctx.WCat.CreateTable(st.ctx, &prql.CreateTableStmt{
+			created, cerr := st.sctx.WCat.CreateTable(st.ctx, &ir.CreateTableStmt{
 				Name:        s.Name,
 				Columns:     colDefs,
 				IfNotExists: s.IfNotExists,
@@ -987,16 +987,16 @@ func importTableDDL(st *execState, s *prql.ImportTableStmt) error {
 	return nil
 }
 
-func csvKindToPRQLType(k csvKind) prql.Type {
+func csvKindToPRQLType(k csvKind) ir.Type {
 	switch k {
 	case csvKindInt:
-		return prql.TypeInt
+		return ir.TypeInt
 	case csvKindFloat:
-		return prql.TypeFloat
+		return ir.TypeFloat
 	case csvKindBool:
-		return prql.TypeBool
+		return ir.TypeBool
 	default:
-		return prql.TypeText
+		return ir.TypeText
 	}
 }
 

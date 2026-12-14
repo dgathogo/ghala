@@ -9,7 +9,7 @@ import (
 	"unsafe"
 
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/valcmp"
 )
@@ -26,7 +26,7 @@ const (
 
 func validateJoinSide(side string) error {
 	switch side {
-	case prql.JoinInner, prql.JoinLeft, prql.JoinRight, prql.JoinFull, prql.JoinSemi, prql.JoinAnti:
+	case ir.JoinInner, ir.JoinLeft, ir.JoinRight, ir.JoinFull, ir.JoinSemi, ir.JoinAnti:
 		return nil
 	default:
 		return fmt.Errorf("%w: unsupported join side %q", ErrInvalidArgument, side)
@@ -34,11 +34,11 @@ func validateJoinSide(side string) error {
 }
 
 func joinOutColumnTypes(leftTypes, rightTypes []ColumnType, side string) []ColumnType {
-	leftNull := side == prql.JoinRight || side == prql.JoinFull
-	rightNull := side == prql.JoinLeft || side == prql.JoinFull
+	leftNull := side == ir.JoinRight || side == ir.JoinFull
+	rightNull := side == ir.JoinLeft || side == ir.JoinFull
 
 	outLen := len(leftTypes)
-	if side != prql.JoinSemi && side != prql.JoinAnti {
+	if side != ir.JoinSemi && side != ir.JoinAnti {
 		outLen += len(rightTypes)
 	}
 	out := make([]ColumnType, outLen)
@@ -49,7 +49,7 @@ func joinOutColumnTypes(leftTypes, rightTypes []ColumnType, side string) []Colum
 		}
 		out[i] = ct
 	}
-	if side != prql.JoinSemi && side != prql.JoinAnti {
+	if side != ir.JoinSemi && side != ir.JoinAnti {
 		for i, rt := range rightTypes {
 			ct := rt.clone()
 			if rightNull {
@@ -61,9 +61,9 @@ func joinOutColumnTypes(leftTypes, rightTypes []ColumnType, side string) []Colum
 	return out
 }
 
-func joinPRQLSchema(leftCols, rightCols []prql.Column, side string) []prql.Column {
+func joinPRQLSchema(leftCols, rightCols []ir.Column, side string) []ir.Column {
 	out := clonePRQLCols(leftCols)
-	if side == prql.JoinSemi || side == prql.JoinAnti {
+	if side == ir.JoinSemi || side == ir.JoinAnti {
 		return out
 	}
 	return append(out, clonePRQLCols(rightCols)...)
@@ -356,10 +356,10 @@ type compiledHashJoin struct {
 	probeKeys    []compiledJoinKey
 	residualEval *ExprEvaluator
 	outSchema    []ColumnType
-	prqlCols     []prql.Column
-	joinedPRQL   []prql.Column
-	leftPRQL     []prql.Column
-	rightPRQL    []prql.Column
+	prqlCols     []ir.Column
+	joinedPRQL   []ir.Column
+	leftPRQL     []ir.Column
+	rightPRQL    []ir.Column
 	explainStr   string
 }
 
@@ -370,7 +370,7 @@ func compileHashJoinNode(n *plan.PhysicalHashJoin) (*compiledHashJoin, error) {
 	if err := validateJoinSide(n.Side); err != nil {
 		return nil, err
 	}
-	if n.BuildLeft && n.Side != prql.JoinInner {
+	if n.BuildLeft && n.Side != ir.JoinInner {
 		return nil, fmt.Errorf("%w: HashJoin BuildLeft is only valid for inner join", ErrInvalidArgument)
 	}
 	if len(n.EquiKeys) == 0 {
@@ -419,8 +419,8 @@ func compileHashJoinNode(n *plan.PhysicalHashJoin) (*compiledHashJoin, error) {
 		}
 	}
 
-	joinedTypes := joinOutColumnTypes(leftTypes, rightTypes, prql.JoinInner)
-	joinedPRQL := joinPRQLSchema(leftPRQL, rightPRQL, prql.JoinInner)
+	joinedTypes := joinOutColumnTypes(leftTypes, rightTypes, ir.JoinInner)
+	joinedPRQL := joinPRQLSchema(leftPRQL, rightPRQL, ir.JoinInner)
 
 	var resEval *ExprEvaluator
 	if n.Residual != nil {
@@ -451,8 +451,8 @@ func compileHashJoinNode(n *plan.PhysicalHashJoin) (*compiledHashJoin, error) {
 	}, nil
 }
 
-func (c *compiledHashJoin) schema() []ColumnType      { return c.outSchema }
-func (c *compiledHashJoin) prqlSchema() []prql.Column { return c.prqlCols }
+func (c *compiledHashJoin) schema() []ColumnType    { return c.outSchema }
+func (c *compiledHashJoin) prqlSchema() []ir.Column { return c.prqlCols }
 
 func (c *compiledHashJoin) instantiate(env *execEnv, params Params) (Operator, error) {
 	lOp, err := c.left.instantiate(env, params)
@@ -687,8 +687,8 @@ func (o *hashJoinOp) buildHashTable(ctx context.Context) error {
 	o.buildAllNull = allNull
 
 	if totalRows == 0 {
-		if o.tmpl.side == prql.JoinInner || o.tmpl.side == prql.JoinSemi ||
-			(o.tmpl.side == prql.JoinRight && !o.tmpl.buildLeft) {
+		if o.tmpl.side == ir.JoinInner || o.tmpl.side == ir.JoinSemi ||
+			(o.tmpl.side == ir.JoinRight && !o.tmpl.buildLeft) {
 			o.probeEOF = true
 			_ = o.closeProbeOp()
 		}
@@ -696,7 +696,7 @@ func (o *hashJoinOp) buildHashTable(ctx context.Context) error {
 	}
 
 	numBuckets := nextPow2(totalRows * 2)
-	needMatched := o.tmpl.side == prql.JoinRight || o.tmpl.side == prql.JoinFull
+	needMatched := o.tmpl.side == ir.JoinRight || o.tmpl.side == ir.JoinFull
 	tableBytes := int64(totalRows)*hashJoinEntrySizeBytes + int64(numBuckets)*4
 	if needMatched {
 		tableBytes += int64(totalRows)
@@ -850,7 +850,7 @@ func (o *hashJoinOp) setJoinRowView(probeCh *Chunk, probePhys int, buildCh *Chun
 }
 
 func (o *hashJoinOp) emitPairRow(probeCh *Chunk, probePhys int, buildCh *Chunk, buildPhys int) error {
-	includeRight := o.tmpl.side != prql.JoinSemi && o.tmpl.side != prql.JoinAnti
+	includeRight := o.tmpl.side != ir.JoinSemi && o.tmpl.side != ir.JoinAnti
 	lCols := len(o.tmpl.left.schema())
 	rCols := len(o.tmpl.right.schema())
 	if o.tmpl.buildLeft {
@@ -899,7 +899,7 @@ func (o *hashJoinOp) Next(ctx context.Context) (*Chunk, error) {
 		}
 	}
 
-	if o.tmpl.side == prql.JoinRight || o.tmpl.side == prql.JoinFull {
+	if o.tmpl.side == ir.JoinRight || o.tmpl.side == ir.JoinFull {
 		if err := o.ensureOutChunkForProbe(nil); err != nil {
 			o.releaseStorage()
 			return nil, err
@@ -986,8 +986,8 @@ func (o *hashJoinOp) pumpProbeBatch(ctx context.Context, probeEvalCtx, resEvalCt
 					o.matchedBuild[eIdx] = true
 				}
 				switch o.tmpl.side {
-				case prql.JoinSemi, prql.JoinAnti:
-					if o.tmpl.side == prql.JoinSemi {
+				case ir.JoinSemi, ir.JoinAnti:
+					if o.tmpl.side == ir.JoinSemi {
 						if err := o.emitPairRow(o.probeChunk, probePhys, nil, 0); err != nil {
 							addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 							return err
@@ -1015,7 +1015,7 @@ func (o *hashJoinOp) pumpProbeBatch(ctx context.Context, probeEvalCtx, resEvalCt
 
 			if !o.curMatched {
 				switch o.tmpl.side {
-				case prql.JoinLeft, prql.JoinFull, prql.JoinAnti:
+				case ir.JoinLeft, ir.JoinFull, ir.JoinAnti:
 					if err := o.emitPairRow(o.probeChunk, probePhys, nil, 0); err != nil {
 						addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 						return err
@@ -1084,9 +1084,9 @@ type compiledIndexNestedLoopJoin struct {
 	paramOffset  int
 	residualEval *ExprEvaluator
 	outSchema    []ColumnType
-	prqlCols     []prql.Column
-	joinedPRQL   []prql.Column
-	leftPRQL     []prql.Column
+	prqlCols     []ir.Column
+	joinedPRQL   []ir.Column
+	leftPRQL     []ir.Column
 	explainStr   string
 }
 
@@ -1096,8 +1096,8 @@ func compileIndexNestedLoopJoinNode(
 	if n.Left == nil || n.Right == nil {
 		return nil, fmt.Errorf("%w: IndexNestedLoopJoin missing child", ErrInvalidArgument)
 	}
-	if n.Side != prql.JoinInner && n.Side != prql.JoinLeft &&
-		n.Side != prql.JoinSemi && n.Side != prql.JoinAnti {
+	if n.Side != ir.JoinInner && n.Side != ir.JoinLeft &&
+		n.Side != ir.JoinSemi && n.Side != ir.JoinAnti {
 		return nil, fmt.Errorf("%w: unsupported IndexNestedLoopJoin side %q", ErrInvalidArgument, n.Side)
 	}
 	if len(n.LookupKeys) == 0 {
@@ -1125,8 +1125,8 @@ func compileIndexNestedLoopJoinNode(
 		lookupEvals[i] = ev
 	}
 
-	joinedTypes := joinOutColumnTypes(leftTypes, rightTypes, prql.JoinInner)
-	joinedPRQL := joinPRQLSchema(leftPRQL, rightPRQL, prql.JoinInner)
+	joinedTypes := joinOutColumnTypes(leftTypes, rightTypes, ir.JoinInner)
+	joinedPRQL := joinPRQLSchema(leftPRQL, rightPRQL, ir.JoinInner)
 
 	var resEval *ExprEvaluator
 	if n.Residual != nil {
@@ -1155,8 +1155,8 @@ func compileIndexNestedLoopJoinNode(
 	}, nil
 }
 
-func (c *compiledIndexNestedLoopJoin) schema() []ColumnType      { return c.outSchema }
-func (c *compiledIndexNestedLoopJoin) prqlSchema() []prql.Column { return c.prqlCols }
+func (c *compiledIndexNestedLoopJoin) schema() []ColumnType    { return c.outSchema }
+func (c *compiledIndexNestedLoopJoin) prqlSchema() []ir.Column { return c.prqlCols }
 
 func (c *compiledIndexNestedLoopJoin) instantiate(env *execEnv, params Params) (Operator, error) {
 	lOp, err := c.left.instantiate(env, params)
@@ -1292,7 +1292,7 @@ func (o *indexNestedLoopJoinOp) ensureOutChunk(lCh, rCh *Chunk) error {
 }
 
 func (o *indexNestedLoopJoinOp) emitINLJRow(lCh *Chunk, lPhys int, rCh *Chunk, rPhys int) error {
-	includeRight := o.tmpl.side != prql.JoinSemi && o.tmpl.side != prql.JoinAnti
+	includeRight := o.tmpl.side != ir.JoinSemi && o.tmpl.side != ir.JoinAnti
 	lCols := len(o.tmpl.left.schema())
 	rCols := len(o.tmpl.right.schema())
 	prevBytes := o.outChunk.EstimatedBytes()
@@ -1420,7 +1420,7 @@ func (o *indexNestedLoopJoinOp) pumpINLJLeftBatch(ctx context.Context, resEvalCt
 				return err
 			}
 			if hasNull {
-				if o.tmpl.side == prql.JoinLeft || o.tmpl.side == prql.JoinAnti {
+				if o.tmpl.side == ir.JoinLeft || o.tmpl.side == ir.JoinAnti {
 					if err := o.emitINLJRow(o.leftChunk, lPhys, nil, 0); err != nil {
 						return err
 					}
@@ -1443,7 +1443,7 @@ func (o *indexNestedLoopJoinOp) pumpINLJLeftBatch(ctx context.Context, resEvalCt
 					if err := o.finishProbe(); err != nil {
 						return err
 					}
-					if !o.probeMatched && (o.tmpl.side == prql.JoinLeft || o.tmpl.side == prql.JoinAnti) {
+					if !o.probeMatched && (o.tmpl.side == ir.JoinLeft || o.tmpl.side == ir.JoinAnti) {
 						if err := o.emitINLJRow(o.leftChunk, lPhys, nil, 0); err != nil {
 							return err
 						}
@@ -1481,8 +1481,8 @@ func (o *indexNestedLoopJoinOp) pumpINLJLeftBatch(ctx context.Context, resEvalCt
 				}
 				o.probeMatched = true
 				switch o.tmpl.side {
-				case prql.JoinSemi, prql.JoinAnti:
-					if o.tmpl.side == prql.JoinSemi {
+				case ir.JoinSemi, ir.JoinAnti:
+					if o.tmpl.side == ir.JoinSemi {
 						if err := o.emitINLJRow(o.leftChunk, lPhys, nil, 0); err != nil {
 							return err
 						}
@@ -1557,8 +1557,8 @@ type compiledNestedLoopJoin struct {
 	side         string
 	residualEval *ExprEvaluator
 	outSchema    []ColumnType
-	prqlCols     []prql.Column
-	joinedPRQL   []prql.Column
+	prqlCols     []ir.Column
+	joinedPRQL   []ir.Column
 	explainStr   string
 }
 
@@ -1580,8 +1580,8 @@ func compileNestedLoopJoinNode(n *plan.PhysicalNestedLoopJoin) (*compiledNestedL
 
 	leftTypes, rightTypes := leftNode.schema(), rightNode.schema()
 	leftPRQL, rightPRQL := leftNode.prqlSchema(), rightNode.prqlSchema()
-	joinedTypes := joinOutColumnTypes(leftTypes, rightTypes, prql.JoinInner)
-	joinedPRQL := joinPRQLSchema(leftPRQL, rightPRQL, prql.JoinInner)
+	joinedTypes := joinOutColumnTypes(leftTypes, rightTypes, ir.JoinInner)
+	joinedPRQL := joinPRQLSchema(leftPRQL, rightPRQL, ir.JoinInner)
 
 	var resEval *ExprEvaluator
 	if n.Residual != nil {
@@ -1607,8 +1607,8 @@ func compileNestedLoopJoinNode(n *plan.PhysicalNestedLoopJoin) (*compiledNestedL
 	}, nil
 }
 
-func (c *compiledNestedLoopJoin) schema() []ColumnType      { return c.outSchema }
-func (c *compiledNestedLoopJoin) prqlSchema() []prql.Column { return c.prqlCols }
+func (c *compiledNestedLoopJoin) schema() []ColumnType    { return c.outSchema }
+func (c *compiledNestedLoopJoin) prqlSchema() []ir.Column { return c.prqlCols }
 
 func (c *compiledNestedLoopJoin) instantiate(env *execEnv, params Params) (Operator, error) {
 	lOp, err := c.left.instantiate(env, params)
@@ -1751,14 +1751,14 @@ func (o *nestedLoopJoinOp) materializeRight(ctx context.Context) error {
 	o.totalRight = totalRows
 
 	if totalRows == 0 {
-		if o.tmpl.side == prql.JoinInner || o.tmpl.side == prql.JoinRight || o.tmpl.side == prql.JoinSemi {
+		if o.tmpl.side == ir.JoinInner || o.tmpl.side == ir.JoinRight || o.tmpl.side == ir.JoinSemi {
 			o.leftEOF = true
 			_ = o.closeLeft()
 		}
 		return nil
 	}
 
-	if o.tmpl.side == prql.JoinRight || o.tmpl.side == prql.JoinFull {
+	if o.tmpl.side == ir.JoinRight || o.tmpl.side == ir.JoinFull {
 		needBytes := int64(totalRows)
 		if err := o.mem.Reserve(needBytes); err != nil {
 			o.releaseStorage()
@@ -1786,7 +1786,7 @@ func (o *nestedLoopJoinOp) ensureOutChunk(lCh *Chunk) error {
 }
 
 func (o *nestedLoopJoinOp) emitNLJRow(lCh *Chunk, lPhys int, rCh *Chunk, rPhys int) error {
-	includeRight := o.tmpl.side != prql.JoinSemi && o.tmpl.side != prql.JoinAnti
+	includeRight := o.tmpl.side != ir.JoinSemi && o.tmpl.side != ir.JoinAnti
 	lCols := len(o.tmpl.left.schema())
 	rCols := len(o.tmpl.right.schema())
 	prevBytes := o.outChunk.EstimatedBytes()
@@ -1831,7 +1831,7 @@ func (o *nestedLoopJoinOp) Next(ctx context.Context) (*Chunk, error) {
 		}
 	}
 
-	if o.tmpl.side == prql.JoinRight || o.tmpl.side == prql.JoinFull {
+	if o.tmpl.side == ir.JoinRight || o.tmpl.side == ir.JoinFull {
 		if err := o.ensureOutChunk(nil); err != nil {
 			o.releaseStorage()
 			return nil, err
@@ -1926,8 +1926,8 @@ func (o *nestedLoopJoinOp) pumpNLJLeft(ctx context.Context, resEvalCtx *EvalCont
 						o.matchedRight[gIdx] = true
 					}
 					switch o.tmpl.side {
-					case prql.JoinSemi, prql.JoinAnti:
-						if o.tmpl.side == prql.JoinSemi {
+					case ir.JoinSemi, ir.JoinAnti:
+						if o.tmpl.side == ir.JoinSemi {
 							if err := o.emitNLJRow(o.leftChunk, lPhys, nil, 0); err != nil {
 								return err
 							}
@@ -1954,7 +1954,7 @@ func (o *nestedLoopJoinOp) pumpNLJLeft(ctx context.Context, resEvalCtx *EvalCont
 
 			if !o.probeMatched {
 				switch o.tmpl.side {
-				case prql.JoinLeft, prql.JoinFull, prql.JoinAnti:
+				case ir.JoinLeft, ir.JoinFull, ir.JoinAnti:
 					if err := o.emitNLJRow(o.leftChunk, lPhys, nil, 0); err != nil {
 						return err
 					}

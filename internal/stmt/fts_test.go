@@ -13,6 +13,7 @@ import (
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/stmt"
 	"ghala.dev/internal/vfs"
 )
@@ -81,7 +82,7 @@ func TestFTSCreateBackfillDMLSavepointsAndDropPlaintextAndEncrypted(t *testing.T
 						return lerr
 					}
 					switch s := irStmt.(type) {
-					case *prql.InsertStmt, *prql.UpdateStmt, *prql.DeleteStmt:
+					case *ir.InsertStmt, *ir.UpdateStmt, *ir.DeleteStmt:
 						op, _, derr := stmt.ExecuteDML(ctx, sctx, s)
 						if derr != nil {
 							return derr
@@ -302,7 +303,7 @@ func TestFTSBackfillWorkMemAndDeleteFKOrderingAndBatchFlush(t *testing.T) {
 				return lerr
 			}
 			switch s := irStmt.(type) {
-			case *prql.InsertStmt:
+			case *ir.InsertStmt:
 				op, _, derr := stmt.ExecuteDML(ctx, sctx, s)
 				if derr != nil {
 					return derr

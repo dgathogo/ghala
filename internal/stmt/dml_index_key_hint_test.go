@@ -10,6 +10,7 @@ import (
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/stmt"
 	"ghala.dev/internal/vfs"
@@ -51,7 +52,7 @@ func TestDML_IndexKeyTooLargeTextHintVsBlob(t *testing.T) {
 					return lerr
 				}
 				switch s := irStmt.(type) {
-				case *prql.InsertStmt, *prql.UpdateStmt, *prql.DeleteStmt:
+				case *ir.InsertStmt, *ir.UpdateStmt, *ir.DeleteStmt:
 					op, _, derr := stmt.ExecuteDML(ctx, sctx, s)
 					if derr != nil {
 						return derr

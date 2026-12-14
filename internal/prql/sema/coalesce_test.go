@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 	"ghala.dev/internal/prql/token"
 )
 
@@ -41,7 +41,7 @@ func TestResolveCoalesceFolds(t *testing.T) {
 }
 
 func TestResolveCoalesceArgCount(t *testing.T) {
-	stmt, err := parser.ParsePipeline(`from users | derive { x = coalesce name }`)
+	stmt, err := syntax.ParsePipeline(`from users | derive { x = coalesce name }`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

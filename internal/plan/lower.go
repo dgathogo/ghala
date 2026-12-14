@@ -8,6 +8,7 @@ import (
 
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 )
 
 const maxSubqueryDepth = 64
@@ -16,14 +17,14 @@ const maxSubqueryDepth = 64
 const MaxViewExpansionDepth = 16
 
 type lowerState struct {
-	visited   map[*prql.Pipeline]bool
+	visited   map[*ir.Pipeline]bool
 	depth     int
 	viewStack []string
 	viewDepth int
 }
 
 func lowerPipeline(
-	p *prql.Pipeline,
+	p *ir.Pipeline,
 	opts OptimizeOptions,
 	st lowerState,
 ) (LogicalNode, error) {
@@ -31,7 +32,7 @@ func lowerPipeline(
 		return nil, fmt.Errorf("%w: nil pipeline", ErrInvalidPlan)
 	}
 	if st.visited == nil {
-		st.visited = make(map[*prql.Pipeline]bool)
+		st.visited = make(map[*ir.Pipeline]bool)
 	}
 	if st.visited[p] {
 		return nil, fmt.Errorf("%w: recursive pipeline reference", ErrCyclicPlan)
@@ -93,17 +94,17 @@ func baseOpts(opts OptimizeOptions) OptimizeOptions {
 	return opts
 }
 
-func pipelineBlocksRowKey(p *prql.Pipeline) bool {
+func pipelineBlocksRowKey(p *ir.Pipeline) bool {
 	for cur := p; cur != nil; cur = cur.Subquery {
 		if cur.Relation != nil {
 			return true
 		}
 		for _, tr := range cur.Transforms {
 			switch t := tr.(type) {
-			case *prql.Join, *prql.SetOp, *prql.Aggregate:
+			case *ir.Join, *ir.SetOp, *ir.Aggregate:
 				return true
-			case *prql.Group:
-				if _, isWin := t.Body.(*prql.Window); !isWin {
+			case *ir.Group:
+				if _, isWin := t.Body.(*ir.Window); !isWin {
 					return true
 				}
 			}
@@ -140,10 +141,10 @@ func lowerNamedSource(source, alias string, opts OptimizeOptions, st lowerState)
 		}
 		cloned := cloneColumns(cols)
 		if opts.IncludeRowKey {
-			cloned = append(cloned, prql.Column{
+			cloned = append(cloned, ir.Column{
 				Name:     rowKeyColName,
 				Segments: []string{rowKeyColName},
-				Type:     prql.TypeInt,
+				Type:     ir.TypeInt,
 			})
 			projCols = append(projCols, RowKeyColumn)
 		}
@@ -174,7 +175,7 @@ func expandViewSource(v *catalog.ViewDef, alias string, opts OptimizeOptions, st
 	}
 	nextStack := append(slices.Clone(st.viewStack), lowerName)
 	subSt := lowerState{
-		visited:   make(map[*prql.Pipeline]bool),
+		visited:   make(map[*ir.Pipeline]bool),
 		depth:     0,
 		viewStack: nextStack,
 		viewDepth: st.viewDepth + 1,
@@ -228,10 +229,10 @@ func alignExpandedViewNode(node LogicalNode, v *catalog.ViewDef, alias string) (
 		}
 		return &cp, nil
 	}
-	exprs := make([]prql.Expr, len(aligned))
+	exprs := make([]ir.Expr, len(aligned))
 	names := make([]string, len(aligned))
 	for i, c := range aligned {
-		exprs[i] = &prql.ColumnRef{
+		exprs[i] = &ir.ColumnRef{
 			Index:    i,
 			Name:     c.Name,
 			Segments: slices.Clone(c.Segments),
@@ -251,17 +252,17 @@ func alignExpandedViewNode(node LogicalNode, v *catalog.ViewDef, alias string) (
 
 func lowerTransform(
 	input LogicalNode,
-	tr prql.Transform,
+	tr ir.Transform,
 	opts OptimizeOptions,
 	st lowerState,
 ) (LogicalNode, error) {
 	switch t := tr.(type) {
-	case *prql.Filter:
+	case *ir.Filter:
 		return &LogicalFilter{
 			Input:     input,
 			Predicate: t.Predicate,
 		}, nil
-	case *prql.Select:
+	case *ir.Select:
 		if agg, isAgg := input.(*LogicalAggregate); isAgg {
 			if fused, ok, err := fuseSelectIntoAggregate(agg, t); err != nil {
 				return nil, err
@@ -270,7 +271,7 @@ func lowerTransform(
 			}
 		}
 		inCols := input.Schema()
-		outCols := make([]prql.Column, len(t.Fields))
+		outCols := make([]ir.Column, len(t.Fields))
 		exprs := slices.Clone(t.Fields)
 		names := slices.Clone(t.Names)
 		for i, f := range t.Fields {
@@ -288,11 +289,11 @@ func lowerTransform(
 			rkIdx := len(inCols) - 1
 			rkCol := cloneColumn(inCols[rkIdx])
 			outCols = append(outCols, rkCol)
-			exprs = append(exprs, &prql.ColumnRef{
+			exprs = append(exprs, &ir.ColumnRef{
 				Index:    rkIdx,
 				Name:     rowKeyColName,
 				Segments: []string{rowKeyColName},
-				Type:     prql.TypeInt,
+				Type:     ir.TypeInt,
 			})
 			names = append(names, rowKeyColName)
 		}
@@ -302,40 +303,40 @@ func lowerTransform(
 			Exprs:   exprs,
 			Names:   names,
 		}, nil
-	case *prql.Derive:
+	case *ir.Derive:
 		return lowerDerive(input, t, opts.IncludeRowKey)
-	case *prql.Sort:
+	case *ir.Sort:
 		return &LogicalSort{
 			Input:   input,
 			OrderBy: slices.Clone(t.Fields),
 		}, nil
-	case *prql.Take:
+	case *ir.Take:
 		return lowerTake(input, t, opts.Folder)
-	case *prql.Join:
+	case *ir.Join:
 		return lowerJoin(input, t, baseOpts(opts), st)
-	case *prql.Aggregate:
+	case *ir.Aggregate:
 		return lowerAggregate(input, nil, t, false)
-	case *prql.Group:
+	case *ir.Group:
 		switch body := t.Body.(type) {
-		case *prql.Aggregate:
+		case *ir.Aggregate:
 			return lowerAggregate(input, t.Keys, body, true)
-		case *prql.Window:
+		case *ir.Window:
 			return lowerWindow(input, t.Keys, body, opts.IncludeRowKey)
 		default:
 			return nil, fmt.Errorf("%w: group body %T is not supported", ErrUnsupported, t.Body)
 		}
-	case *prql.Window:
+	case *ir.Window:
 		return lowerWindow(input, nil, t, opts.IncludeRowKey)
-	case *prql.SetOp:
+	case *ir.SetOp:
 		return lowerSetOp(input, t, baseOpts(opts), st)
-	case *prql.SearchTransform:
+	case *ir.SearchTransform:
 		return lowerSearchTransform(input, t)
 	default:
 		return nil, fmt.Errorf("%w: unsupported transform %T", ErrUnsupported, tr)
 	}
 }
 
-func lowerDerive(input LogicalNode, d *prql.Derive, includeRowKey bool) (LogicalNode, error) {
+func lowerDerive(input LogicalNode, d *ir.Derive, includeRowKey bool) (LogicalNode, error) {
 	curNode := input
 	curCols := cloneColumns(curNode.Schema())
 	exprs, names, dirty := initProjectBatch(curCols)
@@ -390,12 +391,12 @@ func lowerDerive(input LogicalNode, d *prql.Derive, includeRowKey bool) (Logical
 	}, nil
 }
 
-func initProjectBatch(cols []prql.Column) (exprs []prql.Expr, names []string, dirty []bool) {
-	exprs = make([]prql.Expr, len(cols))
+func initProjectBatch(cols []ir.Column) (exprs []ir.Expr, names []string, dirty []bool) {
+	exprs = make([]ir.Expr, len(cols))
 	names = make([]string, len(cols))
 	dirty = make([]bool, len(cols))
 	for i, c := range cols {
-		exprs[i] = &prql.ColumnRef{
+		exprs[i] = &ir.ColumnRef{
 			Index:    i,
 			Name:     c.Name,
 			Segments: slices.Clone(c.Segments),
@@ -408,17 +409,17 @@ func initProjectBatch(cols []prql.Column) (exprs []prql.Expr, names []string, di
 	return exprs, names, dirty
 }
 
-func exprUsesDirtyOrRowRef(e prql.Expr, dirty []bool) bool {
+func exprUsesDirtyOrRowRef(e ir.Expr, dirty []bool) bool {
 	found := false
 	hasDirty := slices.Contains(dirty, true)
-	walkExpr(e, func(node prql.Expr) bool {
+	walkExpr(e, func(node ir.Expr) bool {
 		switch ex := node.(type) {
-		case *prql.ColumnRef:
+		case *ir.ColumnRef:
 			if ex.Index >= 0 && ex.Index < len(dirty) && dirty[ex.Index] {
 				found = true
 				return false
 			}
-		case *prql.RowRef:
+		case *ir.RowRef:
 			if hasDirty {
 				found = true
 				return false
@@ -429,7 +430,7 @@ func exprUsesDirtyOrRowRef(e prql.Expr, dirty []bool) bool {
 	return found
 }
 
-func findColumnBySegments(cols []prql.Column, segs []string) int {
+func findColumnBySegments(cols []ir.Column, segs []string) int {
 	if len(segs) == 0 {
 		return -1
 	}
@@ -455,7 +456,7 @@ func findColumnBySegments(cols []prql.Column, segs []string) int {
 	return -1
 }
 
-func lowerTake(input LogicalNode, t *prql.Take, folder ConstantFolder) (LogicalNode, error) {
+func lowerTake(input LogicalNode, t *ir.Take, folder ConstantFolder) (LogicalNode, error) {
 	startVal, startConst, startNull, err := foldIntBound(t.Start, folder)
 	if err != nil {
 		return nil, err
@@ -503,7 +504,7 @@ func lowerTake(input LogicalNode, t *prql.Take, folder ConstantFolder) (LogicalN
 		}, nil
 	}
 
-	var startExpr prql.Expr
+	var startExpr ir.Expr
 	var offset int64
 	if t.Start != nil {
 		if startConst {

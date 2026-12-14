@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // Contract: `append`, `remove`, and `intersect` lower to an ir.SetOp carrying
@@ -46,7 +46,7 @@ func TestResolveSetOpColumnMismatch(t *testing.T) {
 		`from users | remove profiles`,
 		`from users | intersect profiles`,
 	} {
-		stmt, err := parser.ParsePipeline(query)
+		stmt, err := syntax.ParsePipeline(query)
 		if err != nil {
 			t.Fatalf("parse %q: %v", query, err)
 		}

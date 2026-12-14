@@ -8,6 +8,7 @@ import (
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 )
 
 func TestViewStackCycleAndAlignEdgeCases(t *testing.T) {
@@ -18,10 +19,10 @@ func TestViewStackCycleAndAlignEdgeCases(t *testing.T) {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "email", Type: prql.TypeText, Nullable: false},
-			{Name: "org_id", Type: prql.TypeInt, Nullable: false},
-			{Name: "bio", Type: prql.TypeText, Nullable: true},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "email", Type: ir.TypeText, Nullable: false},
+			{Name: "org_id", Type: ir.TypeInt, Nullable: false},
+			{Name: "bio", Type: ir.TypeText, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable users: %v", err)
@@ -63,7 +64,7 @@ func TestViewStackCycleAndAlignEdgeCases(t *testing.T) {
 	// Case-insensitive cycle detection via viewStack.
 	v, _ := cat.View("V_Users")
 	_, err = expandViewSource(v, "", OptimizeOptions{Catalog: cat}, lowerState{
-		visited:   make(map[*prql.Pipeline]bool),
+		visited:   make(map[*ir.Pipeline]bool),
 		viewStack: []string{"v_users"},
 		viewDepth: 1,
 	})
@@ -73,14 +74,14 @@ func TestViewStackCycleAndAlignEdgeCases(t *testing.T) {
 
 	// Schema length mismatch guard in alignExpandedViewNode.
 	scanOnlyNode, err := expandViewSource(v, "u_alias", OptimizeOptions{Catalog: cat}, lowerState{
-		visited: make(map[*prql.Pipeline]bool),
+		visited: make(map[*ir.Pipeline]bool),
 	})
 	if err != nil {
 		t.Fatalf("expandViewSource: %v", err)
 	}
 	if _, err := alignExpandedViewNode(scanOnlyNode, &catalog.ViewDef{
 		Name:    "bad",
-		Columns: []prql.Column{{Name: "only_one", Type: prql.TypeInt}},
+		Columns: []ir.Column{{Name: "only_one", Type: ir.TypeInt}},
 	}, ""); !errors.Is(err, ErrInvalidPlan) {
 		t.Fatalf("schema mismatch err = %v, want ErrInvalidPlan", err)
 	}
@@ -88,9 +89,9 @@ func TestViewStackCycleAndAlignEdgeCases(t *testing.T) {
 	// Alignment of renamed columns on both Project and non-Project nodes.
 	vRenamed := &catalog.ViewDef{
 		Name: "v_ren",
-		Columns: []prql.Column{
-			{Name: "uid", Type: prql.TypeInt},
-			{Name: "mail", Type: prql.TypeText},
+		Columns: []ir.Column{
+			{Name: "uid", Type: ir.TypeInt},
+			{Name: "mail", Type: ir.TypeText},
 		},
 	}
 	alignedProj, err := alignExpandedViewNode(scanOnlyNode, vRenamed, "")
@@ -103,7 +104,7 @@ func TestViewStackCycleAndAlignEdgeCases(t *testing.T) {
 
 	vScan, _ := cat.View("v_scan_only")
 	scanNode, err := expandViewSource(vScan, "v_alias", OptimizeOptions{Catalog: cat}, lowerState{
-		visited: make(map[*prql.Pipeline]bool),
+		visited: make(map[*ir.Pipeline]bool),
 	})
 	if err != nil {
 		t.Fatalf("expand scan_only: %v", err)
@@ -113,11 +114,11 @@ func TestViewStackCycleAndAlignEdgeCases(t *testing.T) {
 	}
 	vScanRenamed := &catalog.ViewDef{
 		Name: "v_scan_ren",
-		Columns: []prql.Column{
-			{Name: "a", Type: prql.TypeInt},
-			{Name: "b", Type: prql.TypeText},
-			{Name: "c", Type: prql.TypeInt},
-			{Name: "d", Type: prql.TypeText},
+		Columns: []ir.Column{
+			{Name: "a", Type: ir.TypeInt},
+			{Name: "b", Type: ir.TypeText},
+			{Name: "c", Type: ir.TypeInt},
+			{Name: "d", Type: ir.TypeText},
 		},
 	}
 	wrapped, err := alignExpandedViewNode(scanNode, vScanRenamed, "")

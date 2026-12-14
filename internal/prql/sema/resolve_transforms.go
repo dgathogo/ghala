@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/syntax"
 	"ghala.dev/internal/prql/token"
 )
 
@@ -17,14 +17,14 @@ import (
 // relation's columns are prefixed with the relation's alias (or its table name
 // when unaliased), matching the executor's combined schema, so the condition and
 // later transforms can address them unambiguously.
-func (s *scope) resolveJoin(call *ast.CallExpr) (ir.Transform, *scope, error) {
+func (s *scope) resolveJoin(call *syntax.CallExpr) (ir.Transform, *scope, error) {
 	side := "inner"
-	var relArg, condArg *ast.CallArg
+	var relArg, condArg *syntax.CallArg
 	for i := range call.Args {
 		a := &call.Args[i]
 		switch {
 		case a.Name == "side":
-			id, ok := a.Value.(*ast.IdentExpr)
+			id, ok := a.Value.(*syntax.IdentExpr)
 			if !ok {
 				return nil, nil, fmt.Errorf(
 					"%w: join `side` must be an identifier",
@@ -69,9 +69,9 @@ func (s *scope) resolveJoin(call *ast.CallExpr) (ir.Transform, *scope, error) {
 	)
 	isCTEOrSub := false
 	switch rv := relArg.Value.(type) {
-	case *ast.CallExpr, *ast.ArrayExpr:
+	case *syntax.CallExpr, *syntax.ArrayExpr:
 		isCTEOrSub = true
-	case *ast.IdentExpr:
+	case *syntax.IdentExpr:
 		if !rv.Quoted && s.env != nil {
 			if _, ok := s.env.relation(rv.Name); ok {
 				isCTEOrSub = true
@@ -167,8 +167,8 @@ func (s *scope) resolveJoin(call *ast.CallExpr) (ir.Transform, *scope, error) {
 // resolveJoinCondition lowers a join's condition expression. A PRQL array of
 // conditions (`[==a, ==b]`) is lowered to their conjunction; non-boolean
 // conditions are rejected so callers never silently receive zero rows.
-func resolveJoinCondition(onScope *scope, cond ast.Expr) (ir.Expr, error) {
-	if arr, ok := cond.(*ast.ArrayExpr); ok {
+func resolveJoinCondition(onScope *scope, cond syntax.Expr) (ir.Expr, error) {
+	if arr, ok := cond.(*syntax.ArrayExpr); ok {
 		if len(arr.Items) == 0 {
 			return nil, fmt.Errorf("%w: join condition list must not be empty", ErrInvalidArgument)
 		}
@@ -201,12 +201,12 @@ func resolveJoinCondition(onScope *scope, cond ast.Expr) (ir.Expr, error) {
 // (`avg_manual = sum x / count`, `spread = max x - min x`). Composite
 // expressions extract their inner aggregate calls into an *ir.Aggregate
 // followed by an *ir.Select.
-func (s *scope) resolveAggregateMulti(call *ast.CallExpr) ([]ir.Transform, *scope, error) {
+func (s *scope) resolveAggregateMulti(call *syntax.CallExpr) ([]ir.Transform, *scope, error) {
 	return s.resolveAggregateWithOffset(call, 0)
 }
 
 func (s *scope) resolveAggregateWithOffset(
-	call *ast.CallExpr,
+	call *syntax.CallExpr,
 	keyOffset int,
 ) ([]ir.Transform, *scope, error) {
 	assigns, err := assignmentsFromArgs(call.Args)
@@ -268,10 +268,10 @@ func (s *scope) resolveAggregateWithOffset(
 	finalSegs := make([][]string, len(assigns))
 	finalCols := make([]ir.Column, len(assigns))
 
-	lowerAggExpr := func(e ast.Expr) (ir.Expr, bool, error) {
+	lowerAggExpr := func(e syntax.Expr) (ir.Expr, bool, error) {
 		return s.resolveCompositeExpr(
 			e,
-			func(leaf ast.Expr) (ir.Expr, bool, error) {
+			func(leaf syntax.Expr) (ir.Expr, bool, error) {
 				if !isDirectWindowCall(leaf) {
 					return nil, false, nil
 				}
@@ -292,14 +292,14 @@ func (s *scope) resolveAggregateWithOffset(
 					EnumID:   enumID,
 				}, true, nil
 			},
-			func(node ast.Expr) (ir.Expr, bool, error) {
+			func(node syntax.Expr) (ir.Expr, bool, error) {
 				switch ex := node.(type) {
-				case *ast.LiteralExpr:
+				case *syntax.LiteralExpr:
 					lit, err := literal(ex)
 					return lit, false, err
-				case *ast.ParamExpr:
+				case *syntax.ParamExpr:
 					return &ir.Param{Name: ex.Name, Index: ex.Index, Type: ir.TypeUnknown}, false, nil
-				case *ast.FieldAccessExpr:
+				case *syntax.FieldAccessExpr:
 					if idents, ok := fieldAccessIdents(ex); ok {
 						if _, colErr := s.resolveColumnIdents(idents); colErr == nil {
 							return nil, false, unimplemented("non-aggregate expression in `aggregate`")
@@ -311,13 +311,13 @@ func (s *scope) resolveAggregateWithOffset(
 						}
 						if !idents[0].Quoted {
 							if path := dottedPath(ex); nullaryFuncs[strings.ToLower(path)] {
-								res, err := s.resolveExpr(&ast.CallExpr{Func: path, Position: ex.Pos()})
+								res, err := s.resolveExpr(&syntax.CallExpr{Func: path, Position: ex.Pos()})
 								return res, false, err
 							}
 						}
 					}
 					return nil, false, unimplemented("non-aggregate expression in `aggregate`")
-				case *ast.IdentExpr:
+				case *syntax.IdentExpr:
 					if !ex.Quoted && s.env != nil {
 						if idx, _, err := lookupColumnSegments(s.columns, []string{ex.Name}); err == nil && idx < 0 {
 							if bound, ok := s.env.scalar(ex.Name); ok {
@@ -375,7 +375,7 @@ func (s *scope) resolveAggregateWithOffset(
 // bodies (`aggregate`, `take`, window `derive`, `window`) and multi-step
 // pipeline bodies (`filter`/`derive`/`sort` before the grouped step, plus
 // trailing transforms after it).
-func (s *scope) resolveGroupMulti(call *ast.CallExpr) ([]ir.Transform, *scope, error) {
+func (s *scope) resolveGroupMulti(call *syntax.CallExpr) ([]ir.Transform, *scope, error) {
 	if len(call.Args) != 2 {
 		return nil, nil, fmt.Errorf(
 			"%w: `group` takes a key tuple and a pipeline, got %d arguments",
@@ -388,7 +388,7 @@ func (s *scope) resolveGroupMulti(call *ast.CallExpr) ([]ir.Transform, *scope, e
 		return nil, nil, fmt.Errorf("%w: `group` does not take named arguments", ErrInvalidArgument)
 	}
 
-	keyAssigns, err := assignmentsFromArgs([]ast.CallArg{keyArg})
+	keyAssigns, err := assignmentsFromArgs([]syntax.CallArg{keyArg})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -424,7 +424,7 @@ func (s *scope) resolveGroupMulti(call *ast.CallExpr) ([]ir.Transform, *scope, e
 	// Collect body steps: a parenthesized pipeline like `(filter x > 0 | aggregate { ... })`
 	// parses as a nested CallExpr chain where each step receives the previous
 	// step as its trailing positional argument.
-	bodyCall, ok := bodyArg.Value.(*ast.CallExpr)
+	bodyCall, ok := bodyArg.Value.(*syntax.CallExpr)
 	if !ok {
 		return nil, nil, unimplemented("`group` body")
 	}
@@ -593,7 +593,7 @@ func (s *scope) resolveGroupMulti(call *ast.CallExpr) ([]ir.Transform, *scope, e
 
 // flattenGroupBodyCalls unpacks a piped transform chain inside `group {keys} (step1 | step2 | ...)`
 // into an ordered slice of individual transform calls.
-func flattenGroupBodyCalls(call *ast.CallExpr) []*ast.CallExpr {
+func flattenGroupBodyCalls(call *syntax.CallExpr) []*syntax.CallExpr {
 	posCount := 0
 	lastPosIdx := -1
 	for i := range call.Args {
@@ -603,29 +603,29 @@ func flattenGroupBodyCalls(call *ast.CallExpr) []*ast.CallExpr {
 		}
 	}
 	if posCount >= 2 && lastPosIdx >= 0 {
-		if prev, ok := call.Args[lastPosIdx].Value.(*ast.CallExpr); ok {
+		if prev, ok := call.Args[lastPosIdx].Value.(*syntax.CallExpr); ok {
 			if fn, found := lookupFunc(prev.Func); found && fn.Kind == FuncTransform {
 				stripped := *call
-				stripped.Args = make([]ast.CallArg, 0, len(call.Args)-1)
+				stripped.Args = make([]syntax.CallArg, 0, len(call.Args)-1)
 				stripped.Args = append(stripped.Args, call.Args[:lastPosIdx]...)
 				stripped.Args = append(stripped.Args, call.Args[lastPosIdx+1:]...)
 				return append(flattenGroupBodyCalls(prev), &stripped)
 			}
 		}
 	}
-	return []*ast.CallExpr{call}
+	return []*syntax.CallExpr{call}
 }
 
 // resolveAppend lowers `append [by:{position|name}] rel`. The relation is a
 // table name, a relation literal, or a parenthesized pipeline.
-func (s *scope) resolveAppend(call *ast.CallExpr) (ir.Transform, *scope, error) {
+func (s *scope) resolveAppend(call *syntax.CallExpr) (ir.Transform, *scope, error) {
 	by := "position"
-	var relArg *ast.CallArg
+	var relArg *syntax.CallArg
 	for i := range call.Args {
 		a := &call.Args[i]
 		switch {
 		case a.Name == "by":
-			id, ok := a.Value.(*ast.IdentExpr)
+			id, ok := a.Value.(*syntax.IdentExpr)
 			if !ok {
 				return nil, nil, fmt.Errorf(
 					"%w: append `by` must be an identifier",
@@ -677,7 +677,7 @@ func (s *scope) resolveAppend(call *ast.CallExpr) (ir.Transform, *scope, error) 
 
 // resolveSetOp lowers `remove rel` or `intersect rel`. The two sides must have
 // the same number of columns; the output keeps the left's schema.
-func (s *scope) resolveSetOp(call *ast.CallExpr, kind string) (ir.Transform, *scope, error) {
+func (s *scope) resolveSetOp(call *syntax.CallExpr, kind string) (ir.Transform, *scope, error) {
 	if len(call.Args) != 1 || call.Args[0].Name != "" {
 		return nil, nil, fmt.Errorf("%w: %s takes one relation", ErrInvalidArgument, kind)
 	}
@@ -697,13 +697,13 @@ func (s *scope) resolveSetOp(call *ast.CallExpr, kind string) (ir.Transform, *sc
 // resolveRelationArgWithCount lowers a relation argument (a table name, a relation
 // literal, or a parenthesized pipeline) into an IR pipeline plus its columns.
 func resolveRelationArgWithCount(
-	arg ast.CallArg,
+	arg syntax.CallArg,
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
 ) (*ir.Pipeline, []ir.Column, error) {
 	arg.Name = ""
-	p, sc, err := resolveFromWithCount(&ast.CallExpr{Args: []ast.CallArg{arg}}, provider, env, inlineCount)
+	p, sc, err := resolveFromWithCount(&syntax.CallExpr{Args: []syntax.CallArg{arg}}, provider, env, inlineCount)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -736,9 +736,9 @@ func mergeColumns(left, right []ir.Column) []ir.Column {
 // resolveAggregateExpr lowers an expression in aggregate position, supporting
 // aggregate calls (and bare zero-arg names such as `count`) and composite
 // arithmetic/case expressions containing nested aggregate calls.
-func (s *scope) resolveAggregateExpr(e ast.Expr) (ir.Expr, error) {
+func (s *scope) resolveAggregateExpr(e syntax.Expr) (ir.Expr, error) {
 	switch ex := e.(type) {
-	case *ast.CallExpr:
+	case *syntax.CallExpr:
 		fn, ok := lookupFunc(ex.Func)
 		if !ok {
 			return nil, unknownFunc(ex.Func)
@@ -751,7 +751,7 @@ func (s *scope) resolveAggregateExpr(e ast.Expr) (ir.Expr, error) {
 			)
 		}
 		return s.lowerAggregateCall(fn, ex.Args)
-	case *ast.IdentExpr:
+	case *syntax.IdentExpr:
 		if fn, ok := lookupFunc(ex.Name); ok && fn.Kind == FuncAggregate {
 			return s.lowerAggregateCall(fn, nil)
 		}
@@ -761,7 +761,7 @@ func (s *scope) resolveAggregateExpr(e ast.Expr) (ir.Expr, error) {
 
 // lowerAggregateCall lowers a recognized aggregate function call (`count`,
 // `count_distinct`, `stddev`, `sum`, `min`, `max`, and `average`).
-func (s *scope) lowerAggregateCall(fn Func, args []ast.CallArg) (ir.Expr, error) {
+func (s *scope) lowerAggregateCall(fn Func, args []syntax.CallArg) (ir.Expr, error) {
 	switch fn.Name {
 	case "std.count":
 		if len(args) > 1 {
@@ -815,10 +815,10 @@ func (s *scope) lowerAggregateCall(fn Func, args []ast.CallArg) (ir.Expr, error)
 
 // aggregateColumnName infers the output column name of an unnamed aggregate
 // assignment from the function it calls (`count this` -> `count`).
-func aggregateColumnName(e ast.Expr) string {
-	call, ok := e.(*ast.CallExpr)
+func aggregateColumnName(e syntax.Expr) string {
+	call, ok := e.(*syntax.CallExpr)
 	if !ok {
-		if id, ok := e.(*ast.IdentExpr); ok {
+		if id, ok := e.(*syntax.IdentExpr); ok {
 			return id.Name
 		}
 		return ""
@@ -930,9 +930,9 @@ func columnSetOf(cols, prev []ir.Column) []ir.Column {
 
 // resolveSearch lowers a `search` full-text transform:
 // `search <expr> [on:...] [weights:...] [score:...] [index:...] [mode:...]`.
-func (s *scope) resolveSearch(call *ast.CallExpr) (ir.Transform, *scope, error) {
+func (s *scope) resolveSearch(call *syntax.CallExpr) (ir.Transform, *scope, error) {
 	var (
-		queryArg *ast.CallArg
+		queryArg *syntax.CallArg
 		on       []string
 		hasOn    bool
 		weights  []ir.SearchWeight
@@ -981,7 +981,7 @@ func (s *scope) resolveSearch(call *ast.CallExpr) (ir.Transform, *scope, error) 
 				return nil, nil, fmt.Errorf("%w: duplicate `score:` option in `search`", ErrInvalidArgument)
 			}
 			hasScore = true
-			id, ok := a.Value.(*ast.IdentExpr)
+			id, ok := a.Value.(*syntax.IdentExpr)
 			if !ok || id.Name == "" {
 				return nil, nil, fmt.Errorf("%w: `search score:` must be a column identifier", ErrInvalidArgument)
 			}
@@ -991,7 +991,7 @@ func (s *scope) resolveSearch(call *ast.CallExpr) (ir.Transform, *scope, error) 
 				return nil, nil, fmt.Errorf("%w: duplicate `index:` option in `search`", ErrInvalidArgument)
 			}
 			hasIndex = true
-			id, ok := a.Value.(*ast.IdentExpr)
+			id, ok := a.Value.(*syntax.IdentExpr)
 			if !ok || id.Name == "" {
 				return nil, nil, fmt.Errorf("%w: `search index:` must be an index identifier", ErrInvalidArgument)
 			}
@@ -1001,7 +1001,7 @@ func (s *scope) resolveSearch(call *ast.CallExpr) (ir.Transform, *scope, error) 
 				return nil, nil, fmt.Errorf("%w: duplicate `mode:` option in `search`", ErrInvalidArgument)
 			}
 			hasMode = true
-			id, ok := a.Value.(*ast.IdentExpr)
+			id, ok := a.Value.(*syntax.IdentExpr)
 			if !ok {
 				return nil, nil, fmt.Errorf("%w: `search mode:` must be `forgiving` or `strict`", ErrInvalidArgument)
 			}
@@ -1133,11 +1133,11 @@ func (s *scope) resolveSearch(call *ast.CallExpr) (ir.Transform, *scope, error) 
 	}, next, nil
 }
 
-func parseSearchOn(e ast.Expr) ([]string, error) {
+func parseSearchOn(e syntax.Expr) ([]string, error) {
 	switch ex := e.(type) {
-	case *ast.IdentExpr:
+	case *syntax.IdentExpr:
 		return []string{ex.Name}, nil
-	case *ast.TupleExpr:
+	case *syntax.TupleExpr:
 		if len(ex.Fields) == 0 {
 			return nil, fmt.Errorf("%w: `search on:` requires at least one column", ErrInvalidArgument)
 		}
@@ -1147,7 +1147,7 @@ func parseSearchOn(e ast.Expr) ([]string, error) {
 			if f.Name != "" {
 				return nil, fmt.Errorf("%w: `search on:` fields must not be named", ErrInvalidArgument)
 			}
-			id, ok := f.Value.(*ast.IdentExpr)
+			id, ok := f.Value.(*syntax.IdentExpr)
 			if !ok {
 				return nil, fmt.Errorf("%w: `search on:` elements must be column identifiers", ErrInvalidArgument)
 			}
@@ -1164,8 +1164,8 @@ func parseSearchOn(e ast.Expr) ([]string, error) {
 	}
 }
 
-func parseSearchWeights(e ast.Expr) ([]ir.SearchWeight, error) {
-	tup, ok := e.(*ast.TupleExpr)
+func parseSearchWeights(e syntax.Expr) ([]ir.SearchWeight, error) {
+	tup, ok := e.(*syntax.TupleExpr)
 	if !ok || len(tup.Fields) == 0 {
 		return nil, fmt.Errorf("%w: `search weights:` must be a non-empty tuple", ErrInvalidArgument)
 	}
@@ -1184,7 +1184,7 @@ func parseSearchWeights(e ast.Expr) ([]ir.SearchWeight, error) {
 		}
 		seen[key] = struct{}{}
 
-		lit, ok := f.Value.(*ast.LiteralExpr)
+		lit, ok := f.Value.(*syntax.LiteralExpr)
 		if !ok {
 			return nil, fmt.Errorf(
 				"%w: `search weights:` value for %q must be a positive number",

@@ -5,8 +5,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // csvSource is the parsed argument list of an import's `from_csv`/`from_text`
@@ -35,7 +35,7 @@ func parseCSVSeparator(s string) (rune, error) {
 // parseCSVSource parses the arguments of an import's CSV source: one positional
 // string (the path or document), an optional `sep` string, and an optional
 // `header` boolean. `from_text` also passes withFormat to accept `format`.
-func parseCSVSource(call *ast.CallExpr, withFormat bool) (csvSource, error) {
+func parseCSVSource(call *syntax.CallExpr, withFormat bool) (csvSource, error) {
 	src := csvSource{}
 	haveText := false
 	for i := range call.Args {
@@ -45,7 +45,7 @@ func parseCSVSource(call *ast.CallExpr, withFormat bool) (csvSource, error) {
 			if !withFormat {
 				return csvSource{}, fmt.Errorf("%w: unknown parameter %q", ErrInvalidArgument, a.Name)
 			}
-			id, ok := a.Value.(*ast.IdentExpr)
+			id, ok := a.Value.(*syntax.IdentExpr)
 			if !ok {
 				return csvSource{}, fmt.Errorf(
 					"%w: `format` must be an identifier (csv)", ErrInvalidArgument,
@@ -93,7 +93,7 @@ func parseCSVSource(call *ast.CallExpr, withFormat bool) (csvSource, error) {
 // lowerImportTable lowers a `create table … from_csv/from_text` statement. The
 // front-end validates the source arguments only; the backend reads the source,
 // infers the schema, and loads the rows at execution time.
-func lowerImportTable(st *ast.ImportTableStmt) (ir.Statement, error) {
+func lowerImportTable(st *syntax.ImportTableStmt) (ir.Statement, error) {
 	fn, ok := lookupFunc(st.Source.Func)
 	if !ok {
 		return nil, unknownFunc(st.Source.Func)
@@ -148,8 +148,8 @@ func lowerImportTable(st *ast.ImportTableStmt) (ir.Statement, error) {
 }
 
 // stringValue decodes a string literal expression to its value.
-func stringValue(e ast.Expr) (string, bool) {
-	lit, ok := e.(*ast.LiteralExpr)
+func stringValue(e syntax.Expr) (string, bool) {
+	lit, ok := e.(*syntax.LiteralExpr)
 	if !ok {
 		return "", false
 	}
@@ -166,8 +166,8 @@ func stringValue(e ast.Expr) (string, bool) {
 }
 
 // boolValue decodes a boolean literal expression to its value.
-func boolValue(e ast.Expr) (bool, bool) {
-	lit, ok := e.(*ast.LiteralExpr)
+func boolValue(e syntax.Expr) (bool, bool) {
+	lit, ok := e.(*syntax.LiteralExpr)
 	if !ok {
 		return false, false
 	}

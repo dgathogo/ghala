@@ -14,6 +14,7 @@ import (
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/vfs"
 )
@@ -312,7 +313,7 @@ func TestPersistAndDependencyOrderedReload(t *testing.T) {
 	if err := b.AddEnum(EnumDef{
 		ID:   7,
 		Name: "Role",
-		Members: []prql.EnumMember{
+		Members: []ir.EnumMember{
 			{Name: "admin", Value: 0},
 			{Name: "member", Value: 1},
 		},
@@ -322,8 +323,8 @@ func TestPersistAndDependencyOrderedReload(t *testing.T) {
 	if err := b.AddType(CompositeDef{
 		Name: "Address",
 		Fields: []CompositeFieldDef{
-			{FieldID: 1, Name: "city", Type: prql.TypeText},
-			{FieldID: 2, Name: "zip", Type: prql.TypeInt},
+			{FieldID: 1, Name: "city", Type: ir.TypeText},
+			{FieldID: 2, Name: "zip", Type: ir.TypeInt},
 		},
 	}); err != nil {
 		t.Fatalf("AddType Address: %v", err)
@@ -331,8 +332,8 @@ func TestPersistAndDependencyOrderedReload(t *testing.T) {
 	if err := b.AddType(CompositeDef{
 		Name: "Profile",
 		Fields: []CompositeFieldDef{
-			{FieldID: 1, Name: "addr", Type: prql.TypeComposite, TypeName: "Address"},
-			{FieldID: 2, Name: "role", Type: prql.TypeEnum, TypeName: "Role", EnumID: 7},
+			{FieldID: 1, Name: "addr", Type: ir.TypeComposite, TypeName: "Address"},
+			{FieldID: 2, Name: "role", Type: ir.TypeEnum, TypeName: "Role", EnumID: 7},
 		},
 	}); err != nil {
 		t.Fatalf("AddType Profile: %v", err)
@@ -346,8 +347,8 @@ func TestPersistAndDependencyOrderedReload(t *testing.T) {
 		SequenceCol: "id",
 		SequenceVal: 42,
 		Columns: []ColumnDef{
-			{ColumnID: 1, Name: "id", Type: prql.TypeInt, Nullable: false, PrimaryKey: true, AutoIncrement: true},
-			{ColumnID: 2, Name: "name", Type: prql.TypeText, Nullable: false},
+			{ColumnID: 1, Name: "id", Type: ir.TypeInt, Nullable: false, PrimaryKey: true, AutoIncrement: true},
+			{ColumnID: 2, Name: "name", Type: ir.TypeText, Nullable: false},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable orgs: %v", err)
@@ -366,12 +367,12 @@ func TestPersistAndDependencyOrderedReload(t *testing.T) {
 		SequenceVal: 100,
 		maxColumnID: 6,
 		Columns: []ColumnDef{
-			{ColumnID: 1, Name: "id", Type: prql.TypeInt, Nullable: false, PrimaryKey: true, AutoIncrement: true},
-			{ColumnID: 3, Name: "org_id", Type: prql.TypeInt, Nullable: true},
+			{ColumnID: 1, Name: "id", Type: ir.TypeInt, Nullable: false, PrimaryKey: true, AutoIncrement: true},
+			{ColumnID: 3, Name: "org_id", Type: ir.TypeInt, Nullable: true},
 			{
 				ColumnID:  4,
 				Name:      "email",
-				Type:      prql.TypeText,
+				Type:      ir.TypeText,
 				Nullable:  false,
 				Unique:    true,
 				CheckText: `email != ""`,
@@ -380,7 +381,7 @@ func TestPersistAndDependencyOrderedReload(t *testing.T) {
 			{
 				ColumnID:          5,
 				Name:              "bio",
-				Type:              prql.TypeText,
+				Type:              ir.TypeText,
 				Nullable:          false,
 				HasDefault:        true,
 				DefaultExprText:   `"hello"`,
@@ -390,7 +391,7 @@ func TestPersistAndDependencyOrderedReload(t *testing.T) {
 			{
 				ColumnID:          6,
 				Name:              "prof",
-				Type:              prql.TypeComposite,
+				Type:              ir.TypeComposite,
 				TypeName:          "Profile",
 				Nullable:          false,
 				HasInitialDefault: true,
@@ -421,9 +422,9 @@ func TestPersistAndDependencyOrderedReload(t *testing.T) {
 		PKColumns:   []string{"tenant", "code"},
 		SequenceVal: 9,
 		Columns: []ColumnDef{
-			{ColumnID: 1, Name: "tenant", Type: prql.TypeText, Nullable: false, PrimaryKey: true},
-			{ColumnID: 2, Name: "code", Type: prql.TypeText, Nullable: false, PrimaryKey: true},
-			{ColumnID: 3, Name: "qty", Type: prql.TypeInt, Nullable: false},
+			{ColumnID: 1, Name: "tenant", Type: ir.TypeText, Nullable: false, PrimaryKey: true},
+			{ColumnID: 2, Name: "code", Type: ir.TypeText, Nullable: false, PrimaryKey: true},
+			{ColumnID: 3, Name: "qty", Type: ir.TypeInt, Nullable: false},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable items: %v", err)
@@ -673,7 +674,7 @@ func TestCatalogForReadTx_ConcurrentMVCCSnapshotIsolation_Race(t *testing.T) {
 		RootPageID:  bt1.Root,
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
-		Columns:     []ColumnDef{{ColumnID: 1, Name: "id", Type: prql.TypeInt, PrimaryKey: true}},
+		Columns:     []ColumnDef{{ColumnID: 1, Name: "id", Type: ir.TypeInt, PrimaryKey: true}},
 	})
 	cat1, err := b1.Build()
 	if err != nil {
@@ -784,7 +785,7 @@ func TestCatalogForReadTx_ConcurrentMVCCSnapshotIsolation_Race(t *testing.T) {
 				RootPageID:  bt.Root,
 				ClusteredPK: true,
 				PKColumns:   []string{"id"},
-				Columns:     []ColumnDef{{ColumnID: 1, Name: "id", Type: prql.TypeInt, PrimaryKey: true}},
+				Columns:     []ColumnDef{{ColumnID: 1, Name: "id", Type: ir.TypeInt, PrimaryKey: true}},
 			}); err != nil {
 				_ = wtx.Rollback()
 				errCh <- err
@@ -1134,7 +1135,7 @@ func TestCorruptAndValidationBranches(t *testing.T) {
 	}
 	if err := b.AddTable(TableDef{
 		Name: "t_nopk_missing_idx", RootPageID: 2, PKColumns: []string{"k"},
-		Columns: []ColumnDef{{Name: "k", Type: prql.TypeText, PrimaryKey: true}},
+		Columns: []ColumnDef{{Name: "k", Type: ir.TypeText, PrimaryKey: true}},
 	}); err != nil {
 		t.Fatalf("AddTable: %v", err)
 	}
@@ -1146,7 +1147,7 @@ func TestCorruptAndValidationBranches(t *testing.T) {
 	bNoPK := NewBuilder(1, 0)
 	_ = bNoPK.AddTable(TableDef{
 		Name: "logs", RootPageID: 2,
-		Columns: []ColumnDef{{Name: "msg", Type: prql.TypeText}},
+		Columns: []ColumnDef{{Name: "msg", Type: ir.TypeText}},
 	})
 	catNoPK, err := bNoPK.Build()
 	if err != nil {
@@ -1449,7 +1450,7 @@ func TestBuilder_IndexValidationAndCoercedDefaults(t *testing.T) {
 	bBadIdx := NewBuilder(1, 0)
 	_ = bBadIdx.AddTable(TableDef{
 		Name: "t", RootPageID: 2, ClusteredPK: true, PKColumns: []string{"id"},
-		Columns: []ColumnDef{{Name: "id", Type: prql.TypeInt, PrimaryKey: true}},
+		Columns: []ColumnDef{{Name: "id", Type: ir.TypeInt, PrimaryKey: true}},
 	})
 	_ = bBadIdx.AddIndex(IndexDef{
 		Name: "idx_missing", TableName: "t", RootPageID: 3,
@@ -1463,13 +1464,13 @@ func TestBuilder_IndexValidationAndCoercedDefaults(t *testing.T) {
 	bBadPath := NewBuilder(1, 0)
 	_ = bBadPath.AddType(CompositeDef{
 		Name:   "Addr",
-		Fields: []CompositeFieldDef{{FieldID: 1, Name: "zip", Type: prql.TypeInt}},
+		Fields: []CompositeFieldDef{{FieldID: 1, Name: "zip", Type: ir.TypeInt}},
 	})
 	_ = bBadPath.AddTable(TableDef{
 		Name: "t", RootPageID: 2, ClusteredPK: true, PKColumns: []string{"id"},
 		Columns: []ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
-			{Name: "addr", Type: prql.TypeComposite, TypeName: "Addr"},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+			{Name: "addr", Type: ir.TypeComposite, TypeName: "Addr"},
 		},
 	})
 	_ = bBadPath.AddIndex(IndexDef{
@@ -1485,8 +1486,8 @@ func TestBuilder_IndexValidationAndCoercedDefaults(t *testing.T) {
 	_ = bBadChk.AddTable(TableDef{
 		Name: "t", RootPageID: 2, ClusteredPK: true, PKColumns: []string{"id"},
 		Columns: []ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
-			{Name: "x", Type: prql.TypeInt, CheckText: "missing_col > 0"},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+			{Name: "x", Type: ir.TypeInt, CheckText: "missing_col > 0"},
 		},
 	})
 	if _, err := bBadChk.Build(); !errors.Is(err, ErrInvalidSchema) {
@@ -1497,7 +1498,7 @@ func TestBuilder_IndexValidationAndCoercedDefaults(t *testing.T) {
 	bBadPK := NewBuilder(1, 0)
 	_ = bBadPK.AddTable(TableDef{
 		Name: "t", RootPageID: 2, ClusteredPK: true, PKColumns: []string{"id"},
-		Columns: []ColumnDef{{Name: "id", Type: prql.TypeInt, PrimaryKey: true}},
+		Columns: []ColumnDef{{Name: "id", Type: ir.TypeInt, PrimaryKey: true}},
 	})
 	_ = bBadPK.AddIndex(IndexDef{
 		Name: "pk_bad", TableName: "t", RootPageID: 3, Unique: true, IsPKBacking: true,
@@ -1523,19 +1524,19 @@ func TestBuilder_IndexValidationAndCoercedDefaults(t *testing.T) {
 	_ = bGood.AddEnum(EnumDef{
 		ID:      5,
 		Name:    "Role",
-		Members: []prql.EnumMember{{Name: "admin", Value: 0}, {Name: "user", Value: 1}},
+		Members: []ir.EnumMember{{Name: "admin", Value: 0}, {Name: "user", Value: 1}},
 	})
 	_ = bGood.AddType(CompositeDef{
 		Name:   "Addr",
-		Fields: []CompositeFieldDef{{FieldID: 1, Name: "zip", Type: prql.TypeInt}},
+		Fields: []CompositeFieldDef{{FieldID: 1, Name: "zip", Type: ir.TypeInt}},
 	})
 	_ = bGood.AddTable(TableDef{
 		Name: "accounts", RootPageID: tRoot.Root, ClusteredPK: true, PKColumns: []string{"id"},
 		Columns: []ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
-			{Name: "role", Type: prql.TypeEnum, TypeName: "Role", HasDefault: true, DefaultExprText: `"admin"`},
-			{Name: "created_on", Type: prql.TypeDate, HasDefault: true, DefaultExprText: `"2024-01-01"`},
-			{Name: "addr", Type: prql.TypeComposite, TypeName: "Addr"},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+			{Name: "role", Type: ir.TypeEnum, TypeName: "Role", HasDefault: true, DefaultExprText: `"admin"`},
+			{Name: "created_on", Type: ir.TypeDate, HasDefault: true, DefaultExprText: `"2024-01-01"`},
+			{Name: "addr", Type: ir.TypeComposite, TypeName: "Addr"},
 		},
 		Checks: []CheckDef{
 			{Name: "chk_acc_id", TableName: "accounts", ColumnName: "id", ExprText: "id > 0"},
@@ -1558,12 +1559,12 @@ func TestBuilder_IndexValidationAndCoercedDefaults(t *testing.T) {
 	if !ok {
 		t.Fatal("missing accounts table")
 	}
-	if _, ok := roleCol.Columns[1].DefaultExpr.(*prql.EnumRef); !ok {
+	if _, ok := roleCol.Columns[1].DefaultExpr.(*ir.EnumRef); !ok {
 		t.Fatalf("role DefaultExpr = %T (%v), want *prql.EnumRef (coerced from \"admin\")",
 			roleCol.Columns[1].DefaultExpr, roleCol.Columns[1].DefaultExpr)
 	}
-	dateLit, ok := roleCol.Columns[2].DefaultExpr.(*prql.Literal)
-	if !ok || dateLit.Type != prql.TypeDate {
+	dateLit, ok := roleCol.Columns[2].DefaultExpr.(*ir.Literal)
+	if !ok || dateLit.Type != ir.TypeDate {
 		t.Fatalf("created_on DefaultExpr = %#v, want TypeDate Literal", roleCol.Columns[2].DefaultExpr)
 	}
 	if roleCol.Columns[0].CheckText != "id > 0" || len(roleCol.Checks) != 1 {
@@ -1633,20 +1634,20 @@ func TestInitialDefault_AllRecordTypesAndNotNullRejection(t *testing.T) {
 	_ = b.AddEnum(EnumDef{
 		ID:      9,
 		Name:    "Kind",
-		Members: []prql.EnumMember{{Name: "a", Value: 0}, {Name: "b", Value: 2}},
+		Members: []ir.EnumMember{{Name: "a", Value: 0}, {Name: "b", Value: 2}},
 	})
 	_ = b.AddType(CompositeDef{
 		Name:   "Box",
-		Fields: []CompositeFieldDef{{FieldID: 1, Name: "w", Type: prql.TypeInt}},
+		Fields: []CompositeFieldDef{{FieldID: 1, Name: "w", Type: ir.TypeInt}},
 	})
 	_ = b.AddTable(TableDef{
 		Name: "all_defaults", RootPageID: tRoot.Root, ClusteredPK: true, PKColumns: []string{"id"},
 		Columns: []ColumnDef{
-			{ColumnID: 1, Name: "id", Type: prql.TypeInt, PrimaryKey: true},
+			{ColumnID: 1, Name: "id", Type: ir.TypeInt, PrimaryKey: true},
 			{
 				ColumnID:          2,
 				Name:              "c_bool",
-				Type:              prql.TypeBool,
+				Type:              ir.TypeBool,
 				Nullable:          false,
 				HasInitialDefault: true,
 				InitialDefault:    record.BoolValue(true),
@@ -1654,7 +1655,7 @@ func TestInitialDefault_AllRecordTypesAndNotNullRejection(t *testing.T) {
 			{
 				ColumnID:          3,
 				Name:              "c_int",
-				Type:              prql.TypeInt,
+				Type:              ir.TypeInt,
 				Nullable:          false,
 				HasInitialDefault: true,
 				InitialDefault:    record.IntValue(-42),
@@ -1662,7 +1663,7 @@ func TestInitialDefault_AllRecordTypesAndNotNullRejection(t *testing.T) {
 			{
 				ColumnID:          4,
 				Name:              "c_float",
-				Type:              prql.TypeFloat,
+				Type:              ir.TypeFloat,
 				Nullable:          false,
 				HasInitialDefault: true,
 				InitialDefault:    record.FloatValue(3.25),
@@ -1670,7 +1671,7 @@ func TestInitialDefault_AllRecordTypesAndNotNullRejection(t *testing.T) {
 			{
 				ColumnID:          5,
 				Name:              "c_text",
-				Type:              prql.TypeText,
+				Type:              ir.TypeText,
 				Nullable:          false,
 				HasInitialDefault: true,
 				InitialDefault:    record.TextValue("def"),
@@ -1678,7 +1679,7 @@ func TestInitialDefault_AllRecordTypesAndNotNullRejection(t *testing.T) {
 			{
 				ColumnID:          6,
 				Name:              "c_blob",
-				Type:              prql.TypeBlob,
+				Type:              ir.TypeBlob,
 				Nullable:          false,
 				HasInitialDefault: true,
 				InitialDefault:    record.BlobValue([]byte{0xde, 0xad}),
@@ -1686,7 +1687,7 @@ func TestInitialDefault_AllRecordTypesAndNotNullRejection(t *testing.T) {
 			{
 				ColumnID:          7,
 				Name:              "c_date",
-				Type:              prql.TypeDate,
+				Type:              ir.TypeDate,
 				Nullable:          false,
 				HasInitialDefault: true,
 				InitialDefault:    record.DateValue(19723),
@@ -1694,7 +1695,7 @@ func TestInitialDefault_AllRecordTypesAndNotNullRejection(t *testing.T) {
 			{
 				ColumnID:          8,
 				Name:              "c_time",
-				Type:              prql.TypeTime,
+				Type:              ir.TypeTime,
 				Nullable:          false,
 				HasInitialDefault: true,
 				InitialDefault:    timeVal,
@@ -1702,7 +1703,7 @@ func TestInitialDefault_AllRecordTypesAndNotNullRejection(t *testing.T) {
 			{
 				ColumnID:          9,
 				Name:              "c_ts",
-				Type:              prql.TypeTimestamp,
+				Type:              ir.TypeTimestamp,
 				Nullable:          false,
 				HasInitialDefault: true,
 				InitialDefault:    tsVal,
@@ -1710,7 +1711,7 @@ func TestInitialDefault_AllRecordTypesAndNotNullRejection(t *testing.T) {
 			{
 				ColumnID:          10,
 				Name:              "c_uuid",
-				Type:              prql.TypeUUID,
+				Type:              ir.TypeUUID,
 				Nullable:          false,
 				HasInitialDefault: true,
 				InitialDefault:    record.UUIDValue(uuidBytes),
@@ -1718,7 +1719,7 @@ func TestInitialDefault_AllRecordTypesAndNotNullRejection(t *testing.T) {
 			{
 				ColumnID:          11,
 				Name:              "c_json",
-				Type:              prql.TypeJSON,
+				Type:              ir.TypeJSON,
 				Nullable:          false,
 				HasInitialDefault: true,
 				InitialDefault:    jsonVal,
@@ -1726,7 +1727,7 @@ func TestInitialDefault_AllRecordTypesAndNotNullRejection(t *testing.T) {
 			{
 				ColumnID:          12,
 				Name:              "c_enum",
-				Type:              prql.TypeEnum,
+				Type:              ir.TypeEnum,
 				TypeName:          "Kind",
 				EnumID:            9,
 				Nullable:          false,
@@ -1736,7 +1737,7 @@ func TestInitialDefault_AllRecordTypesAndNotNullRejection(t *testing.T) {
 			{
 				ColumnID:          13,
 				Name:              "c_struct",
-				Type:              prql.TypeComposite,
+				Type:              ir.TypeComposite,
 				TypeName:          "Box",
 				Nullable:          false,
 				HasInitialDefault: true,
@@ -1745,7 +1746,7 @@ func TestInitialDefault_AllRecordTypesAndNotNullRejection(t *testing.T) {
 			{
 				ColumnID:          14,
 				Name:              "c_null",
-				Type:              prql.TypeText,
+				Type:              ir.TypeText,
 				Nullable:          true,
 				HasInitialDefault: true,
 				InitialDefault:    record.NullValue(),
@@ -1866,8 +1867,8 @@ func TestBuilderVacuumRootMutatorsAndManagerReplace(t *testing.T) {
 		SequenceCol: "id",
 		SequenceVal: 5,
 		Columns: []ColumnDef{
-			{ColumnID: 1, Name: "id", Type: prql.TypeInt, PrimaryKey: true, AutoIncrement: true},
-			{ColumnID: 2, Name: "body", Type: prql.TypeText},
+			{ColumnID: 1, Name: "id", Type: ir.TypeInt, PrimaryKey: true, AutoIncrement: true},
+			{ColumnID: 2, Name: "body", Type: ir.TypeText},
 		},
 		Indexes: []IndexDef{
 			{Name: "idx_docs_body", TableName: "docs", RootPageID: 20, Keys: []IndexKeyDef{{ColumnName: "body"}}},

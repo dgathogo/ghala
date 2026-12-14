@@ -14,7 +14,7 @@ import (
 	"unicode/utf8"
 
 	"ghala.dev/internal/jsonb"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/valcmp"
@@ -113,13 +113,13 @@ type EvalContext struct {
 	Params           Params
 	Now              time.Time
 	HasNow           bool
-	Schema           []prql.Column
+	Schema           []ir.Column
 	Mem              *MemoryAccount
 	DisallowVolatile bool
 }
 
 type evalNode struct {
-	expr        prql.Expr
+	expr        ir.Expr
 	outType     ColumnType
 	hasConst    bool
 	constVal    record.Value
@@ -180,15 +180,15 @@ type evalBranch struct {
 type ExprEvaluator struct {
 	root       *evalNode
 	inputTypes []ColumnType
-	schema     []prql.Column
+	schema     []ir.Column
 	rc         regexCache
 }
 
 // NewExprEvaluator compiles expr against inputTypes and optional PRQL column metadata.
 func NewExprEvaluator(
-	expr prql.Expr,
+	expr ir.Expr,
 	inputTypes []ColumnType,
-	schema []prql.Column,
+	schema []ir.Column,
 ) (*ExprEvaluator, error) {
 	if expr == nil {
 		return nil, fmt.Errorf("%w: nil expression", ErrInvalidArgument)
@@ -213,10 +213,10 @@ func NewExprEvaluator(
 }
 
 func compileEvalNode(
-	expr prql.Expr,
+	expr ir.Expr,
 	depth int,
 	inputTypes []ColumnType,
-	schema []prql.Column,
+	schema []ir.Column,
 	rc *regexCache,
 ) (node *evalNode, pureConst bool, err error) {
 	if expr == nil {
@@ -233,25 +233,25 @@ func compileEvalNode(
 
 	pureConst = true
 	switch ex := expr.(type) {
-	case *prql.Literal, *prql.BlobLit, *prql.EnumRef:
+	case *ir.Literal, *ir.BlobLit, *ir.EnumRef:
 		// Leaf constants.
-	case *prql.ColumnRef, *prql.ExcludedRef, *prql.RowRef, *prql.Param:
+	case *ir.ColumnRef, *ir.ExcludedRef, *ir.RowRef, *ir.Param:
 		pureConst = false
-	case *prql.Unary:
+	case *ir.Unary:
 		sub, subConst, err := compileEvalNode(ex.Expr, depth+1, inputTypes, schema, rc)
 		if err != nil {
 			return nil, false, err
 		}
 		n.children = []*evalNode{sub}
 		pureConst = subConst
-	case *prql.IsNull:
+	case *ir.IsNull:
 		sub, subConst, err := compileEvalNode(ex.Expr, depth+1, inputTypes, schema, rc)
 		if err != nil {
 			return nil, false, err
 		}
 		n.children = []*evalNode{sub}
 		pureConst = subConst
-	case *prql.Binary:
+	case *ir.Binary:
 		left, lConst, err := compileEvalNode(ex.Left, depth+1, inputTypes, schema, rc)
 		if err != nil {
 			return nil, false, err
@@ -265,7 +265,7 @@ func compileEvalNode(
 		if ex.Op == token.TokenRegex && rConst {
 			precompileNodeRegex(n, right, rc)
 		}
-	case *prql.Case:
+	case *ir.Case:
 		n.branches = make([]evalBranch, len(ex.Branches))
 		for i, br := range ex.Branches {
 			cNode, cConst, err := compileEvalNode(br.Condition, depth+1, inputTypes, schema, rc)
@@ -279,7 +279,7 @@ func compileEvalNode(
 			n.branches[i] = evalBranch{cond: cNode, val: vNode}
 			pureConst = pureConst && cConst && vConst
 		}
-	case *prql.FString:
+	case *ir.FString:
 		n.children = make([]*evalNode, len(ex.Parts))
 		for i, p := range ex.Parts {
 			if p.Expr == nil {
@@ -292,7 +292,7 @@ func compileEvalNode(
 			n.children[i] = sub
 			pureConst = pureConst && subConst
 		}
-	case *prql.Array:
+	case *ir.Array:
 		n.children = make([]*evalNode, len(ex.Items))
 		for i, item := range ex.Items {
 			sub, subConst, err := compileEvalNode(item, depth+1, inputTypes, schema, rc)
@@ -304,7 +304,7 @@ func compileEvalNode(
 		}
 		// Arrays are not scalar record.Values; do not constant-fold into constVal.
 		return n, pureConst, nil
-	case *prql.Range:
+	case *ir.Range:
 		var startN, endN *evalNode
 		sConst, eConst := true, true
 		if ex.Start != nil {
@@ -322,7 +322,7 @@ func compileEvalNode(
 		n.children = []*evalNode{startN, endN}
 		// Ranges are not scalar record.Values; do not constant-fold into constVal.
 		return n, sConst && eConst, nil
-	case *prql.Tuple:
+	case *ir.Tuple:
 		n.children = make([]*evalNode, len(ex.Fields))
 		for i, f := range ex.Fields {
 			sub, subConst, err := compileEvalNode(f.Value, depth+1, inputTypes, schema, rc)
@@ -332,7 +332,7 @@ func compileEvalNode(
 			n.children[i] = sub
 			pureConst = pureConst && subConst
 		}
-	case *prql.Call:
+	case *ir.Call:
 		if ex.Func == "std.date.now" {
 			pureConst = false
 		}
@@ -521,7 +521,7 @@ func (e *ExprEvaluator) evalRow(ectx *EvalContext) (record.Value, error) {
 	return evalScalarCompiled(e.root, &runCtx, &e.rc)
 }
 
-func normalizeBatchContext(ectx *EvalContext, schema []prql.Column) EvalContext {
+func normalizeBatchContext(ectx *EvalContext, schema []ir.Column) EvalContext {
 	if ectx == nil {
 		return EvalContext{
 			Now:    time.Now().UTC(),
@@ -544,7 +544,7 @@ func normalizeBatchContext(ectx *EvalContext, schema []prql.Column) EvalContext 
 }
 
 // EvalScalar evaluates expr with optional EvalContext.
-func EvalScalar(expr prql.Expr, ectx *EvalContext) (record.Value, error) {
+func EvalScalar(expr ir.Expr, ectx *EvalContext) (record.Value, error) {
 	if expr == nil {
 		return record.Value{}, fmt.Errorf("%w: nil expression", ErrInvalidArgument)
 	}
@@ -567,7 +567,7 @@ func EvalScalar(expr prql.Expr, ectx *EvalContext) (record.Value, error) {
 }
 
 // FoldConstant evaluates expr if and only if it is a pure deterministic constant expression.
-func FoldConstant(expr prql.Expr) (record.Value, bool, error) {
+func FoldConstant(expr ir.Expr) (record.Value, bool, error) {
 	if expr == nil {
 		return record.NullValue(), false, fmt.Errorf("%w: nil expression", ErrInvalidArgument)
 	}
@@ -597,21 +597,21 @@ func evalScalarCompiled(node *evalNode, ectx *EvalContext, rc *regexCache) (reco
 		return node.constVal.Clone(), nil
 	}
 	switch ex := node.expr.(type) {
-	case *prql.Literal:
+	case *ir.Literal:
 		return evalLiteral(ex)
-	case *prql.BlobLit:
+	case *ir.BlobLit:
 		return record.BlobValue(ex.Data), nil
-	case *prql.EnumRef:
+	case *ir.EnumRef:
 		return record.EnumValue(ex.Value), nil
-	case *prql.Param:
+	case *ir.Param:
 		return coerceParamValue(ex, ectx.Params)
-	case *prql.ColumnRef:
+	case *ir.ColumnRef:
 		return evalColumnRefScalar(ex.Index, ex.Path, ectx.Row, ectx.Schema)
-	case *prql.ExcludedRef:
+	case *ir.ExcludedRef:
 		return evalExcludedRefScalar(ex.Index, ex.Path, ectx)
-	case *prql.RowRef:
+	case *ir.RowRef:
 		return evalRowRefScalar(ex, ectx.Row)
-	case *prql.Tuple:
+	case *ir.Tuple:
 		fields := make([]record.Value, len(node.children))
 		for i, ch := range node.children {
 			v, err := evalScalarCompiled(ch, ectx, rc)
@@ -621,13 +621,13 @@ func evalScalarCompiled(node *evalNode, ectx *EvalContext, rc *regexCache) (reco
 			fields[i] = v
 		}
 		return record.StructValue(fields), nil
-	case *prql.Unary:
+	case *ir.Unary:
 		v, err := evalScalarCompiled(node.children[0], ectx, rc)
 		if err != nil {
 			return record.Value{}, err
 		}
 		return evalUnaryScalar(ex.Op, v)
-	case *prql.IsNull:
+	case *ir.IsNull:
 		v, err := evalScalarCompiled(node.children[0], ectx, rc)
 		if err != nil {
 			return record.Value{}, err
@@ -637,9 +637,9 @@ func evalScalarCompiled(node *evalNode, ectx *EvalContext, rc *regexCache) (reco
 			return record.BoolValue(!isNull), nil
 		}
 		return record.BoolValue(isNull), nil
-	case *prql.Binary:
+	case *ir.Binary:
 		return evalBinaryScalar(node, ex, ectx, rc)
-	case *prql.Case:
+	case *ir.Case:
 		for _, br := range node.branches {
 			cv, err := evalScalarCompiled(br.cond, ectx, rc)
 			if err != nil {
@@ -654,22 +654,22 @@ func evalScalarCompiled(node *evalNode, ectx *EvalContext, rc *regexCache) (reco
 			}
 		}
 		return record.NullValue(), nil
-	case *prql.FString:
+	case *ir.FString:
 		return evalFStringScalar(node, ex, ectx, rc)
-	case *prql.Array, *prql.Range:
+	case *ir.Array, *ir.Range:
 		return record.Value{}, fmt.Errorf(
 			"%w: collection literal %T is only valid inside `in`",
 			record.ErrTypeMismatch,
 			ex,
 		)
-	case *prql.Call:
+	case *ir.Call:
 		return evalCallScalar(node, ex, ectx, rc)
 	default:
 		return record.Value{}, fmt.Errorf("%w: unsupported expression %T", ErrUnimplemented, node.expr)
 	}
 }
 
-func evalColumnRefScalar(colIdx int, path []int, row RowView, schema []prql.Column) (record.Value, error) {
+func evalColumnRefScalar(colIdx int, path []int, row RowView, schema []ir.Column) (record.Value, error) {
 	if row == nil {
 		return record.Value{}, fmt.Errorf("%w: column reference requires row", ErrInvalidArgument)
 	}
@@ -677,7 +677,7 @@ func evalColumnRefScalar(colIdx int, path []int, row RowView, schema []prql.Colu
 	if err != nil {
 		return record.Value{}, err
 	}
-	var colMeta *prql.Column
+	var colMeta *ir.Column
 	if colIdx >= 0 && colIdx < len(schema) {
 		colMeta = &schema[colIdx]
 	}
@@ -697,14 +697,14 @@ func evalExcludedRefScalar(colIdx int, path []int, ectx *EvalContext) (record.Va
 	if err != nil {
 		return record.Value{}, err
 	}
-	var colMeta *prql.Column
+	var colMeta *ir.Column
 	if colIdx >= 0 && colIdx < len(ectx.Schema) {
 		colMeta = &ectx.Schema[colIdx]
 	}
 	return walkStructPath(val, path, colMeta)
 }
 
-func walkStructPath(val record.Value, path []int, colMeta *prql.Column) (record.Value, error) {
+func walkStructPath(val record.Value, path []int, colMeta *ir.Column) (record.Value, error) {
 	if val.IsToast() {
 		return record.Value{}, fmt.Errorf("%w: TOAST value must be detoasted", record.ErrInvalidArgument)
 	}
@@ -737,7 +737,7 @@ func walkStructPath(val record.Value, path []int, colMeta *prql.Column) (record.
 	return val, nil
 }
 
-func evalRowRefScalar(ex *prql.RowRef, row RowView) (record.Value, error) {
+func evalRowRefScalar(ex *ir.RowRef, row RowView) (record.Value, error) {
 	if row == nil {
 		return record.Value{}, fmt.Errorf("%w: row reference %q requires row", ErrInvalidArgument, ex.Which)
 	}
@@ -758,7 +758,7 @@ func evalRowRefScalar(ex *prql.RowRef, row RowView) (record.Value, error) {
 
 func evalBinaryScalar(
 	node *evalNode,
-	ex *prql.Binary,
+	ex *ir.Binary,
 	ectx *EvalContext,
 	rc *regexCache,
 ) (record.Value, error) {
@@ -864,54 +864,54 @@ func evalCompiledRegex(lv, rv record.Value, re *regexp.Regexp, reErr error) (rec
 	return record.BoolValue(re.MatchString(lv.Text())), nil
 }
 
-func exprEnumID(e prql.Expr) int {
+func exprEnumID(e ir.Expr) int {
 	switch ex := e.(type) {
-	case *prql.ColumnRef:
+	case *ir.ColumnRef:
 		return ex.EnumID
-	case *prql.ExcludedRef:
+	case *ir.ExcludedRef:
 		return ex.EnumID
-	case *prql.Param:
+	case *ir.Param:
 		return ex.EnumID
-	case *prql.EnumRef:
+	case *ir.EnumRef:
 		return ex.EnumID
 	default:
 		return 0
 	}
 }
 
-func compareOptionsForExprs(l, r prql.Expr) valcmp.CompareOptions {
+func compareOptionsForExprs(l, r ir.Expr) valcmp.CompareOptions {
 	return valcmp.CompareOptions{
 		LeftEnumID:  exprEnumID(l),
 		RightEnumID: exprEnumID(r),
 	}
 }
 
-func isDynamicCompareExpr(e prql.Expr) bool {
+func isDynamicCompareExpr(e ir.Expr) bool {
 	switch ex := e.(type) {
-	case *prql.Call:
-		return ex.Func == "std.json.get" || ex.Type == prql.TypeUnknown
-	case *prql.ColumnRef:
-		return ex.Type == prql.TypeUnknown
-	case *prql.ExcludedRef:
-		return ex.Type == prql.TypeUnknown
-	case *prql.Binary:
-		return ex.Type == prql.TypeUnknown
-	case *prql.Unary:
-		return ex.Type == prql.TypeUnknown
-	case *prql.Case:
-		return ex.Type == prql.TypeUnknown
+	case *ir.Call:
+		return ex.Func == "std.json.get" || ex.Type == ir.TypeUnknown
+	case *ir.ColumnRef:
+		return ex.Type == ir.TypeUnknown
+	case *ir.ExcludedRef:
+		return ex.Type == ir.TypeUnknown
+	case *ir.Binary:
+		return ex.Type == ir.TypeUnknown
+	case *ir.Unary:
+		return ex.Type == ir.TypeUnknown
+	case *ir.Case:
+		return ex.Type == ir.TypeUnknown
 	default:
 		return false
 	}
 }
 
-func isDynamicComparePair(l, r prql.Expr) bool {
+func isDynamicComparePair(l, r ir.Expr) bool {
 	return isDynamicCompareExpr(l) || isDynamicCompareExpr(r)
 }
 
 func evalFStringScalar(
 	node *evalNode,
-	ex *prql.FString,
+	ex *ir.FString,
 	ectx *EvalContext,
 	rc *regexCache,
 ) (record.Value, error) {
@@ -943,7 +943,7 @@ func evalFStringScalar(
 
 func evalCallScalar(
 	node *evalNode,
-	ex *prql.Call,
+	ex *ir.Call,
 	ectx *EvalContext,
 	rc *regexCache,
 ) (record.Value, error) {
@@ -956,7 +956,7 @@ func evalCallScalar(
 				len(node.children),
 			)
 		}
-		synth := &prql.Binary{
+		synth := &ir.Binary{
 			Op:    op,
 			Left:  ex.Args[0].Value,
 			Right: ex.Args[1].Value,
@@ -1069,7 +1069,7 @@ func evalInCall(node *evalNode, ectx *EvalContext, rc *regexCache) (record.Value
 	}
 
 	switch coll := collNode.expr.(type) {
-	case *prql.Array:
+	case *ir.Array:
 		if node.inSet != nil {
 			return node.inSet.evalScalar(exprEnumID(node.children[1].expr), needle)
 		}
@@ -1093,7 +1093,7 @@ func evalInCall(node *evalNode, ectx *EvalContext, rc *regexCache) (record.Value
 			}
 		}
 		return triBoolToValue(acc), nil
-	case *prql.Range:
+	case *ir.Range:
 		_ = coll
 		acc := valcmp.TriTrue
 		if collNode.children[0] != nil {
@@ -1152,7 +1152,7 @@ func evalInCall(node *evalNode, ectx *EvalContext, rc *regexCache) (record.Value
 	}
 }
 
-func evalAsCall(node *evalNode, ex *prql.Call, ectx *EvalContext, rc *regexCache) (record.Value, error) {
+func evalAsCall(node *evalNode, ex *ir.Call, ectx *EvalContext, rc *regexCache) (record.Value, error) {
 	target, ok := resolveAsTargetType(ex)
 	if !ok {
 		return record.Value{}, fmt.Errorf("%w: invalid target type for `as`", ErrInvalidArgument)
@@ -1638,7 +1638,7 @@ func directJSONChunkCol(docNode *evalNode, ectx *EvalContext) (*Vector, int, boo
 	if !ok {
 		return nil, 0, false
 	}
-	docCol, ok := docNode.expr.(*prql.ColumnRef)
+	docCol, ok := docNode.expr.(*ir.ColumnRef)
 	if !ok || len(docCol.Path) != 0 || docCol.Index < 0 || docCol.Index >= len(crv.chunk.Cols) {
 		return nil, 0, false
 	}
@@ -1712,31 +1712,31 @@ func evalBatchNode(
 	}
 
 	switch ex := node.expr.(type) {
-	case *prql.ColumnRef:
+	case *ir.ColumnRef:
 		return evalColumnRefBatch(ex.Index, ex.Path, chunk, sel, mem, ectx.Schema)
-	case *prql.ExcludedRef:
+	case *ir.ExcludedRef:
 		return evalBatchRowwise(ctx, node, chunk, sel, mem, ectx, rc)
-	case *prql.Param:
+	case *ir.Param:
 		val, err := coerceParamValue(ex, ectx.Params)
 		if err != nil {
 			return nil, err
 		}
 		return fillConstantVector(val, node.outType, n, mem)
-	case *prql.RowRef:
+	case *ir.RowRef:
 		return evalRowRefBatch(ex, chunk, sel, mem)
-	case *prql.Tuple:
+	case *ir.Tuple:
 		return evalTupleBatch(ctx, node, chunk, sel, mem, ectx, rc)
-	case *prql.Unary:
+	case *ir.Unary:
 		return evalUnaryBatch(ctx, node, ex, chunk, sel, mem, ectx, rc)
-	case *prql.IsNull:
+	case *ir.IsNull:
 		return evalIsNullBatch(ctx, node, ex, chunk, sel, mem, ectx, rc)
-	case *prql.Binary:
+	case *ir.Binary:
 		return evalBinaryBatch(ctx, node, ex, chunk, sel, mem, ectx, rc)
-	case *prql.Case:
+	case *ir.Case:
 		return evalCaseBatch(ctx, node, chunk, sel, mem, ectx, rc)
-	case *prql.FString:
+	case *ir.FString:
 		return evalFStringBatch(ctx, node, ex, chunk, sel, mem, ectx, rc)
-	case *prql.Call:
+	case *ir.Call:
 		return evalCallBatch(ctx, node, ex, chunk, sel, mem, ectx, rc)
 	default:
 		return evalBatchRowwise(ctx, node, chunk, sel, mem, ectx, rc)
@@ -1782,13 +1782,13 @@ func evalColumnRefBatch(
 	chunk *Chunk,
 	sel []uint32,
 	mem *MemoryAccount,
-	schema []prql.Column,
+	schema []ir.Column,
 ) (*Vector, error) {
 	if colIdx < 0 || colIdx >= len(chunk.Cols) {
 		return nil, ErrRowOutOfBounds
 	}
 	src := chunk.Cols[colIdx]
-	var colMeta *prql.Column
+	var colMeta *ir.Column
 	if colIdx < len(schema) {
 		colMeta = &schema[colIdx]
 	}
@@ -1838,7 +1838,7 @@ func evalColumnRefBatch(
 	return out, nil
 }
 
-func evalRowRefBatch(ex *prql.RowRef, chunk *Chunk, sel []uint32, mem *MemoryAccount) (*Vector, error) {
+func evalRowRefBatch(ex *ir.RowRef, chunk *Chunk, sel []uint32, mem *MemoryAccount) (*Vector, error) {
 	nCols := len(ex.Names)
 	if ex.Offset < 0 || ex.Offset+nCols > len(chunk.Cols) || nCols == 0 {
 		return nil, ErrRowOutOfBounds
@@ -1914,7 +1914,7 @@ func evalTupleBatch(
 func evalUnaryBatch(
 	ctx context.Context,
 	node *evalNode,
-	ex *prql.Unary,
+	ex *ir.Unary,
 	chunk *Chunk,
 	sel []uint32,
 	mem *MemoryAccount,
@@ -2011,7 +2011,7 @@ func evalUnaryBatch(
 func evalIsNullBatch(
 	ctx context.Context,
 	node *evalNode,
-	ex *prql.IsNull,
+	ex *ir.IsNull,
 	chunk *Chunk,
 	sel []uint32,
 	mem *MemoryAccount,
@@ -2044,7 +2044,7 @@ func evalIsNullBatch(
 func evalBinaryBatch(
 	ctx context.Context,
 	node *evalNode,
-	ex *prql.Binary,
+	ex *ir.Binary,
 	chunk *Chunk,
 	sel []uint32,
 	mem *MemoryAccount,
@@ -2720,7 +2720,7 @@ func evalCaseBatch(
 func evalFStringBatch(
 	ctx context.Context,
 	node *evalNode,
-	ex *prql.FString,
+	ex *ir.FString,
 	chunk *Chunk,
 	sel []uint32,
 	mem *MemoryAccount,
@@ -2797,7 +2797,7 @@ func evalFStringBatch(
 func evalCallBatch(
 	ctx context.Context,
 	node *evalNode,
-	ex *prql.Call,
+	ex *ir.Call,
 	chunk *Chunk,
 	sel []uint32,
 	mem *MemoryAccount,
@@ -2813,7 +2813,7 @@ func evalCallBatch(
 				len(node.children),
 			)
 		}
-		synth := &prql.Binary{
+		synth := &ir.Binary{
 			Op:    op,
 			Left:  ex.Args[0].Value,
 			Right: ex.Args[1].Value,
@@ -2837,7 +2837,7 @@ func evalCallBatch(
 		if ex.Func == "std.not" {
 			op = token.TokenNot
 		}
-		synth := &prql.Unary{Op: op, Expr: ex.Args[0].Value, Type: ex.Type}
+		synth := &ir.Unary{Op: op, Expr: ex.Args[0].Value, Type: ex.Type}
 		return evalUnaryBatch(
 			ctx,
 			&evalNode{expr: synth, outType: node.outType, children: node.children},
@@ -2902,7 +2902,7 @@ func evalCallBatch(
 }
 
 func directColVector(n *evalNode, chunk *Chunk) (*Vector, int, bool) {
-	ref, ok := n.expr.(*prql.ColumnRef)
+	ref, ok := n.expr.(*ir.ColumnRef)
 	if !ok || len(ref.Path) != 0 || ref.Index < 0 || ref.Index >= len(chunk.Cols) {
 		return nil, 0, false
 	}
@@ -2913,7 +2913,7 @@ func resolveConstOrParam(n *evalNode, ectx *EvalContext) (record.Value, int, boo
 	if n.hasConst {
 		return n.constVal, exprEnumID(n.expr), true
 	}
-	if p, ok := n.expr.(*prql.Param); ok && ectx != nil {
+	if p, ok := n.expr.(*ir.Param); ok && ectx != nil {
 		v, err := coerceParamValue(p, ectx.Params)
 		if err != nil {
 			return record.Value{}, 0, false
@@ -3199,10 +3199,10 @@ func isFusibleFilterNode(node *evalNode, chunk *Chunk, ectx *EvalContext) bool {
 		return !node.constVal.IsToast() && (node.constVal.IsNull() || node.constVal.Type() == record.TypeBool)
 	}
 	switch ex := node.expr.(type) {
-	case *prql.IsNull:
+	case *ir.IsNull:
 		_, _, ok := directColVector(node.children[0], chunk)
 		return ok
-	case *prql.Binary:
+	case *ir.Binary:
 		if ex.Op == token.TokenAnd {
 			return len(node.children) == 2 &&
 				isFusibleFilterNode(node.children[0], chunk, ectx) &&
@@ -3220,7 +3220,7 @@ func isFusibleFilterNode(node *evalNode, chunk *Chunk, ectx *EvalContext) bool {
 		}
 		_, _, _, ok := extractDirectColScalarCompare(node, ex.Op, chunk, ectx)
 		return ok
-	case *prql.Call:
+	case *ir.Call:
 		if ex.Func == "std.and" && len(node.children) == 2 {
 			return isFusibleFilterNode(node.children[0], chunk, ectx) &&
 				isFusibleFilterNode(node.children[1], chunk, ectx) &&
@@ -3259,12 +3259,12 @@ func fusibleFilterCanError(node *evalNode) bool {
 		return false
 	}
 	switch ex := node.expr.(type) {
-	case *prql.Binary:
+	case *ir.Binary:
 		if ex.Op == token.TokenAnd && len(node.children) == 2 {
 			return fusibleFilterCanError(node.children[0]) || fusibleFilterCanError(node.children[1])
 		}
 		return ex.Op == token.TokenTilde
-	case *prql.Call:
+	case *ir.Call:
 		if ex.Func == "std.and" && len(node.children) == 2 {
 			return fusibleFilterCanError(node.children[0]) || fusibleFilterCanError(node.children[1])
 		}
@@ -3282,12 +3282,12 @@ func isNonNullFilterNode(node *evalNode) bool {
 		return !node.constVal.IsToast() && !node.constVal.IsNull() && node.constVal.Type() == record.TypeBool
 	}
 	switch ex := node.expr.(type) {
-	case *prql.IsNull:
+	case *ir.IsNull:
 		return true
-	case *prql.Binary:
+	case *ir.Binary:
 		return ex.Op == token.TokenAnd && len(node.children) == 2 &&
 			isNonNullFilterNode(node.children[0]) && isNonNullFilterNode(node.children[1])
-	case *prql.Call:
+	case *ir.Call:
 		return ex.Func == "std.and" && len(node.children) == 2 &&
 			isNonNullFilterNode(node.children[0]) && isNonNullFilterNode(node.children[1])
 	}
@@ -3319,7 +3319,7 @@ func tryEvalFilterNode(
 	}
 
 	switch ex := node.expr.(type) {
-	case *prql.IsNull:
+	case *ir.IsNull:
 		colVec, _, _ := directColVector(node.children[0], chunk)
 		for i := range n {
 			if ctx != nil && i&63 == 0 {
@@ -3337,7 +3337,7 @@ func tryEvalFilterNode(
 			}
 		}
 		return out, true, nil
-	case *prql.Binary:
+	case *ir.Binary:
 		if ex.Op == token.TokenAnd {
 			leftOut, _, err := tryEvalFilterNode(ctx, node.children[0], chunk, sel, out, ectx)
 			if err != nil {
@@ -3354,7 +3354,7 @@ func tryEvalFilterNode(
 			return filterTextBytesPred(ctx, colVec, chunk, sel, out, "std.text.contains", subVal.Text())
 		}
 		return filterColScalarCompare(ctx, node, ex.Op, chunk, sel, out, ectx)
-	case *prql.Call:
+	case *ir.Call:
 		if ex.Func == "std.and" {
 			leftOut, _, err := tryEvalFilterNode(ctx, node.children[0], chunk, sel, out, ectx)
 			if err != nil {
@@ -3483,11 +3483,11 @@ func filterCompiledInSet(
 }
 
 func compiledJSONGetCol(node *evalNode, chunk *Chunk) (*Vector, jsonb.CompiledPath, bool) {
-	ex, ok := node.expr.(*prql.Call)
+	ex, ok := node.expr.(*ir.Call)
 	if !ok || ex.Func != "std.json.get" || len(node.children) != 2 || !node.hasJSONPath || node.jsonPathErr != nil {
 		return nil, jsonb.CompiledPath{}, false
 	}
-	docCol, ok := node.children[1].expr.(*prql.ColumnRef)
+	docCol, ok := node.children[1].expr.(*ir.ColumnRef)
 	if !ok || len(docCol.Path) != 0 || docCol.Index < 0 || docCol.Index >= len(chunk.Cols) {
 		return nil, jsonb.CompiledPath{}, false
 	}
@@ -3711,7 +3711,7 @@ func evalJSONGetBatch(
 func tryEvalJSONGetCompareBatch(
 	ctx context.Context,
 	node *evalNode,
-	ex *prql.Binary,
+	ex *ir.Binary,
 	chunk *Chunk,
 	sel []uint32,
 	mem *MemoryAccount,
@@ -3947,7 +3947,7 @@ func compareScalarTriViaValcmp(op token.Type, lhs, rhs record.Value) (valcmp.Tri
 }
 
 func compileInSet(collNode *evalNode) *compiledInSet {
-	if _, ok := collNode.expr.(*prql.Array); !ok {
+	if _, ok := collNode.expr.(*ir.Array); !ok {
 		return nil
 	}
 	if len(collNode.children) == 0 {
@@ -4258,7 +4258,7 @@ func evalInCallBatch(
 
 	var nv *Vector
 	directCol := false
-	if ref, ok := needleNode.expr.(*prql.ColumnRef); ok && len(ref.Path) == 0 {
+	if ref, ok := needleNode.expr.(*ir.ColumnRef); ok && len(ref.Path) == 0 {
 		if ref.Index < 0 || ref.Index >= len(chunk.Cols) {
 			return nil, ErrRowOutOfBounds
 		}

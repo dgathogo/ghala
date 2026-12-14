@@ -5,11 +5,11 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 func TestDeriveWindowFunctions(t *testing.T) {
-	stmt, err := parser.ParsePipeline(
+	stmt, err := syntax.ParsePipeline(
 		`from users | sort { id } | derive { rn = row_number, total = sum id, prev = lag name }`,
 	)
 	if err != nil {
@@ -42,7 +42,7 @@ func TestDeriveWindowUnsupported(t *testing.T) {
 		`from users | derive { r = all id }`,
 		`from users | derive { r = row_number 5 }`,
 	} {
-		stmt, err := parser.ParsePipeline(q)
+		stmt, err := syntax.ParsePipeline(q)
 		if err != nil {
 			t.Fatalf("parse %q: %v", q, err)
 		}

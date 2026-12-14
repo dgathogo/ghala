@@ -12,7 +12,7 @@ import (
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/pager"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -251,7 +251,7 @@ func buildColumnsRows(cat *catalog.Catalog, cols []uint16) [][]record.Value {
 			if col.HasDefault {
 				defText := ""
 				if col.DefaultExpr != nil {
-					if formatted, err := prql.FormatExpr(col.DefaultExpr); err == nil {
+					if formatted, err := ir.FormatExpr(col.DefaultExpr); err == nil {
 						defText = formatted
 					}
 				}
@@ -282,7 +282,7 @@ func formatIndexKeys(keys []catalog.IndexKeyDef) string {
 		case k.ExprText != "":
 			parts[i] = k.ExprText
 		case k.Expr != nil:
-			if formatted, err := prql.FormatExpr(k.Expr); err == nil {
+			if formatted, err := ir.FormatExpr(k.Expr); err == nil {
 				parts[i] = formatted
 			} else {
 				parts[i] = k.ColumnName
@@ -359,7 +359,7 @@ func buildTypesRows(cat *catalog.Catalog, cols []uint16) ([][]record.Value, erro
 	var full [4]record.Value
 
 	for _, e := range enums {
-		def, err := prql.FormatCanonicalDDL(&prql.CreateEnumStmt{
+		def, err := ir.FormatCanonicalDDL(&ir.CreateEnumStmt{
 			Name:    e.Name,
 			Members: e.Members,
 		})
@@ -373,15 +373,15 @@ func buildTypesRows(cat *catalog.Catalog, cols []uint16) ([][]record.Value, erro
 		out = append(out, projectValues(cols, full[:]))
 	}
 	for _, d := range types {
-		fields := make([]prql.TypeField, len(d.Fields))
+		fields := make([]ir.TypeField, len(d.Fields))
 		for i, f := range d.Fields {
-			fields[i] = prql.TypeField{
+			fields[i] = ir.TypeField{
 				Name:     f.Name,
 				Type:     f.Type,
 				TypeName: f.TypeName,
 			}
 		}
-		def, err := prql.FormatCanonicalDDL(&prql.CreateTypeStmt{
+		def, err := ir.FormatCanonicalDDL(&ir.CreateTypeStmt{
 			Name:   d.Name,
 			Fields: fields,
 		})

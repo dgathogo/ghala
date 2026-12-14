@@ -5,23 +5,23 @@ import (
 	"slices"
 
 	"ghala.dev/internal/catalog"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/valcmp"
 )
 
 func isValidJoinSide(side string) bool {
 	switch side {
-	case prql.JoinInner, prql.JoinLeft, prql.JoinRight, prql.JoinFull, prql.JoinSemi, prql.JoinAnti:
+	case ir.JoinInner, ir.JoinLeft, ir.JoinRight, ir.JoinFull, ir.JoinSemi, ir.JoinAnti:
 		return true
 	default:
 		return false
 	}
 }
 
-func joinColumnsForSide(leftCols, rightCols []prql.Column, side string) []prql.Column {
+func joinColumnsForSide(leftCols, rightCols []ir.Column, side string) []ir.Column {
 	out := cloneColumns(leftCols)
-	if side == prql.JoinSemi || side == prql.JoinAnti {
+	if side == ir.JoinSemi || side == ir.JoinAnti {
 		return out
 	}
 	return append(out, cloneColumns(rightCols)...)
@@ -29,7 +29,7 @@ func joinColumnsForSide(leftCols, rightCols []prql.Column, side string) []prql.C
 
 func lowerJoin(
 	left LogicalNode,
-	j *prql.Join,
+	j *ir.Join,
 	opts OptimizeOptions,
 	st lowerState,
 ) (LogicalNode, error) {
@@ -83,8 +83,8 @@ func foldJoin(j *LogicalJoin, opts OptimizeOptions) (LogicalNode, error) {
 	}
 	if onExpr != nil {
 		b, isBool, isNull := evalBoolConst(onExpr)
-		if (isNull || (isBool && !b)) && (j.Side == prql.JoinInner || j.Side == prql.JoinSemi) &&
-			allErrorFreeExprs([]prql.Expr{onExpr}) {
+		if (isNull || (isBool && !b)) && (j.Side == ir.JoinInner || j.Side == ir.JoinSemi) &&
+			allErrorFreeExprs([]ir.Expr{onExpr}) {
 			return &LogicalEmpty{Columns: cloneColumns(j.Schema())}, nil
 		}
 		if isBool && b {
@@ -99,7 +99,7 @@ func foldJoin(j *LogicalJoin, opts OptimizeOptions) (LogicalNode, error) {
 	return &cp, nil
 }
 
-func valuesColNullability(rows [][]prql.Expr, colIdx int) (nullable, known bool) {
+func valuesColNullability(rows [][]ir.Expr, colIdx int) (nullable, known bool) {
 	if len(rows) == 0 {
 		return false, false
 	}
@@ -109,11 +109,11 @@ func valuesColNullability(rows [][]prql.Expr, colIdx int) (nullable, known bool)
 		}
 		e := row[colIdx]
 		switch ex := e.(type) {
-		case *prql.Literal:
-			if ex.Type == prql.TypeNull || ex.Value == nil {
+		case *ir.Literal:
+			if ex.Type == ir.TypeNull || ex.Value == nil {
 				return true, true
 			}
-		case *prql.BlobLit, *prql.EnumRef:
+		case *ir.BlobLit, *ir.EnumRef:
 		default:
 			return true, false
 		}
@@ -124,17 +124,17 @@ func valuesColNullability(rows [][]prql.Expr, colIdx int) (nullable, known bool)
 func joinColNullability(j *LogicalJoin, colIdx int) (nullable, known bool) {
 	lLen := len(j.Left.Schema())
 	if colIdx >= 0 && colIdx < lLen {
-		if j.Side == prql.JoinRight || j.Side == prql.JoinFull {
+		if j.Side == ir.JoinRight || j.Side == ir.JoinFull {
 			return true, true
 		}
 		return columnNullability(j.Left, colIdx)
 	}
-	if j.Side == prql.JoinSemi || j.Side == prql.JoinAnti {
+	if j.Side == ir.JoinSemi || j.Side == ir.JoinAnti {
 		return true, false
 	}
 	rIdx := colIdx - lLen
 	if rIdx >= 0 && rIdx < len(j.Right.Schema()) {
-		if j.Side == prql.JoinLeft || j.Side == prql.JoinFull {
+		if j.Side == ir.JoinLeft || j.Side == ir.JoinFull {
 			return true, true
 		}
 		return columnNullability(j.Right, rIdx)
@@ -144,47 +144,47 @@ func joinColNullability(j *LogicalJoin, colIdx int) (nullable, known bool) {
 
 // isNullRejecting reports whether e can never evaluate to TriTrue when every column
 // matched by isTargetNull is SQL NULL (under 3VL semantics).
-func isNullRejecting(e prql.Expr, isTargetNull func(int) bool) bool {
+func isNullRejecting(e ir.Expr, isTargetNull func(int) bool) bool {
 	_, mustNotBeTrue := evalNullnessWhenTargetNull(e, isTargetNull)
 	return mustNotBeTrue
 }
 
 func evalNullnessWhenTargetNull(
-	e prql.Expr,
+	e ir.Expr,
 	isTargetNull func(int) bool,
 ) (mustBeNull, mustNotBeTrue bool) {
 	if e == nil {
 		return false, false
 	}
 	switch ex := e.(type) {
-	case *prql.ColumnRef:
+	case *ir.ColumnRef:
 		if isTargetNull(ex.Index) {
 			return true, true
 		}
 		return false, false
-	case *prql.Literal:
-		if ex.Type == prql.TypeNull || ex.Value == nil {
+	case *ir.Literal:
+		if ex.Type == ir.TypeNull || ex.Value == nil {
 			return true, true
 		}
 		if b, ok := ex.Value.(bool); ok && !b {
 			return false, true
 		}
 		return false, false
-	case *prql.IsNull:
+	case *ir.IsNull:
 		subNull, _ := evalNullnessWhenTargetNull(ex.Expr, isTargetNull)
 		if ex.Not && subNull {
 			return false, true
 		}
 		return false, false
-	case *prql.Unary:
+	case *ir.Unary:
 		subNull, _ := evalNullnessWhenTargetNull(ex.Expr, isTargetNull)
 		if subNull {
 			return true, true
 		}
 		return false, false
-	case *prql.Binary:
+	case *ir.Binary:
 		return evalBinaryNullness(ex.Op, ex.Left, ex.Right, isTargetNull)
-	case *prql.Call:
+	case *ir.Call:
 		return evalCallNullness(ex, isTargetNull)
 	default:
 		return false, false
@@ -193,7 +193,7 @@ func evalNullnessWhenTargetNull(
 
 func evalBinaryNullness(
 	op token.Type,
-	left, right prql.Expr,
+	left, right ir.Expr,
 	isTargetNull func(int) bool,
 ) (mustBeNull, mustNotBeTrue bool) {
 	lNull, lNotTrue := evalNullnessWhenTargetNull(left, isTargetNull)
@@ -222,7 +222,7 @@ func evalBinaryNullness(
 	}
 }
 
-func evalCallNullness(ex *prql.Call, isTargetNull func(int) bool) (mustBeNull, mustNotBeTrue bool) {
+func evalCallNullness(ex *ir.Call, isTargetNull func(int) bool) (mustBeNull, mustNotBeTrue bool) {
 	if tok, ok := stdBinaryOpMap[ex.Func]; ok && len(ex.Args) == 2 {
 		return evalBinaryNullness(tok, ex.Args[0].Value, ex.Args[1].Value, isTargetNull)
 	}
@@ -266,7 +266,7 @@ func evalCallNullness(ex *prql.Call, isTargetNull func(int) bool) (mustBeNull, m
 
 func simplifyOuterSide(
 	side string,
-	conjuncts []prql.Expr,
+	conjuncts []ir.Expr,
 	leftLen, rightLen int,
 ) string {
 	if len(conjuncts) == 0 {
@@ -285,35 +285,35 @@ func simplifyOuterSide(
 		}
 	}
 	switch side {
-	case prql.JoinLeft:
+	case ir.JoinLeft:
 		if rejRight {
-			return prql.JoinInner
+			return ir.JoinInner
 		}
-	case prql.JoinRight:
+	case ir.JoinRight:
 		if rejLeft {
-			return prql.JoinInner
+			return ir.JoinInner
 		}
-	case prql.JoinFull:
+	case ir.JoinFull:
 		if rejLeft && rejRight {
-			return prql.JoinInner
+			return ir.JoinInner
 		}
 		if rejRight {
-			return prql.JoinLeft
+			return ir.JoinLeft
 		}
 		if rejLeft {
-			return prql.JoinRight
+			return ir.JoinRight
 		}
 	}
 	return side
 }
 
-func findAntiJoinConjunct(conjuncts []prql.Expr, j *LogicalJoin, leftLen, rightLen int) int {
+func findAntiJoinConjunct(conjuncts []ir.Expr, j *LogicalJoin, leftLen, rightLen int) int {
 	for i, c := range conjuncts {
-		isNull, ok := c.(*prql.IsNull)
+		isNull, ok := c.(*ir.IsNull)
 		if !ok || isNull.Not {
 			continue
 		}
-		ref, ok := isNull.Expr.(*prql.ColumnRef)
+		ref, ok := isNull.Expr.(*ir.ColumnRef)
 		if !ok || len(ref.Path) > 0 || ref.Index < leftLen || ref.Index >= leftLen+rightLen {
 			continue
 		}
@@ -325,16 +325,16 @@ func findAntiJoinConjunct(conjuncts []prql.Expr, j *LogicalJoin, leftLen, rightL
 	return -1
 }
 
-func exprSideUse(e prql.Expr, leftLen int) (usesLeft, usesRight bool) {
-	walkExpr(e, func(node prql.Expr) bool {
+func exprSideUse(e ir.Expr, leftLen int) (usesLeft, usesRight bool) {
+	walkExpr(e, func(node ir.Expr) bool {
 		switch ex := node.(type) {
-		case *prql.ColumnRef:
+		case *ir.ColumnRef:
 			if ex.Index < leftLen {
 				usesLeft = true
 			} else {
 				usesRight = true
 			}
-		case *prql.RowRef:
+		case *ir.RowRef:
 			if ex.Offset < leftLen {
 				usesLeft = true
 			} else {
@@ -357,31 +357,31 @@ func buildRightShiftMap(leftLen, rightLen int) []int {
 	return m
 }
 
-func pushFilterIntoJoin(conjuncts []prql.Expr, j *LogicalJoin) LogicalNode {
+func pushFilterIntoJoin(conjuncts []ir.Expr, j *LogicalJoin) LogicalNode {
 	leftLen := len(j.Left.Schema())
 	rightLen := len(j.Right.Schema())
 
 	side := simplifyOuterSide(j.Side, conjuncts, leftLen, rightLen)
-	if side == prql.JoinLeft && len(conjuncts) > 0 {
+	if side == ir.JoinLeft && len(conjuncts) > 0 {
 		if antiIdx := findAntiJoinConjunct(conjuncts, j, leftLen, rightLen); antiIdx >= 0 {
-			remaining := make([]prql.Expr, 0, len(conjuncts)-1)
+			remaining := make([]ir.Expr, 0, len(conjuncts)-1)
 			remaining = append(remaining, conjuncts[:antiIdx]...)
 			remaining = append(remaining, conjuncts[antiIdx+1:]...)
 
 			antiJoin := pushFilterIntoJoin(nil, &LogicalJoin{
 				Left:      j.Left,
 				Right:     j.Right,
-				Side:      prql.JoinAnti,
+				Side:      ir.JoinAnti,
 				On:        j.On,
 				Columns:   cloneColumns(j.Left.Schema()),
 				RightCols: j.RightCols,
 			})
 
-			padCols := joinColumnsForSide(antiJoin.Schema(), j.RightCols, prql.JoinLeft)
-			padExprs := make([]prql.Expr, len(padCols))
+			padCols := joinColumnsForSide(antiJoin.Schema(), j.RightCols, ir.JoinLeft)
+			padExprs := make([]ir.Expr, len(padCols))
 			padNames := make([]string, len(padCols))
 			for i, c := range antiJoin.Schema() {
-				padExprs[i] = &prql.ColumnRef{
+				padExprs[i] = &ir.ColumnRef{
 					Index:    i,
 					Name:     c.Name,
 					Segments: slices.Clone(c.Segments),
@@ -392,7 +392,7 @@ func pushFilterIntoJoin(conjuncts []prql.Expr, j *LogicalJoin) LogicalNode {
 				padNames[i] = c.Name
 			}
 			for i := range j.RightCols {
-				padExprs[len(antiJoin.Schema())+i] = &prql.Literal{Type: prql.TypeNull, Value: nil}
+				padExprs[len(antiJoin.Schema())+i] = &ir.Literal{Type: ir.TypeNull, Value: nil}
 				padNames[len(antiJoin.Schema())+i] = j.RightCols[i].Name
 			}
 			padProj := &LogicalProject{
@@ -409,25 +409,25 @@ func pushFilterIntoJoin(conjuncts []prql.Expr, j *LogicalJoin) LogicalNode {
 	}
 
 	rightRemap := buildRightShiftMap(leftLen, rightLen)
-	var leftPush, rightPush, onKeep, stay []prql.Expr
+	var leftPush, rightPush, onKeep, stay []ir.Expr
 
 	for _, c := range conjuncts {
 		ul, ur := exprSideUse(c, leftLen)
 		switch {
 		case ul && !ur:
-			if side == prql.JoinInner || side == prql.JoinLeft || side == prql.JoinSemi || side == prql.JoinAnti {
+			if side == ir.JoinInner || side == ir.JoinLeft || side == ir.JoinSemi || side == ir.JoinAnti {
 				leftPush = append(leftPush, c)
 			} else {
 				stay = append(stay, c)
 			}
 		case !ul && ur:
-			if side == prql.JoinInner || side == prql.JoinRight {
+			if side == ir.JoinInner || side == ir.JoinRight {
 				rightPush = append(rightPush, remapExprCols(c, rightRemap))
 			} else {
 				stay = append(stay, c)
 			}
 		case ul && ur:
-			if side == prql.JoinInner {
+			if side == ir.JoinInner {
 				onKeep = append(onKeep, c)
 			} else {
 				stay = append(stay, c)
@@ -441,13 +441,13 @@ func pushFilterIntoJoin(conjuncts []prql.Expr, j *LogicalJoin) LogicalNode {
 		ul, ur := exprSideUse(c, leftLen)
 		switch {
 		case ul && !ur:
-			if side == prql.JoinInner || side == prql.JoinRight || side == prql.JoinSemi {
+			if side == ir.JoinInner || side == ir.JoinRight || side == ir.JoinSemi {
 				leftPush = append(leftPush, c)
 			} else {
 				onKeep = append(onKeep, c)
 			}
 		case !ul && ur:
-			if side == prql.JoinInner || side == prql.JoinLeft || side == prql.JoinSemi || side == prql.JoinAnti {
+			if side == ir.JoinInner || side == ir.JoinLeft || side == ir.JoinSemi || side == ir.JoinAnti {
 				rightPush = append(rightPush, remapExprCols(c, rightRemap))
 			} else {
 				onKeep = append(onKeep, c)
@@ -490,14 +490,14 @@ func propagateEmptyJoin(j *LogicalJoin) LogicalNode {
 	_, leftEmpty := left.(*LogicalEmpty)
 	_, rightEmpty := right.(*LogicalEmpty)
 
-	if leftEmpty && rightEmpty && j.Side == prql.JoinFull {
+	if leftEmpty && rightEmpty && j.Side == ir.JoinFull {
 		return &LogicalEmpty{Columns: cloneColumns(j.Schema())}
 	}
-	if leftEmpty && (j.Side == prql.JoinInner || j.Side == prql.JoinLeft ||
-		j.Side == prql.JoinSemi || j.Side == prql.JoinAnti) {
+	if leftEmpty && (j.Side == ir.JoinInner || j.Side == ir.JoinLeft ||
+		j.Side == ir.JoinSemi || j.Side == ir.JoinAnti) {
 		return &LogicalEmpty{Columns: cloneColumns(j.Schema())}
 	}
-	if rightEmpty && (j.Side == prql.JoinInner || j.Side == prql.JoinRight || j.Side == prql.JoinSemi) {
+	if rightEmpty && (j.Side == ir.JoinInner || j.Side == ir.JoinRight || j.Side == ir.JoinSemi) {
 		return &LogicalEmpty{Columns: cloneColumns(j.Schema())}
 	}
 
@@ -568,11 +568,11 @@ func estLogicalCard(node LogicalNode, stats TableStatsProvider) int64 {
 		l := estLogicalCard(n.Left, stats)
 		r := estLogicalCard(n.Right, stats)
 		switch n.Side {
-		case prql.JoinSemi, prql.JoinAnti, prql.JoinLeft:
+		case ir.JoinSemi, ir.JoinAnti, ir.JoinLeft:
 			return l
-		case prql.JoinRight:
+		case ir.JoinRight:
 			return r
-		case prql.JoinFull:
+		case ir.JoinFull:
 			return min(l+r, maxEstCard)
 		default:
 			return min(l, r)
@@ -602,7 +602,7 @@ func estLogicalCard(node LogicalNode, stats TableStatsProvider) int64 {
 	}
 }
 
-func hasExactPKOrUniqueFilter(tbl *catalog.TableDef, pred prql.Expr) bool {
+func hasExactPKOrUniqueFilter(tbl *catalog.TableDef, pred ir.Expr) bool {
 	if tbl == nil || pred == nil {
 		return false
 	}
@@ -612,9 +612,9 @@ func hasExactPKOrUniqueFilter(tbl *catalog.TableDef, pred prql.Expr) bool {
 		if !ok {
 			continue
 		}
-		if ref, isRef := lhs.(*prql.ColumnRef); isRef && len(ref.Path) == 0 && !exprHasColRef(rhs) {
+		if ref, isRef := lhs.(*ir.ColumnRef); isRef && len(ref.Path) == 0 && !exprHasColRef(rhs) {
 			eqCols[ref.Index] = true
-		} else if ref, isRef := rhs.(*prql.ColumnRef); isRef && len(ref.Path) == 0 && !exprHasColRef(lhs) {
+		} else if ref, isRef := rhs.(*ir.ColumnRef); isRef && len(ref.Path) == 0 && !exprHasColRef(lhs) {
 			eqCols[ref.Index] = true
 		}
 	}
@@ -646,11 +646,11 @@ func hasExactPKOrUniqueFilter(tbl *catalog.TableDef, pred prql.Expr) bool {
 	return false
 }
 
-func exprHasColRef(e prql.Expr) bool {
+func exprHasColRef(e ir.Expr) bool {
 	found := false
-	walkExpr(e, func(node prql.Expr) bool {
+	walkExpr(e, func(node ir.Expr) bool {
 		switch node.(type) {
-		case *prql.ColumnRef, *prql.RowRef:
+		case *ir.ColumnRef, *ir.RowRef:
 			found = true
 			return false
 		}
@@ -659,10 +659,10 @@ func exprHasColRef(e prql.Expr) bool {
 	return found
 }
 
-func exprHasRowRef(e prql.Expr) bool {
+func exprHasRowRef(e ir.Expr) bool {
 	found := false
-	walkExpr(e, func(node prql.Expr) bool {
-		if _, ok := node.(*prql.RowRef); ok {
+	walkExpr(e, func(node ir.Expr) bool {
+		if _, ok := node.(*ir.RowRef); ok {
 			found = true
 			return false
 		}
@@ -673,24 +673,24 @@ func exprHasRowRef(e prql.Expr) bool {
 
 type innerJoinLeaf struct {
 	node    LogicalNode
-	cols    []prql.Column // prefixed schema in original join tree
+	cols    []ir.Column // prefixed schema in original join tree
 	origOff int
 }
 
 type innerJoinGlobalPred struct {
-	expr prql.Expr
+	expr ir.Expr
 	mask []bool // per-leaf dependency
 }
 
 func flattenInnerJoin(
 	node LogicalNode,
-	prefixedCols []prql.Column,
+	prefixedCols []ir.Column,
 	origOff int,
 	leaves *[]innerJoinLeaf,
 	preds *[]innerJoinGlobalPred,
 ) bool {
 	j, isJoin := node.(*LogicalJoin)
-	if !isJoin || j.Side != prql.JoinInner {
+	if !isJoin || j.Side != ir.JoinInner {
 		*leaves = append(*leaves, innerJoinLeaf{
 			node:    node,
 			cols:    prefixedCols,
@@ -756,7 +756,7 @@ func reorderInnerJoins(node LogicalNode, stats TableStatsProvider) LogicalNode {
 		cp.Right = reorderInnerJoins(n.Right, stats)
 		return &cp
 	case *LogicalJoin:
-		if n.Side != prql.JoinInner {
+		if n.Side != ir.JoinInner {
 			cp := *n
 			cp.Left = reorderInnerJoins(n.Left, stats)
 			cp.Right = reorderInnerJoins(n.Right, stats)
@@ -791,8 +791,8 @@ func buildOrderedInnerJoin(
 	}
 	for pi := range preds {
 		mask := make([]bool, len(leaves))
-		walkExpr(preds[pi].expr, func(ex prql.Expr) bool {
-			if ref, ok := ex.(*prql.ColumnRef); ok && ref.Index >= 0 && ref.Index < totalCols {
+		walkExpr(preds[pi].expr, func(ex ir.Expr) bool {
+			if ref, ok := ex.(*ir.ColumnRef); ok && ref.Index >= 0 && ref.Index < totalCols {
 				mask[colToLeaf[ref.Index]] = true
 			}
 			return true
@@ -866,7 +866,7 @@ func buildOrderedInnerJoin(
 		}
 		inTree[nextLeafIdx] = true
 
-		var stepPreds []prql.Expr
+		var stepPreds []ir.Expr
 		for pi, p := range preds {
 			if predUsed[pi] {
 				continue
@@ -886,9 +886,9 @@ func buildOrderedInnerJoin(
 		curNode = &LogicalJoin{
 			Left:      curNode,
 			Right:     lf.node,
-			Side:      prql.JoinInner,
+			Side:      ir.JoinInner,
 			On:        joinConjuncts(stepPreds),
-			Columns:   joinColumnsForSide(curCols, lf.cols, prql.JoinInner),
+			Columns:   joinColumnsForSide(curCols, lf.cols, ir.JoinInner),
 			RightCols: lf.cols,
 		}
 		curCols = curNode.Schema()
@@ -896,10 +896,10 @@ func buildOrderedInnerJoin(
 
 	// Restore original output column order with LogicalProject.
 	origCols := cloneColumns(orig.Schema())
-	projExprs := make([]prql.Expr, totalCols)
+	projExprs := make([]ir.Expr, totalCols)
 	projNames := make([]string, totalCols)
 	for i, c := range origCols {
-		projExprs[i] = &prql.ColumnRef{
+		projExprs[i] = &ir.ColumnRef{
 			Index:    curOffByOrig[i],
 			Name:     c.Name,
 			Segments: slices.Clone(c.Segments),
@@ -935,13 +935,13 @@ func leafConnectedToSet(cand int, inSet []bool, preds []innerJoinGlobalPred) boo
 // Physical Join Selection: INLJ -> HashJoin -> NestedLoopJoin
 // ---------------------------------------------------------------------------
 
-func matchEqExpr(e prql.Expr) (lhs, rhs prql.Expr, ok bool) {
+func matchEqExpr(e ir.Expr) (lhs, rhs ir.Expr, ok bool) {
 	switch ex := e.(type) {
-	case *prql.Binary:
+	case *ir.Binary:
 		if ex.Op == token.TokenEq {
 			return ex.Left, ex.Right, true
 		}
-	case *prql.Call:
+	case *ir.Call:
 		if ex.Func == "std.eq" && len(ex.Args) == 2 {
 			return ex.Args[0].Value, ex.Args[1].Value, true
 		}
@@ -949,13 +949,13 @@ func matchEqExpr(e prql.Expr) (lhs, rhs prql.Expr, ok bool) {
 	return nil, nil, false
 }
 
-func matchInequalityExpr(e prql.Expr) (lhs, rhs prql.Expr, op valcmp.CompareOp, ok bool) {
+func matchInequalityExpr(e ir.Expr) (lhs, rhs ir.Expr, op valcmp.CompareOp, ok bool) {
 	var tok token.Type
 	switch ex := e.(type) {
-	case *prql.Binary:
+	case *ir.Binary:
 		tok = ex.Op
 		lhs, rhs = ex.Left, ex.Right
-	case *prql.Call:
+	case *ir.Call:
 		var mapped bool
 		if tok, mapped = stdBinaryOpMap[ex.Func]; mapped && len(ex.Args) == 2 {
 			lhs, rhs = ex.Args[0].Value, ex.Args[1].Value
@@ -975,7 +975,7 @@ func matchInequalityExpr(e prql.Expr) (lhs, rhs prql.Expr, op valcmp.CompareOp, 
 
 type joinRangePred struct {
 	conjIdx   int
-	leftExpr  prql.Expr
+	leftExpr  ir.Expr
 	rightCol  int
 	isLower   bool // true for rightCol > / >= leftExpr
 	inclusive bool
@@ -987,23 +987,23 @@ type colRangePredPair struct {
 	upper *joinRangePred
 }
 
-func isLosslessJoinRangeTypes(leftExpr prql.Expr, leftSchema []prql.Column, rightCol prql.Column) bool {
-	if rightCol.Type == prql.TypeFloat || rightCol.Type == prql.TypeUnknown || rightCol.Type == prql.TypeNull {
+func isLosslessJoinRangeTypes(leftExpr ir.Expr, leftSchema []ir.Column, rightCol ir.Column) bool {
+	if rightCol.Type == ir.TypeFloat || rightCol.Type == ir.TypeUnknown || rightCol.Type == ir.TypeNull {
 		return false
 	}
 	leftType, _, leftEnumID, _ := exprTypeIdentity(leftExpr, leftSchema)
 	if leftType != rightCol.Type {
 		return false
 	}
-	if rightCol.Type == prql.TypeEnum {
+	if rightCol.Type == ir.TypeEnum {
 		return leftEnumID != 0 && leftEnumID == rightCol.EnumID
 	}
 	return true
 }
 
 func extractJoinRangePreds(
-	resConjuncts []prql.Expr,
-	leftSchema []prql.Column,
+	resConjuncts []ir.Expr,
+	leftSchema []ir.Column,
 	rightScan *LogicalScan,
 ) map[int]*colRangePredPair {
 	if len(resConjuncts) == 0 || rightScan == nil {
@@ -1019,12 +1019,12 @@ func extractJoinRangePreds(
 		lUL, lUR := exprSideUse(lhs, leftLen)
 		rUL, rUR := exprSideUse(rhs, leftLen)
 
-		var leftExpr prql.Expr
-		var rightRef *prql.ColumnRef
+		var leftExpr ir.Expr
+		var rightRef *ir.ColumnRef
 		var rightOp valcmp.CompareOp
 		switch {
 		case lUL && !lUR && !rUL && rUR:
-			ref, ok := rhs.(*prql.ColumnRef)
+			ref, ok := rhs.(*ir.ColumnRef)
 			if !ok || len(ref.Path) != 0 {
 				continue
 			}
@@ -1032,7 +1032,7 @@ func extractJoinRangePreds(
 			rightRef = ref
 			rightOp = flipCompareOp(op)
 		case !lUL && lUR && rUL && !rUR:
-			ref, ok := lhs.(*prql.ColumnRef)
+			ref, ok := lhs.(*ir.ColumnRef)
 			if !ok || len(ref.Path) != 0 {
 				continue
 			}
@@ -1079,12 +1079,12 @@ func extractJoinRangePreds(
 	return out
 }
 
-func splitJoinCondition(on prql.Expr, leftLen, rightLen int) (equi []JoinKeyPair, residual prql.Expr) {
+func splitJoinCondition(on ir.Expr, leftLen, rightLen int) (equi []JoinKeyPair, residual ir.Expr) {
 	if on == nil {
 		return nil, nil
 	}
 	rightShift := buildRightShiftMap(leftLen, rightLen)
-	var resParts []prql.Expr
+	var resParts []ir.Expr
 	for _, c := range splitConjuncts(on) {
 		lhs, rhs, ok := matchEqExpr(c)
 		if !ok {
@@ -1117,19 +1117,19 @@ func splitJoinCondition(on prql.Expr, leftLen, rightLen int) (equi []JoinKeyPair
 	return equi, joinConjuncts(resParts)
 }
 
-func exprEnumID(e prql.Expr) int {
+func exprEnumID(e ir.Expr) int {
 	switch ex := e.(type) {
-	case *prql.ColumnRef:
+	case *ir.ColumnRef:
 		return ex.EnumID
-	case *prql.EnumRef:
+	case *ir.EnumRef:
 		return ex.EnumID
-	case *prql.Param:
+	case *ir.Param:
 		return ex.EnumID
 	}
 	return 0
 }
 
-func equiKeysToExpr(equi []JoinKeyPair, leftLen int, rightCols []prql.Column) prql.Expr {
+func equiKeysToExpr(equi []JoinKeyPair, leftLen int, rightCols []ir.Column) ir.Expr {
 	if len(equi) == 0 {
 		return nil
 	}
@@ -1137,19 +1137,19 @@ func equiKeysToExpr(equi []JoinKeyPair, leftLen int, rightCols []prql.Column) pr
 	for i := range shiftRight {
 		shiftRight[i] = leftLen + i
 	}
-	parts := make([]prql.Expr, len(equi))
+	parts := make([]ir.Expr, len(equi))
 	for i, kp := range equi {
-		parts[i] = &prql.Binary{
+		parts[i] = &ir.Binary{
 			Op:    token.TokenEq,
 			Left:  kp.LeftExpr,
 			Right: remapExprCols(kp.RightExpr, shiftRight),
-			Type:  prql.TypeBool,
+			Type:  ir.TypeBool,
 		}
 	}
 	return joinConjuncts(parts)
 }
 
-func extractScanAndFilter(node LogicalNode) (*LogicalScan, prql.Expr, bool) {
+func extractScanAndFilter(node LogicalNode) (*LogicalScan, ir.Expr, bool) {
 	switch n := node.(type) {
 	case *LogicalScan:
 		return n, nil, true
@@ -1161,10 +1161,10 @@ func extractScanAndFilter(node LogicalNode) (*LogicalScan, prql.Expr, bool) {
 	return nil, nil, false
 }
 
-func maxParamIndex(e prql.Expr) int {
+func maxParamIndex(e ir.Expr) int {
 	maxP := 0
-	walkExpr(e, func(node prql.Expr) bool {
-		if p, ok := node.(*prql.Param); ok && p.Index > maxP {
+	walkExpr(e, func(node ir.Expr) bool {
+		if p, ok := node.(*ir.Param); ok && p.Index > maxP {
 			maxP = p.Index
 		}
 		return true
@@ -1175,10 +1175,10 @@ func maxParamIndex(e prql.Expr) int {
 func tryPlanIndexNestedLoopJoin(
 	j *LogicalJoin,
 	equi []JoinKeyPair,
-	residual prql.Expr,
+	residual ir.Expr,
 	pctx physCtx,
 ) (PhysicalNode, bool, error) {
-	if j.Side != prql.JoinInner && j.Side != prql.JoinLeft && j.Side != prql.JoinSemi && j.Side != prql.JoinAnti {
+	if j.Side != ir.JoinInner && j.Side != ir.JoinLeft && j.Side != ir.JoinSemi && j.Side != ir.JoinAnti {
 		return nil, false, nil
 	}
 	rightScan, rightPred, ok := extractScanAndFilter(j.Right)
@@ -1202,7 +1202,7 @@ func tryPlanIndexNestedLoopJoin(
 	// Map right column index -> indices into `equi` where RightExpr is a bare ColumnRef.
 	equiByRightCol := make(map[int][]int)
 	for i, kp := range equi {
-		if ref, ok := kp.RightExpr.(*prql.ColumnRef); ok && len(ref.Path) == 0 {
+		if ref, ok := kp.RightExpr.(*ir.ColumnRef); ok && len(ref.Path) == 0 {
 			equiByRightCol[ref.Index] = append(equiByRightCol[ref.Index], i)
 		}
 	}
@@ -1451,7 +1451,7 @@ func tryPlanIndexNestedLoopJoin(
 				rightScanCost = 16
 			}
 			buildCard := min(max(rightOutCard, 1), maxEstCard)
-			if j.Side == prql.JoinInner && leftCard < buildCard {
+			if j.Side == ir.JoinInner && leftCard < buildCard {
 				buildCard = leftCard
 			}
 			hashCost := rightScanCost + buildCard*3 + leftCard
@@ -1470,7 +1470,7 @@ func tryPlanIndexNestedLoopJoin(
 	}
 
 	paramOffset := maxParamIndex(rightPred)
-	lookupKeys := make([]prql.Expr, 0, len(best.equiIdxs)+2)
+	lookupKeys := make([]ir.Expr, 0, len(best.equiIdxs)+2)
 	usedEqui := make(map[int]bool, len(best.equiIdxs))
 	for _, eqIdx := range best.equiIdxs {
 		lookupKeys = append(lookupKeys, equi[eqIdx].LeftExpr)
@@ -1489,9 +1489,9 @@ func tryPlanIndexNestedLoopJoin(
 			idx := paramOffset + 1 + len(lookupKeys)
 			lookupKeys = append(lookupKeys, best.rangeLower.leftExpr)
 			cr.Lower = BoundEndpoint{
-				Expr: &prql.Param{
+				Expr: &ir.Param{
 					Index: idx,
-					Type:  prql.TypeUnknown,
+					Type:  ir.TypeUnknown,
 					Name:  fmt.Sprintf("__inlj_%d", idx-paramOffset-1),
 				},
 				Inclusive: best.rangeLower.inclusive,
@@ -1502,9 +1502,9 @@ func tryPlanIndexNestedLoopJoin(
 			idx := paramOffset + 1 + len(lookupKeys)
 			lookupKeys = append(lookupKeys, best.rangeUpper.leftExpr)
 			cr.Upper = BoundEndpoint{
-				Expr: &prql.Param{
+				Expr: &ir.Param{
 					Index: idx,
-					Type:  prql.TypeUnknown,
+					Type:  ir.TypeUnknown,
 					Name:  fmt.Sprintf("__inlj_%d", idx-paramOffset-1),
 				},
 				Inclusive: best.rangeUpper.inclusive,
@@ -1521,7 +1521,7 @@ func tryPlanIndexNestedLoopJoin(
 		if best.hasRange {
 			rkRange = buildRangeCR(pkIdx)
 		} else {
-			pExpr := &prql.Param{Index: paramOffset + 1, Type: prql.TypeUnknown, Name: "__inlj_0"}
+			pExpr := &ir.Param{Index: paramOffset + 1, Type: ir.TypeUnknown, Name: "__inlj_0"}
 			recType, _ := prqlTypeToRecordType(rightScan.Columns[pkIdx].Type)
 			rkRange = ColumnRange{
 				ColumnName: tbl.Columns[pkIdx].Name,
@@ -1543,9 +1543,9 @@ func tryPlanIndexNestedLoopJoin(
 		keyBounds := make([]ColumnRange, len(best.keyCols))
 		for i := range best.equiIdxs {
 			colIdx := best.keyCols[i]
-			pExpr := &prql.Param{
+			pExpr := &ir.Param{
 				Index: paramOffset + 1 + i,
-				Type:  prql.TypeUnknown,
+				Type:  ir.TypeUnknown,
 				Name:  fmt.Sprintf("__inlj_%d", i),
 			}
 			recType, _ := prqlTypeToRecordType(rightScan.Columns[colIdx].Type)
@@ -1613,8 +1613,8 @@ func tryPlanIndexNestedLoopJoin(
 	}, true, nil
 }
 
-func nonNilExprs(exprs ...prql.Expr) []prql.Expr {
-	var out []prql.Expr
+func nonNilExprs(exprs ...ir.Expr) []ir.Expr {
+	var out []ir.Expr
 	for _, e := range exprs {
 		if e != nil {
 			out = append(out, e)
@@ -1645,19 +1645,19 @@ func planJoinNode(j *LogicalJoin, pctx physCtx) (PhysicalNode, error) {
 
 	_, leftEmpty := leftPhys.(*PhysicalEmpty)
 	_, rightEmpty := rightPhys.(*PhysicalEmpty)
-	if leftEmpty && rightEmpty && j.Side == prql.JoinFull {
+	if leftEmpty && rightEmpty && j.Side == ir.JoinFull {
 		return &PhysicalEmpty{Columns: cloneColumns(j.Schema())}, nil
 	}
-	if leftEmpty && (j.Side == prql.JoinInner || j.Side == prql.JoinLeft ||
-		j.Side == prql.JoinSemi || j.Side == prql.JoinAnti) {
+	if leftEmpty && (j.Side == ir.JoinInner || j.Side == ir.JoinLeft ||
+		j.Side == ir.JoinSemi || j.Side == ir.JoinAnti) {
 		return &PhysicalEmpty{Columns: cloneColumns(j.Schema())}, nil
 	}
-	if rightEmpty && (j.Side == prql.JoinInner || j.Side == prql.JoinRight || j.Side == prql.JoinSemi) {
+	if rightEmpty && (j.Side == ir.JoinInner || j.Side == ir.JoinRight || j.Side == ir.JoinSemi) {
 		return &PhysicalEmpty{Columns: cloneColumns(j.Schema())}, nil
 	}
 
 	if len(equi) > 0 {
-		buildLeft := j.Side == prql.JoinInner &&
+		buildLeft := j.Side == ir.JoinInner &&
 			estLogicalCard(j.Left, pctx.opts.Stats) < estLogicalCard(j.Right, pctx.opts.Stats)
 		return &PhysicalHashJoin{
 			Left:      leftPhys,
@@ -1683,16 +1683,16 @@ func planJoinNode(j *LogicalJoin, pctx physCtx) (PhysicalNode, error) {
 // Join-tree Column Pruning & Reindexing
 // ---------------------------------------------------------------------------
 
-func collectExprColRefsSplit(e prql.Expr, leftLen int, leftNeed, rightNeed []bool) {
-	walkExpr(e, func(node prql.Expr) bool {
+func collectExprColRefsSplit(e ir.Expr, leftLen int, leftNeed, rightNeed []bool) {
+	walkExpr(e, func(node ir.Expr) bool {
 		switch ex := node.(type) {
-		case *prql.ColumnRef:
+		case *ir.ColumnRef:
 			if ex.Index >= 0 && ex.Index < leftLen {
 				leftNeed[ex.Index] = true
 			} else if rIdx := ex.Index - leftLen; rIdx >= 0 && rIdx < len(rightNeed) {
 				rightNeed[rIdx] = true
 			}
-		case *prql.RowRef:
+		case *ir.RowRef:
 			for i := range ex.Names {
 				idx := ex.Offset + i
 				if idx >= 0 && idx < leftLen {
@@ -1711,8 +1711,8 @@ func buildJoinPruneMaps(
 	side string,
 	leftMap, rightMap []int,
 	newLeftLen int,
-	origCols []prql.Column,
-) (outMap, combinedMap []int, outCols []prql.Column) {
+	origCols []ir.Column,
+) (outMap, combinedMap []int, outCols []ir.Column) {
 	combinedMap = make([]int, leftLen+rightLen)
 	for i := range leftLen {
 		combinedMap[i] = leftMap[i]
@@ -1725,14 +1725,14 @@ func buildJoinPruneMaps(
 		}
 	}
 
-	newLeftCols := make([]prql.Column, newLeftLen)
+	newLeftCols := make([]ir.Column, newLeftLen)
 	for i := range leftLen {
 		if leftMap[i] >= 0 && i < len(origCols) {
 			newLeftCols[leftMap[i]] = cloneColumn(origCols[i])
 		}
 	}
 
-	if side == prql.JoinSemi || side == prql.JoinAnti {
+	if side == ir.JoinSemi || side == ir.JoinAnti {
 		return leftMap, combinedMap, newLeftCols
 	}
 
@@ -1742,7 +1742,7 @@ func buildJoinPruneMaps(
 			newRightLen = rm + 1
 		}
 	}
-	outCols = make([]prql.Column, newLeftLen+newRightLen)
+	outCols = make([]ir.Column, newLeftLen+newRightLen)
 	copy(outCols, newLeftCols)
 	for i := range rightLen {
 		if rightMap[i] >= 0 && leftLen+i < len(origCols) {
@@ -1759,7 +1759,7 @@ func pruneHashJoin(n *PhysicalHashJoin, needed []bool) (PhysicalNode, []int) {
 	rightNeed := make([]bool, rLen)
 
 	copy(leftNeed, needed[:min(len(needed), lLen)])
-	if n.Side != prql.JoinSemi && n.Side != prql.JoinAnti {
+	if n.Side != ir.JoinSemi && n.Side != ir.JoinAnti {
 		for i := 0; i < rLen && lLen+i < len(needed); i++ {
 			rightNeed[i] = needed[lLen+i]
 		}
@@ -1803,7 +1803,7 @@ func pruneIndexNestedLoopJoin(n *PhysicalIndexNestedLoopJoin, needed []bool) (Ph
 	rightNeed := make([]bool, rLen)
 
 	copy(leftNeed, needed[:min(len(needed), lLen)])
-	if n.Side != prql.JoinSemi && n.Side != prql.JoinAnti {
+	if n.Side != ir.JoinSemi && n.Side != ir.JoinAnti {
 		for i := 0; i < rLen && lLen+i < len(needed); i++ {
 			rightNeed[i] = needed[lLen+i]
 		}
@@ -1819,7 +1819,7 @@ func pruneIndexNestedLoopJoin(n *PhysicalIndexNestedLoopJoin, needed []bool) (Ph
 		lLen, rLen, n.Side, leftMap, rightMap, len(newLeft.Schema()), n.Columns,
 	)
 
-	newLookups := make([]prql.Expr, len(n.LookupKeys))
+	newLookups := make([]ir.Expr, len(n.LookupKeys))
 	for i, lk := range n.LookupKeys {
 		newLookups[i] = remapExprCols(lk, leftMap)
 	}
@@ -1842,7 +1842,7 @@ func pruneNestedLoopJoin(n *PhysicalNestedLoopJoin, needed []bool) (PhysicalNode
 	rightNeed := make([]bool, rLen)
 
 	copy(leftNeed, needed[:min(len(needed), lLen)])
-	if n.Side != prql.JoinSemi && n.Side != prql.JoinAnti {
+	if n.Side != ir.JoinSemi && n.Side != ir.JoinAnti {
 		for i := 0; i < rLen && lLen+i < len(needed); i++ {
 			rightNeed[i] = needed[lLen+i]
 		}

@@ -4,11 +4,11 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 func TestLowerSavepoint(t *testing.T) {
-	stmt, err := parser.ParseStatement("savepoint s1")
+	stmt, err := syntax.ParseStatement("savepoint s1")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -26,7 +26,7 @@ func TestLowerSavepoint(t *testing.T) {
 }
 
 func TestLowerRollbackTo(t *testing.T) {
-	stmt, err := parser.ParseStatement("rollback to s1")
+	stmt, err := syntax.ParseStatement("rollback to s1")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -44,7 +44,7 @@ func TestLowerRollbackTo(t *testing.T) {
 }
 
 func TestLowerRollbackFull(t *testing.T) {
-	stmt, err := parser.ParseStatement("rollback")
+	stmt, err := syntax.ParseStatement("rollback")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

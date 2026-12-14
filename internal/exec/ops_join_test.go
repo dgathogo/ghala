@@ -18,7 +18,7 @@ import (
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/record"
 )
@@ -67,10 +67,10 @@ func buildJoinExecDB(t *testing.T, cacheSizeBytes int64, numUsers int, toastBody
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "name", Type: prql.TypeText, Nullable: false},
-			{Name: "bio", Type: prql.TypeText, Nullable: true},
-			{Name: "org_id", Type: prql.TypeInt, Nullable: false},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "name", Type: ir.TypeText, Nullable: false},
+			{Name: "bio", Type: ir.TypeText, Nullable: true},
+			{Name: "org_id", Type: ir.TypeInt, Nullable: false},
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -91,10 +91,10 @@ func buildJoinExecDB(t *testing.T, cacheSizeBytes int64, numUsers int, toastBody
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "user_id", Type: prql.TypeInt, Nullable: true},
-			{Name: "amount", Type: prql.TypeFloat, Nullable: false},
-			{Name: "note", Type: prql.TypeText, Nullable: true},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "user_id", Type: ir.TypeInt, Nullable: true},
+			{Name: "amount", Type: ir.TypeFloat, Nullable: false},
+			{Name: "note", Type: ir.TypeText, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -217,7 +217,7 @@ func buildJoinExecDB(t *testing.T, cacheSizeBytes int64, numUsers int, toastBody
 	return &testDB{pager: p, cat: cat}
 }
 
-func makeValuesNode(cols []prql.Column, rows [][]prql.Expr) *plan.PhysicalValues {
+func makeValuesNode(cols []ir.Column, rows [][]ir.Expr) *plan.PhysicalValues {
 	proj := make([]uint16, len(cols))
 	for i := range proj {
 		proj[i] = uint16(i)
@@ -225,16 +225,16 @@ func makeValuesNode(cols []prql.Column, rows [][]prql.Expr) *plan.PhysicalValues
 	return &plan.PhysicalValues{Columns: cols, Rows: rows, ProjectedCols: proj}
 }
 
-func valRow(k record.Value, tag string) []prql.Expr {
-	var kExpr prql.Expr
+func valRow(k record.Value, tag string) []ir.Expr {
+	var kExpr ir.Expr
 	if k.IsNull() {
-		kExpr = &prql.Literal{Type: prql.TypeNull, Value: nil}
+		kExpr = &ir.Literal{Type: ir.TypeNull, Value: nil}
 	} else if k.Type() == record.TypeInt {
-		kExpr = &prql.Literal{Type: prql.TypeInt, Value: k.Int64()}
+		kExpr = &ir.Literal{Type: ir.TypeInt, Value: k.Int64()}
 	} else {
-		kExpr = &prql.Literal{Type: prql.TypeFloat, Value: k.Float64()}
+		kExpr = &ir.Literal{Type: ir.TypeFloat, Value: k.Float64()}
 	}
-	return []prql.Expr{kExpr, &prql.Literal{Type: prql.TypeText, Value: tag}}
+	return []ir.Expr{kExpr, &ir.Literal{Type: ir.TypeText, Value: tag}}
 }
 
 func runPhysicalPlan(t *testing.T, phys *plan.PhysicalPlan, ectx *exec.ExecContext) [][]record.Value {
@@ -283,23 +283,23 @@ func TestExecJoin_AllModesMatrix(t *testing.T) {
 	// and NestedLoopJoin, including:
 	// - duplicates, NULL keys, true mixed-type int64(42) == float64(42.0)
 	// - Residual rejecting equikey matches on outer/semi/anti!
-	lCols := []prql.Column{
-		{Name: "lk", Type: prql.TypeInt},
-		{Name: "ltag", Type: prql.TypeText},
+	lCols := []ir.Column{
+		{Name: "lk", Type: ir.TypeInt},
+		{Name: "ltag", Type: ir.TypeText},
 	}
-	rCols := []prql.Column{
-		{Name: "rk", Type: prql.TypeFloat},
-		{Name: "rtag", Type: prql.TypeText},
+	rCols := []ir.Column{
+		{Name: "rk", Type: ir.TypeFloat},
+		{Name: "rtag", Type: ir.TypeText},
 	}
 
-	lRows := [][]prql.Expr{
+	lRows := [][]ir.Expr{
 		valRow(record.IntValue(42), "L42a"),
 		valRow(record.IntValue(42), "L42b"),
 		valRow(record.IntValue(0), "L0"),
 		valRow(record.IntValue(99), "L99"),
 		valRow(record.NullValue(), "Lnull"),
 	}
-	rRows := [][]prql.Expr{
+	rRows := [][]ir.Expr{
 		valRow(record.FloatValue(42.0), "R42_keep"),
 		valRow(record.FloatValue(42.0), "R42_drop"),
 		valRow(record.FloatValue(math.Copysign(0, -1)), "Rneg0"),
@@ -308,27 +308,27 @@ func TestExecJoin_AllModesMatrix(t *testing.T) {
 	}
 
 	// Residual: rtag != "R42_drop" (rejects R42_drop equikey matches!).
-	residual := &prql.Binary{
+	residual := &ir.Binary{
 		Op:    token.TokenNeq,
-		Left:  &prql.ColumnRef{Index: 3, Name: "rtag", Type: prql.TypeText},
-		Right: &prql.Literal{Value: "R42_drop", Type: prql.TypeText},
-		Type:  prql.TypeBool,
+		Left:  &ir.ColumnRef{Index: 3, Name: "rtag", Type: ir.TypeText},
+		Right: &ir.Literal{Value: "R42_drop", Type: ir.TypeText},
+		Type:  ir.TypeBool,
 	}
 
 	wantBySide := map[string][]string{
-		prql.JoinInner: {
+		ir.JoinInner: {
 			"0|L0|0.0|Rneg0",
 			"42|L42a|42.0|R42_keep",
 			"42|L42b|42.0|R42_keep",
 		},
-		prql.JoinLeft: {
+		ir.JoinLeft: {
 			"0|L0|0.0|Rneg0",
 			"42|L42a|42.0|R42_keep",
 			"42|L42b|42.0|R42_keep",
 			"99|L99|NULL|NULL",
 			"NULL|Lnull|NULL|NULL",
 		},
-		prql.JoinRight: {
+		ir.JoinRight: {
 			"0|L0|0.0|Rneg0",
 			"42|L42a|42.0|R42_keep",
 			"42|L42b|42.0|R42_keep",
@@ -336,7 +336,7 @@ func TestExecJoin_AllModesMatrix(t *testing.T) {
 			"NULL|NULL|77.0|R77",
 			"NULL|NULL|NULL|Rnull",
 		},
-		prql.JoinFull: {
+		ir.JoinFull: {
 			"0|L0|0.0|Rneg0",
 			"42|L42a|42.0|R42_keep",
 			"42|L42b|42.0|R42_keep",
@@ -346,20 +346,20 @@ func TestExecJoin_AllModesMatrix(t *testing.T) {
 			"NULL|NULL|77.0|R77",
 			"NULL|NULL|NULL|Rnull",
 		},
-		prql.JoinSemi: {
+		ir.JoinSemi: {
 			"0|L0",
 			"42|L42a",
 			"42|L42b",
 		},
-		prql.JoinAnti: {
+		ir.JoinAnti: {
 			"99|L99",
 			"NULL|Lnull",
 		},
 	}
 
-	for _, side := range []string{prql.JoinInner, prql.JoinLeft, prql.JoinRight, prql.JoinFull, prql.JoinSemi, prql.JoinAnti} {
+	for _, side := range []string{ir.JoinInner, ir.JoinLeft, ir.JoinRight, ir.JoinFull, ir.JoinSemi, ir.JoinAnti} {
 		outCols := append(slices.Clone(lCols), rCols...)
-		if side == prql.JoinSemi || side == prql.JoinAnti {
+		if side == ir.JoinSemi || side == ir.JoinAnti {
 			outCols = slices.Clone(lCols)
 		}
 
@@ -369,8 +369,8 @@ func TestExecJoin_AllModesMatrix(t *testing.T) {
 			Right: makeValuesNode(rCols, rRows),
 			Side:  side,
 			EquiKeys: []plan.JoinKeyPair{{
-				LeftExpr:  &prql.ColumnRef{Index: 0, Name: "lk"},
-				RightExpr: &prql.ColumnRef{Index: 0, Name: "rk"},
+				LeftExpr:  &ir.ColumnRef{Index: 0, Name: "lk"},
+				RightExpr: &ir.ColumnRef{Index: 0, Name: "rk"},
 			}},
 			Residual: residual,
 			Columns:  outCols,
@@ -386,7 +386,7 @@ func TestExecJoin_AllModesMatrix(t *testing.T) {
 			t.Fatalf("HashJoin(%s) leaked memory: %d", side, memHJ.Used())
 		}
 
-		if side == prql.JoinInner {
+		if side == ir.JoinInner {
 			hjLeft := *hj
 			hjLeft.BuildLeft = true
 			gotHJL := formatRowsSorted(runPhysicalPlan(t, &plan.PhysicalPlan{Root: &hjLeft, Schema: outCols}, nil))
@@ -396,16 +396,16 @@ func TestExecJoin_AllModesMatrix(t *testing.T) {
 		}
 
 		// NestedLoopJoin (with full combined condition: lk == rk && residual)
-		nljCond := &prql.Binary{
+		nljCond := &ir.Binary{
 			Op: token.TokenAnd,
-			Left: &prql.Binary{
+			Left: &ir.Binary{
 				Op:    token.TokenEq,
-				Left:  &prql.ColumnRef{Index: 0, Name: "lk"},
-				Right: &prql.ColumnRef{Index: 2, Name: "rk"},
-				Type:  prql.TypeBool,
+				Left:  &ir.ColumnRef{Index: 0, Name: "lk"},
+				Right: &ir.ColumnRef{Index: 2, Name: "rk"},
+				Type:  ir.TypeBool,
 			},
 			Right: residual,
-			Type:  prql.TypeBool,
+			Type:  ir.TypeBool,
 		}
 		nlj := &plan.PhysicalNestedLoopJoin{
 			Left:     makeValuesNode(lCols, lRows),
@@ -428,17 +428,17 @@ func TestExecJoin_AllModesMatrix(t *testing.T) {
 
 	// Residual-rejecting-ALL-matches edge case on LEFT/RIGHT/FULL/SEMI/ANTI:
 	// equikey 42 == 42.0 matches, but Residual is false for 42!
-	resReject42 := &prql.Binary{
+	resReject42 := &ir.Binary{
 		Op:    token.TokenNeq,
-		Left:  &prql.ColumnRef{Index: 0, Name: "lk"},
-		Right: &prql.Literal{Value: int64(42), Type: prql.TypeInt},
-		Type:  prql.TypeBool,
+		Left:  &ir.ColumnRef{Index: 0, Name: "lk"},
+		Right: &ir.Literal{Value: int64(42), Type: ir.TypeInt},
+		Type:  ir.TypeBool,
 	}
-	lOne := [][]prql.Expr{valRow(record.IntValue(42), "L42")}
-	rOne := [][]prql.Expr{valRow(record.FloatValue(42.0), "R42")}
-	for _, side := range []string{prql.JoinLeft, prql.JoinRight, prql.JoinFull, prql.JoinSemi, prql.JoinAnti} {
+	lOne := [][]ir.Expr{valRow(record.IntValue(42), "L42")}
+	rOne := [][]ir.Expr{valRow(record.FloatValue(42.0), "R42")}
+	for _, side := range []string{ir.JoinLeft, ir.JoinRight, ir.JoinFull, ir.JoinSemi, ir.JoinAnti} {
 		outCols := append(slices.Clone(lCols), rCols...)
-		if side == prql.JoinSemi || side == prql.JoinAnti {
+		if side == ir.JoinSemi || side == ir.JoinAnti {
 			outCols = slices.Clone(lCols)
 		}
 		hj := &plan.PhysicalHashJoin{
@@ -446,31 +446,31 @@ func TestExecJoin_AllModesMatrix(t *testing.T) {
 			Right: makeValuesNode(rCols, rOne),
 			Side:  side,
 			EquiKeys: []plan.JoinKeyPair{{
-				LeftExpr:  &prql.ColumnRef{Index: 0, Name: "lk"},
-				RightExpr: &prql.ColumnRef{Index: 0, Name: "rk"},
+				LeftExpr:  &ir.ColumnRef{Index: 0, Name: "lk"},
+				RightExpr: &ir.ColumnRef{Index: 0, Name: "rk"},
 			}},
 			Residual: resReject42,
 			Columns:  outCols,
 		}
 		got := formatRowsSorted(runPhysicalPlan(t, &plan.PhysicalPlan{Root: hj, Schema: outCols}, nil))
 		switch side {
-		case prql.JoinLeft:
+		case ir.JoinLeft:
 			if !slices.Equal(got, []string{"42|L42|NULL|NULL"}) {
 				t.Fatalf("Left residual reject got %v", got)
 			}
-		case prql.JoinRight:
+		case ir.JoinRight:
 			if !slices.Equal(got, []string{"NULL|NULL|42.0|R42"}) {
 				t.Fatalf("Right residual reject got %v", got)
 			}
-		case prql.JoinFull:
+		case ir.JoinFull:
 			if !slices.Equal(got, []string{"42|L42|NULL|NULL", "NULL|NULL|42.0|R42"}) {
 				t.Fatalf("Full residual reject got %v", got)
 			}
-		case prql.JoinSemi:
+		case ir.JoinSemi:
 			if len(got) != 0 {
 				t.Fatalf("Semi residual reject got %v, want empty", got)
 			}
-		case prql.JoinAnti:
+		case ir.JoinAnti:
 			if !slices.Equal(got, []string{"42|L42"}) {
 				t.Fatalf("Anti residual reject got %v", got)
 			}
@@ -479,14 +479,14 @@ func TestExecJoin_AllModesMatrix(t *testing.T) {
 }
 
 func TestExecJoin_EmptySides(t *testing.T) {
-	lCols := []prql.Column{{Name: "a", Type: prql.TypeInt}}
-	rCols := []prql.Column{{Name: "b", Type: prql.TypeInt}}
-	nonEmptyL := [][]prql.Expr{{&prql.Literal{Value: int64(1), Type: prql.TypeInt}}}
-	nonEmptyR := [][]prql.Expr{{&prql.Literal{Value: int64(2), Type: prql.TypeInt}}}
+	lCols := []ir.Column{{Name: "a", Type: ir.TypeInt}}
+	rCols := []ir.Column{{Name: "b", Type: ir.TypeInt}}
+	nonEmptyL := [][]ir.Expr{{&ir.Literal{Value: int64(1), Type: ir.TypeInt}}}
+	nonEmptyR := [][]ir.Expr{{&ir.Literal{Value: int64(2), Type: ir.TypeInt}}}
 
-	for _, side := range []string{prql.JoinInner, prql.JoinLeft, prql.JoinRight, prql.JoinFull, prql.JoinSemi, prql.JoinAnti} {
+	for _, side := range []string{ir.JoinInner, ir.JoinLeft, ir.JoinRight, ir.JoinFull, ir.JoinSemi, ir.JoinAnti} {
 		outCols := append(slices.Clone(lCols), rCols...)
-		if side == prql.JoinSemi || side == prql.JoinAnti {
+		if side == ir.JoinSemi || side == ir.JoinAnti {
 			outCols = slices.Clone(lCols)
 		}
 		// Empty Left + NonEmpty Right.
@@ -495,14 +495,14 @@ func TestExecJoin_EmptySides(t *testing.T) {
 			Right: makeValuesNode(rCols, nonEmptyR),
 			Side:  side,
 			EquiKeys: []plan.JoinKeyPair{{
-				LeftExpr:  &prql.ColumnRef{Index: 0, Name: "a"},
-				RightExpr: &prql.ColumnRef{Index: 0, Name: "b"},
+				LeftExpr:  &ir.ColumnRef{Index: 0, Name: "a"},
+				RightExpr: &ir.ColumnRef{Index: 0, Name: "b"},
 			}},
 			Columns: outCols,
 		}
 		gotEL := formatRowsSorted(runPhysicalPlan(t, &plan.PhysicalPlan{Root: hjEmptyL, Schema: outCols}, nil))
 		wantEL := []string{}
-		if side == prql.JoinRight || side == prql.JoinFull {
+		if side == ir.JoinRight || side == ir.JoinFull {
 			wantEL = []string{"NULL|2"}
 		}
 		if !slices.Equal(gotEL, wantEL) {
@@ -515,17 +515,17 @@ func TestExecJoin_EmptySides(t *testing.T) {
 			Right: makeValuesNode(rCols, nil),
 			Side:  side,
 			EquiKeys: []plan.JoinKeyPair{{
-				LeftExpr:  &prql.ColumnRef{Index: 0, Name: "a"},
-				RightExpr: &prql.ColumnRef{Index: 0, Name: "b"},
+				LeftExpr:  &ir.ColumnRef{Index: 0, Name: "a"},
+				RightExpr: &ir.ColumnRef{Index: 0, Name: "b"},
 			}},
 			Columns: outCols,
 		}
 		gotER := formatRowsSorted(runPhysicalPlan(t, &plan.PhysicalPlan{Root: hjEmptyR, Schema: outCols}, nil))
 		wantER := []string{}
 		switch side {
-		case prql.JoinLeft, prql.JoinFull:
+		case ir.JoinLeft, ir.JoinFull:
 			wantER = []string{"1|NULL"}
-		case prql.JoinAnti:
+		case ir.JoinAnti:
 			wantER = []string{"1"}
 		}
 		if !slices.Equal(gotER, wantER) {
@@ -609,14 +609,14 @@ func TestExecJoin_IndexNestedLoopAnd16FramePool(t *testing.T) {
 
 func TestExecJoin_WorkMemAndConcurrency(t *testing.T) {
 	// 1. Tight WorkMem on HashJoin & NestedLoopJoin returns ErrMemoryLimitExceeded and releases 100% of memory.
-	lCols := []prql.Column{{Name: "id", Type: prql.TypeInt}, {Name: "pad", Type: prql.TypeText}}
-	rCols := []prql.Column{{Name: "id", Type: prql.TypeInt}, {Name: "pad", Type: prql.TypeText}}
-	var rows [][]prql.Expr
+	lCols := []ir.Column{{Name: "id", Type: ir.TypeInt}, {Name: "pad", Type: ir.TypeText}}
+	rCols := []ir.Column{{Name: "id", Type: ir.TypeInt}, {Name: "pad", Type: ir.TypeText}}
+	var rows [][]ir.Expr
 	bigPad := strings.Repeat("x", 512)
 	for i := range 200 {
-		rows = append(rows, []prql.Expr{
-			&prql.Literal{Value: int64(i), Type: prql.TypeInt},
-			&prql.Literal{Value: bigPad, Type: prql.TypeText},
+		rows = append(rows, []ir.Expr{
+			&ir.Literal{Value: int64(i), Type: ir.TypeInt},
+			&ir.Literal{Value: bigPad, Type: ir.TypeText},
 		})
 	}
 	outCols := append(slices.Clone(lCols), rCols...)
@@ -627,17 +627,17 @@ func TestExecJoin_WorkMemAndConcurrency(t *testing.T) {
 			root = &plan.PhysicalNestedLoopJoin{
 				Left:    makeValuesNode(lCols, rows[:5]),
 				Right:   makeValuesNode(rCols, rows),
-				Side:    prql.JoinInner,
+				Side:    ir.JoinInner,
 				Columns: outCols,
 			}
 		} else {
 			root = &plan.PhysicalHashJoin{
 				Left:  makeValuesNode(lCols, rows[:5]),
 				Right: makeValuesNode(rCols, rows),
-				Side:  prql.JoinInner,
+				Side:  ir.JoinInner,
 				EquiKeys: []plan.JoinKeyPair{{
-					LeftExpr:  &prql.ColumnRef{Index: 0, Name: "id"},
-					RightExpr: &prql.ColumnRef{Index: 0, Name: "id"},
+					LeftExpr:  &ir.ColumnRef{Index: 0, Name: "id"},
+					RightExpr: &ir.ColumnRef{Index: 0, Name: "id"},
 				}},
 				Columns: outCols,
 			}
@@ -752,20 +752,20 @@ func TestExecJoin_WorkMemAndConcurrency(t *testing.T) {
 
 func TestExecJoin_MultiBatchCompositeAndParamINLJ(t *testing.T) {
 	// 1. > DefaultBatchSize (1024) output rows across HashJoin & NestedLoopJoin (tests multi-chunk pause/resume).
-	lCols := []prql.Column{{Name: "k1", Type: prql.TypeInt}, {Name: "k2", Type: prql.TypeText}}
-	rCols := []prql.Column{{Name: "k1", Type: prql.TypeFloat}, {Name: "k2", Type: prql.TypeText}}
+	lCols := []ir.Column{{Name: "k1", Type: ir.TypeInt}, {Name: "k2", Type: ir.TypeText}}
+	rCols := []ir.Column{{Name: "k1", Type: ir.TypeFloat}, {Name: "k2", Type: ir.TypeText}}
 
-	var lRows, rRows [][]prql.Expr
+	var lRows, rRows [][]ir.Expr
 	for i := range 600 {
-		lRows = append(lRows, []prql.Expr{
-			&prql.Literal{Value: int64(i % 20), Type: prql.TypeInt},
-			&prql.Literal{Value: fmt.Sprintf("g%d", i%5), Type: prql.TypeText},
+		lRows = append(lRows, []ir.Expr{
+			&ir.Literal{Value: int64(i % 20), Type: ir.TypeInt},
+			&ir.Literal{Value: fmt.Sprintf("g%d", i%5), Type: ir.TypeText},
 		})
 	}
 	for i := range 60 {
-		rRows = append(rRows, []prql.Expr{
-			&prql.Literal{Value: float64(i % 20), Type: prql.TypeFloat},
-			&prql.Literal{Value: fmt.Sprintf("g%d", i%5), Type: prql.TypeText},
+		rRows = append(rRows, []ir.Expr{
+			&ir.Literal{Value: float64(i % 20), Type: ir.TypeFloat},
+			&ir.Literal{Value: fmt.Sprintf("g%d", i%5), Type: ir.TypeText},
 		})
 	}
 	outCols := append(slices.Clone(lCols), rCols...)
@@ -773,10 +773,10 @@ func TestExecJoin_MultiBatchCompositeAndParamINLJ(t *testing.T) {
 	hj := &plan.PhysicalHashJoin{
 		Left:  makeValuesNode(lCols, lRows),
 		Right: makeValuesNode(rCols, rRows),
-		Side:  prql.JoinFull,
+		Side:  ir.JoinFull,
 		EquiKeys: []plan.JoinKeyPair{
-			{LeftExpr: &prql.ColumnRef{Index: 0}, RightExpr: &prql.ColumnRef{Index: 0}},
-			{LeftExpr: &prql.ColumnRef{Index: 1}, RightExpr: &prql.ColumnRef{Index: 1}},
+			{LeftExpr: &ir.ColumnRef{Index: 0}, RightExpr: &ir.ColumnRef{Index: 0}},
+			{LeftExpr: &ir.ColumnRef{Index: 1}, RightExpr: &ir.ColumnRef{Index: 1}},
 		},
 		Columns: outCols,
 	}
@@ -833,45 +833,45 @@ func TestExecJoin_RegressionsCoalesceSemiStructEnumAndFullEmpty(t *testing.T) {
 	// Direct Call("std.coalesce") end-to-end verification (must preserve user 1!).
 	uSchema, _ := db.cat.Schema("users")
 	oSchema, _ := db.cat.Schema("orders")
-	stdCoalescePipe := &prql.Pipeline{
+	stdCoalescePipe := &ir.Pipeline{
 		Source:  "users",
 		Columns: uSchema,
-		Transforms: []prql.Transform{
-			&prql.Join{
+		Transforms: []ir.Transform{
+			&ir.Join{
 				Table: "orders",
-				Side:  prql.JoinLeft,
-				On: &prql.Binary{
+				Side:  ir.JoinLeft,
+				On: &ir.Binary{
 					Op:    token.TokenEq,
-					Left:  &prql.ColumnRef{Index: 0, Name: "users.id", Type: prql.TypeInt},
-					Right: &prql.ColumnRef{Index: 5, Name: "orders.user_id", Type: prql.TypeInt},
-					Type:  prql.TypeBool,
+					Left:  &ir.ColumnRef{Index: 0, Name: "users.id", Type: ir.TypeInt},
+					Right: &ir.ColumnRef{Index: 5, Name: "orders.user_id", Type: ir.TypeInt},
+					Type:  ir.TypeBool,
 				},
 				Columns: oSchema,
 			},
-			&prql.Filter{
-				Predicate: &prql.Call{
+			&ir.Filter{
+				Predicate: &ir.Call{
 					Func: "std.coalesce",
-					Type: prql.TypeBool,
-					Args: []prql.CallArg{
+					Type: ir.TypeBool,
+					Args: []ir.CallArg{
 						{
-							Value: &prql.Binary{
+							Value: &ir.Binary{
 								Op: token.TokenAnd,
-								Left: &prql.Binary{
+								Left: &ir.Binary{
 									Op:    token.TokenEq,
-									Left:  &prql.ColumnRef{Index: 7, Name: "orders.note", Type: prql.TypeText},
-									Right: &prql.Literal{Value: "ok", Type: prql.TypeText},
-									Type:  prql.TypeBool,
+									Left:  &ir.ColumnRef{Index: 7, Name: "orders.note", Type: ir.TypeText},
+									Right: &ir.Literal{Value: "ok", Type: ir.TypeText},
+									Type:  ir.TypeBool,
 								},
-								Right: &prql.Binary{
+								Right: &ir.Binary{
 									Op:    token.TokenEq,
-									Left:  &prql.ColumnRef{Index: 0, Name: "users.id", Type: prql.TypeInt},
-									Right: &prql.Literal{Value: int64(1), Type: prql.TypeInt},
-									Type:  prql.TypeBool,
+									Left:  &ir.ColumnRef{Index: 0, Name: "users.id", Type: ir.TypeInt},
+									Right: &ir.Literal{Value: int64(1), Type: ir.TypeInt},
+									Type:  ir.TypeBool,
 								},
-								Type: prql.TypeBool,
+								Type: ir.TypeBool,
 							},
 						},
-						{Value: &prql.Literal{Value: true, Type: prql.TypeBool}},
+						{Value: &ir.Literal{Value: true, Type: ir.TypeBool}},
 					},
 				},
 			},
@@ -910,59 +910,59 @@ func TestExecJoin_RegressionsCoalesceSemiStructEnumAndFullEmpty(t *testing.T) {
 
 	// Direct Call("std.coalesce") in join On with a matching right row whose uid is NULL:
 	// JoinLeft preserves (1, NULL, "ok") -> filter r.uid == null returns 1 row (whereas unsound JoinAnti would return 0!).
-	l1Cols := []prql.Column{{Name: "id", Type: prql.TypeInt}}
-	r1Cols := []prql.Column{{Name: "uid", Type: prql.TypeInt}, {Name: "tag", Type: prql.TypeText}}
-	stdOnPipe := &prql.Pipeline{
-		Relation: &prql.Relation{
+	l1Cols := []ir.Column{{Name: "id", Type: ir.TypeInt}}
+	r1Cols := []ir.Column{{Name: "uid", Type: ir.TypeInt}, {Name: "tag", Type: ir.TypeText}}
+	stdOnPipe := &ir.Pipeline{
+		Relation: &ir.Relation{
 			Columns: l1Cols,
-			Rows:    [][]prql.Expr{{&prql.Literal{Value: int64(1), Type: prql.TypeInt}}},
+			Rows:    [][]ir.Expr{{&ir.Literal{Value: int64(1), Type: ir.TypeInt}}},
 		},
 		Columns: l1Cols,
-		Transforms: []prql.Transform{
-			&prql.Join{
-				Side: prql.JoinLeft,
-				Relation: &prql.Pipeline{
-					Relation: &prql.Relation{
+		Transforms: []ir.Transform{
+			&ir.Join{
+				Side: ir.JoinLeft,
+				Relation: &ir.Pipeline{
+					Relation: &ir.Relation{
 						Columns: r1Cols,
-						Rows: [][]prql.Expr{{
-							&prql.Literal{Type: prql.TypeNull, Value: nil},
-							&prql.Literal{Value: "ok", Type: prql.TypeText},
+						Rows: [][]ir.Expr{{
+							&ir.Literal{Type: ir.TypeNull, Value: nil},
+							&ir.Literal{Value: "ok", Type: ir.TypeText},
 						}},
 					},
 					Columns: r1Cols,
 				},
-				On: &prql.Call{
+				On: &ir.Call{
 					Func: "std.coalesce",
-					Type: prql.TypeBool,
-					Args: []prql.CallArg{
+					Type: ir.TypeBool,
+					Args: []ir.CallArg{
 						{
-							Value: &prql.Binary{
+							Value: &ir.Binary{
 								Op: token.TokenAnd,
-								Left: &prql.Binary{
+								Left: &ir.Binary{
 									Op:    token.TokenEq,
-									Left:  &prql.ColumnRef{Index: 2, Name: "r.tag", Type: prql.TypeText},
-									Right: &prql.Literal{Value: "ok", Type: prql.TypeText},
-									Type:  prql.TypeBool,
+									Left:  &ir.ColumnRef{Index: 2, Name: "r.tag", Type: ir.TypeText},
+									Right: &ir.Literal{Value: "ok", Type: ir.TypeText},
+									Type:  ir.TypeBool,
 								},
-								Right: &prql.Binary{
+								Right: &ir.Binary{
 									Op:    token.TokenEq,
-									Left:  &prql.ColumnRef{Index: 0, Name: "l.id", Type: prql.TypeInt},
-									Right: &prql.Literal{Value: int64(1), Type: prql.TypeInt},
-									Type:  prql.TypeBool,
+									Left:  &ir.ColumnRef{Index: 0, Name: "l.id", Type: ir.TypeInt},
+									Right: &ir.Literal{Value: int64(1), Type: ir.TypeInt},
+									Type:  ir.TypeBool,
 								},
-								Type: prql.TypeBool,
+								Type: ir.TypeBool,
 							},
 						},
-						{Value: &prql.Literal{Value: true, Type: prql.TypeBool}},
+						{Value: &ir.Literal{Value: true, Type: ir.TypeBool}},
 					},
 				},
-				Columns: []prql.Column{
-					{Name: "r.uid", Segments: []string{"r", "uid"}, Type: prql.TypeInt},
-					{Name: "r.tag", Segments: []string{"r", "tag"}, Type: prql.TypeText},
+				Columns: []ir.Column{
+					{Name: "r.uid", Segments: []string{"r", "uid"}, Type: ir.TypeInt},
+					{Name: "r.tag", Segments: []string{"r", "tag"}, Type: ir.TypeText},
 				},
 			},
-			&prql.Filter{Predicate: &prql.IsNull{
-				Expr: &prql.ColumnRef{Index: 1, Name: "r.uid", Type: prql.TypeInt},
+			&ir.Filter{Predicate: &ir.IsNull{
+				Expr: &ir.ColumnRef{Index: 1, Name: "r.uid", Type: ir.TypeInt},
 			}},
 		},
 	}
@@ -979,62 +979,62 @@ func TestExecJoin_RegressionsCoalesceSemiStructEnumAndFullEmpty(t *testing.T) {
 	}
 
 	// 2. SEMI/ANTI join Residual referencing right-side TypeComposite struct field (FieldID).
-	lStructCols := []prql.Column{{Name: "id", Type: prql.TypeInt}}
-	rStructCols := []prql.Column{
-		{Name: "uid", Type: prql.TypeInt},
+	lStructCols := []ir.Column{{Name: "id", Type: ir.TypeInt}}
+	rStructCols := []ir.Column{
+		{Name: "uid", Type: ir.TypeInt},
 		{
 			Name: "meta",
-			Type: prql.TypeComposite,
-			Fields: []prql.Column{
-				{Name: "code", Type: prql.TypeInt, FieldID: 10},
+			Type: ir.TypeComposite,
+			Fields: []ir.Column{
+				{Name: "code", Type: ir.TypeInt, FieldID: 10},
 			},
 		},
 	}
-	lStructRows := [][]prql.Expr{
-		{&prql.Literal{Value: int64(1), Type: prql.TypeInt}},
-		{&prql.Literal{Value: int64(2), Type: prql.TypeInt}},
+	lStructRows := [][]ir.Expr{
+		{&ir.Literal{Value: int64(1), Type: ir.TypeInt}},
+		{&ir.Literal{Value: int64(2), Type: ir.TypeInt}},
 	}
-	rStructRows := [][]prql.Expr{
+	rStructRows := [][]ir.Expr{
 		{
-			&prql.Literal{Value: int64(1), Type: prql.TypeInt},
-			&prql.Tuple{
-				Type: prql.TypeComposite,
-				Fields: []prql.TupleField{
-					{Name: "code", Value: &prql.Literal{Value: int64(99), Type: prql.TypeInt}, Type: prql.TypeInt},
+			&ir.Literal{Value: int64(1), Type: ir.TypeInt},
+			&ir.Tuple{
+				Type: ir.TypeComposite,
+				Fields: []ir.TupleField{
+					{Name: "code", Value: &ir.Literal{Value: int64(99), Type: ir.TypeInt}, Type: ir.TypeInt},
 				},
 			},
 		},
 		{
-			&prql.Literal{Value: int64(2), Type: prql.TypeInt},
-			&prql.Tuple{
-				Type: prql.TypeComposite,
-				Fields: []prql.TupleField{
-					{Name: "code", Value: &prql.Literal{Value: int64(7), Type: prql.TypeInt}, Type: prql.TypeInt},
+			&ir.Literal{Value: int64(2), Type: ir.TypeInt},
+			&ir.Tuple{
+				Type: ir.TypeComposite,
+				Fields: []ir.TupleField{
+					{Name: "code", Value: &ir.Literal{Value: int64(7), Type: ir.TypeInt}, Type: ir.TypeInt},
 				},
 			},
 		},
 	}
-	structResidual := &prql.Binary{
+	structResidual := &ir.Binary{
 		Op:    token.TokenEq,
-		Left:  &prql.ColumnRef{Index: 2, Path: []int{10}, Name: "meta.code", Type: prql.TypeInt},
-		Right: &prql.Literal{Value: int64(99), Type: prql.TypeInt},
-		Type:  prql.TypeBool,
+		Left:  &ir.ColumnRef{Index: 2, Path: []int{10}, Name: "meta.code", Type: ir.TypeInt},
+		Right: &ir.Literal{Value: int64(99), Type: ir.TypeInt},
+		Type:  ir.TypeBool,
 	}
-	for _, side := range []string{prql.JoinSemi, prql.JoinAnti} {
+	for _, side := range []string{ir.JoinSemi, ir.JoinAnti} {
 		hjStruct := &plan.PhysicalHashJoin{
 			Left:  makeValuesNode(lStructCols, lStructRows),
 			Right: makeValuesNode(rStructCols, rStructRows),
 			Side:  side,
 			EquiKeys: []plan.JoinKeyPair{{
-				LeftExpr:  &prql.ColumnRef{Index: 0, Type: prql.TypeInt},
-				RightExpr: &prql.ColumnRef{Index: 0, Type: prql.TypeInt},
+				LeftExpr:  &ir.ColumnRef{Index: 0, Type: ir.TypeInt},
+				RightExpr: &ir.ColumnRef{Index: 0, Type: ir.TypeInt},
 			}},
 			Residual: structResidual,
 			Columns:  lStructCols,
 		}
 		gotHJ := formatRowsSorted(runPhysicalPlan(t, &plan.PhysicalPlan{Root: hjStruct, Schema: lStructCols}, nil))
 		want := []string{"1"}
-		if side == prql.JoinAnti {
+		if side == ir.JoinAnti {
 			want = []string{"2"}
 		}
 		if !slices.Equal(gotHJ, want) {
@@ -1045,16 +1045,16 @@ func TestExecJoin_RegressionsCoalesceSemiStructEnumAndFullEmpty(t *testing.T) {
 			Left:  makeValuesNode(lStructCols, lStructRows),
 			Right: makeValuesNode(rStructCols, rStructRows),
 			Side:  side,
-			Residual: &prql.Binary{
+			Residual: &ir.Binary{
 				Op: token.TokenAnd,
-				Left: &prql.Binary{
+				Left: &ir.Binary{
 					Op:    token.TokenEq,
-					Left:  &prql.ColumnRef{Index: 0, Type: prql.TypeInt},
-					Right: &prql.ColumnRef{Index: 1, Type: prql.TypeInt},
-					Type:  prql.TypeBool,
+					Left:  &ir.ColumnRef{Index: 0, Type: ir.TypeInt},
+					Right: &ir.ColumnRef{Index: 1, Type: ir.TypeInt},
+					Type:  ir.TypeBool,
 				},
 				Right: structResidual,
-				Type:  prql.TypeBool,
+				Type:  ir.TypeBool,
 			},
 			Columns: lStructCols,
 		}
@@ -1065,19 +1065,19 @@ func TestExecJoin_RegressionsCoalesceSemiStructEnumAndFullEmpty(t *testing.T) {
 	}
 
 	// 3. Mismatched EnumID rejection in both HashJoin and NestedLoopJoin.
-	lEnumCols := []prql.Column{{Name: "e1", Type: prql.TypeEnum, EnumID: 1}}
-	rEnumCols := []prql.Column{{Name: "e2", Type: prql.TypeEnum, EnumID: 2}}
-	lEnumRows := [][]prql.Expr{{&prql.EnumRef{EnumID: 1, Value: 1, Type: prql.TypeEnum}}}
-	rEnumRows := [][]prql.Expr{{&prql.EnumRef{EnumID: 2, Value: 1, Type: prql.TypeEnum}}}
+	lEnumCols := []ir.Column{{Name: "e1", Type: ir.TypeEnum, EnumID: 1}}
+	rEnumCols := []ir.Column{{Name: "e2", Type: ir.TypeEnum, EnumID: 2}}
+	lEnumRows := [][]ir.Expr{{&ir.EnumRef{EnumID: 1, Value: 1, Type: ir.TypeEnum}}}
+	rEnumRows := [][]ir.Expr{{&ir.EnumRef{EnumID: 2, Value: 1, Type: ir.TypeEnum}}}
 	outEnumCols := append(slices.Clone(lEnumCols), rEnumCols...)
 
 	hjEnum := &plan.PhysicalHashJoin{
 		Left:  makeValuesNode(lEnumCols, lEnumRows),
 		Right: makeValuesNode(rEnumCols, rEnumRows),
-		Side:  prql.JoinInner,
+		Side:  ir.JoinInner,
 		EquiKeys: []plan.JoinKeyPair{{
-			LeftExpr:    &prql.ColumnRef{Index: 0, Type: prql.TypeEnum, EnumID: 1},
-			RightExpr:   &prql.ColumnRef{Index: 0, Type: prql.TypeEnum, EnumID: 2},
+			LeftExpr:    &ir.ColumnRef{Index: 0, Type: ir.TypeEnum, EnumID: 1},
+			RightExpr:   &ir.ColumnRef{Index: 0, Type: ir.TypeEnum, EnumID: 2},
 			LeftEnumID:  1,
 			RightEnumID: 2,
 		}},
@@ -1102,12 +1102,12 @@ func TestExecJoin_RegressionsCoalesceSemiStructEnumAndFullEmpty(t *testing.T) {
 	nljEnum := &plan.PhysicalNestedLoopJoin{
 		Left:  makeValuesNode(lEnumCols, lEnumRows),
 		Right: makeValuesNode(rEnumCols, rEnumRows),
-		Side:  prql.JoinInner,
-		Residual: &prql.Binary{
+		Side:  ir.JoinInner,
+		Residual: &ir.Binary{
 			Op:    token.TokenEq,
-			Left:  &prql.ColumnRef{Index: 0, Type: prql.TypeEnum, EnumID: 1},
-			Right: &prql.ColumnRef{Index: 1, Type: prql.TypeEnum, EnumID: 2},
-			Type:  prql.TypeBool,
+			Left:  &ir.ColumnRef{Index: 0, Type: ir.TypeEnum, EnumID: 1},
+			Right: &ir.ColumnRef{Index: 1, Type: ir.TypeEnum, EnumID: 2},
+			Type:  ir.TypeBool,
 		},
 		Columns: outEnumCols,
 	}

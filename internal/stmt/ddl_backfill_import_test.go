@@ -12,6 +12,7 @@ import (
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/stmt"
 	"ghala.dev/internal/vfs"
@@ -112,12 +113,12 @@ func TestAlterTableAddColumnValidationAndBackfill(t *testing.T) {
 			return err
 		}
 		sctx := &stmt.StmtContext{RW: rw, WCat: wcat, Now: h.now}
-		got := stmt.ExecuteDDL(t.Context(), sctx, &prql.AlterTableStmt{
+		got := stmt.ExecuteDDL(t.Context(), sctx, &ir.AlterTableStmt{
 			Table: "users",
-			Add: &prql.ColumnDef{
+			Add: &ir.ColumnDef{
 				Name:    "bad_ir_def",
-				Type:    prql.TypeInt,
-				Default: &prql.ColumnRef{Name: "lo", Index: 1},
+				Type:    ir.TypeInt,
+				Default: &ir.ColumnRef{Name: "lo", Index: 1},
 			},
 		})
 		if got == nil {
@@ -516,7 +517,7 @@ func TestImportTableFromCSVAndFromText(t *testing.T) {
 	// Header-only CSV creates empty table with text columns.
 	h.execScript(`create table hdr_only from_text format:csv "k,v\n"`)
 	if tbl, ok := h.mgr.Latest().Table("hdr_only"); !ok || len(tbl.Columns) != 2 ||
-		tbl.Columns[0].Type != prql.TypeText || tbl.Columns[1].Type != prql.TypeText {
+		tbl.Columns[0].Type != ir.TypeText || tbl.Columns[1].Type != ir.TypeText {
 		t.Fatalf("hdr_only table = %+v", tbl)
 	}
 	if got := h.query(`from hdr_only | select { k, v }`); len(got) != 0 {

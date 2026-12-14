@@ -13,6 +13,7 @@ import (
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/stmt"
 )
 
@@ -82,7 +83,7 @@ func (e *Engine) Prepare(ctx context.Context, query string) (*PreparedStmt, erro
 
 func (ps *PreparedStmt) optimizePreparedPipeline(
 	ctx context.Context,
-	p *prql.Pipeline,
+	p *ir.Pipeline,
 	cat *catalog.Catalog,
 	r pager.PageReader,
 ) (*plan.PhysicalPlan, error) {
@@ -154,7 +155,7 @@ func (ps *PreparedStmt) compileLockedForCatalog(
 	}
 
 	switch s := lowered.(type) {
-	case *prql.PipelineStmt:
+	case *ir.PipelineStmt:
 		if s.Pipeline.Explain {
 			ps.rawFallback = true
 			ps.compiled = nil
@@ -191,7 +192,7 @@ func (ps *PreparedStmt) compileLockedForCatalog(
 		}
 		return nil
 
-	case *prql.InsertStmt, *prql.UpdateStmt, *prql.DeleteStmt:
+	case *ir.InsertStmt, *ir.UpdateStmt, *ir.DeleteStmt:
 		cd, err := stmt.CompileDML(cat, lowered)
 		if err != nil {
 			if errors.Is(err, catalog.ErrNotFound) || errors.Is(err, ErrNotFound) {

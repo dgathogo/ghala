@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 func TestResolveJSONFunctions(t *testing.T) {
@@ -37,7 +37,7 @@ func TestResolveJSONFunctionsArgCount(t *testing.T) {
 		`from users | derive { x = json.get "$.a" }`,
 		`from users | derive { x = json.get "$.a" name "extra" }`,
 	} {
-		stmt, err := parser.ParsePipeline(q)
+		stmt, err := syntax.ParsePipeline(q)
 		if err != nil {
 			t.Fatalf("parse %q: %v", q, err)
 		}

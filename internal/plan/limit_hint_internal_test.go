@@ -5,13 +5,13 @@ import (
 	"testing"
 
 	"ghala.dev/internal/catalog"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 )
 
 func TestPropagateLimitHints_NestedOffsetAndOverflow(t *testing.T) {
 	scan := &PhysicalTableScan{
 		Table:   &catalog.TableDef{Name: "t"},
-		Columns: []prql.Column{{Name: "id", Type: prql.TypeInt}},
+		Columns: []ir.Column{{Name: "id", Type: ir.TypeInt}},
 	}
 
 	// 1. Outer Limit(offset=2, limit=3) (needs 5) over Inner Limit(offset=10, limit=20)
@@ -49,8 +49,8 @@ func TestPropagateLimitHints_NestedOffsetAndOverflow(t *testing.T) {
 }
 
 func TestLiteralToRecordValueJSON(t *testing.T) {
-	litA := &prql.Literal{Type: prql.TypeJSON, Value: `{"b":2,"a":1}`}
-	litB := &prql.Literal{Type: prql.TypeJSON, Value: []byte(`{"a": 1, "b": 2}`)}
+	litA := &ir.Literal{Type: ir.TypeJSON, Value: `{"b":2,"a":1}`}
+	litB := &ir.Literal{Type: ir.TypeJSON, Value: []byte(`{"a": 1, "b": 2}`)}
 	if _, err := literalToRecordValue(litA); err != nil {
 		t.Fatalf("literalToRecordValue string JSON: %v", err)
 	}

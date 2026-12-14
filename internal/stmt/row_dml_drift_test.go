@@ -5,7 +5,7 @@ import (
 	"unsafe"
 
 	"ghala.dev/internal/exec"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -36,18 +36,18 @@ func TestStmtInternalDriftGuards(t *testing.T) {
 
 	// 3. indexKeyExprType covers all IR expression variants.
 	cases := []struct {
-		expr prql.Expr
-		want prql.Type
+		expr ir.Expr
+		want ir.Type
 	}{
-		{&prql.BlobLit{Type: prql.TypeBlob}, prql.TypeBlob},
-		{&prql.ExcludedRef{Type: prql.TypeInt}, prql.TypeInt},
-		{&prql.Param{Type: prql.TypeText}, prql.TypeText},
-		{&prql.IsNull{Expr: &prql.ColumnRef{Type: prql.TypeInt}}, prql.TypeBool},
-		{&prql.Array{Type: prql.TypeArray}, prql.TypeArray},
-		{&prql.Tuple{Type: prql.TypeTuple}, prql.TypeTuple},
-		{&prql.Range{Type: prql.TypeRange}, prql.TypeRange},
-		{&prql.RowRef{Type: prql.TypeTuple}, prql.TypeTuple},
-		{&prql.EnumRef{Type: prql.TypeEnum}, prql.TypeEnum},
+		{&ir.BlobLit{Type: ir.TypeBlob}, ir.TypeBlob},
+		{&ir.ExcludedRef{Type: ir.TypeInt}, ir.TypeInt},
+		{&ir.Param{Type: ir.TypeText}, ir.TypeText},
+		{&ir.IsNull{Expr: &ir.ColumnRef{Type: ir.TypeInt}}, ir.TypeBool},
+		{&ir.Array{Type: ir.TypeArray}, ir.TypeArray},
+		{&ir.Tuple{Type: ir.TypeTuple}, ir.TypeTuple},
+		{&ir.Range{Type: ir.TypeRange}, ir.TypeRange},
+		{&ir.RowRef{Type: ir.TypeTuple}, ir.TypeTuple},
+		{&ir.EnumRef{Type: ir.TypeEnum}, ir.TypeEnum},
 	}
 	for _, tc := range cases {
 		if got := indexKeyExprType(tc.expr); got != tc.want {

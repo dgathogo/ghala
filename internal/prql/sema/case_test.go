@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // Contract: a `case` expression lowers to an ir.Case whose branches are
@@ -29,7 +29,7 @@ func TestResolveCase(t *testing.T) {
 }
 
 func TestResolveCaseEmpty(t *testing.T) {
-	stmt, err := parser.ParsePipeline(`from users | derive { x = case [] }`)
+	stmt, err := syntax.ParsePipeline(`from users | derive { x = case [] }`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

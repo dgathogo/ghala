@@ -18,13 +18,14 @@ import (
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/record"
 )
 
 func runPipeline(
 	t *testing.T,
-	p *prql.Pipeline,
+	p *ir.Pipeline,
 	cat *catalog.Catalog,
 	pr pager.PageReader,
 	ectx *exec.ExecContext,
@@ -103,159 +104,159 @@ func TestExecAggregate_AllFunctionsAndNullSemantics(t *testing.T) {
 	ctx := t.Context()
 
 	// Relation with ints, floats, NULLs, -0.0, +0.0, and text.
-	pRel := func(exprs []prql.Assignment, cols []prql.Column) *prql.Pipeline {
-		return &prql.Pipeline{
-			Relation: &prql.Relation{
-				Columns: []prql.Column{
-					{Name: "grp", Type: prql.TypeText},
-					{Name: "xi", Type: prql.TypeInt},
-					{Name: "xf", Type: prql.TypeFloat},
-					{Name: "flag", Type: prql.TypeBool},
-					{Name: "txt", Type: prql.TypeText},
+	pRel := func(exprs []ir.Assignment, cols []ir.Column) *ir.Pipeline {
+		return &ir.Pipeline{
+			Relation: &ir.Relation{
+				Columns: []ir.Column{
+					{Name: "grp", Type: ir.TypeText},
+					{Name: "xi", Type: ir.TypeInt},
+					{Name: "xf", Type: ir.TypeFloat},
+					{Name: "flag", Type: ir.TypeBool},
+					{Name: "txt", Type: ir.TypeText},
 				},
-				Rows: [][]prql.Expr{
+				Rows: [][]ir.Expr{
 					{
-						&prql.Literal{Value: "a", Type: prql.TypeText},
-						&prql.Literal{Value: int64(10), Type: prql.TypeInt},
-						&prql.Literal{Value: math.Copysign(0, -1), Type: prql.TypeFloat},
-						&prql.Literal{Value: true, Type: prql.TypeBool},
-						&prql.Literal{Value: "beta", Type: prql.TypeText},
+						&ir.Literal{Value: "a", Type: ir.TypeText},
+						&ir.Literal{Value: int64(10), Type: ir.TypeInt},
+						&ir.Literal{Value: math.Copysign(0, -1), Type: ir.TypeFloat},
+						&ir.Literal{Value: true, Type: ir.TypeBool},
+						&ir.Literal{Value: "beta", Type: ir.TypeText},
 					},
 					{
-						&prql.Literal{Value: "a", Type: prql.TypeText},
-						&prql.Literal{Value: int64(20), Type: prql.TypeInt},
-						&prql.Literal{Value: +0.0, Type: prql.TypeFloat},
-						&prql.Literal{Value: false, Type: prql.TypeBool},
-						&prql.Literal{Value: "alpha", Type: prql.TypeText},
+						&ir.Literal{Value: "a", Type: ir.TypeText},
+						&ir.Literal{Value: int64(20), Type: ir.TypeInt},
+						&ir.Literal{Value: +0.0, Type: ir.TypeFloat},
+						&ir.Literal{Value: false, Type: ir.TypeBool},
+						&ir.Literal{Value: "alpha", Type: ir.TypeText},
 					},
 					{
-						&prql.Literal{Value: "a", Type: prql.TypeText},
-						&prql.Literal{Value: nil, Type: prql.TypeNull},
-						&prql.Literal{Value: nil, Type: prql.TypeNull},
-						&prql.Literal{Value: nil, Type: prql.TypeNull},
-						&prql.Literal{Value: nil, Type: prql.TypeNull},
+						&ir.Literal{Value: "a", Type: ir.TypeText},
+						&ir.Literal{Value: nil, Type: ir.TypeNull},
+						&ir.Literal{Value: nil, Type: ir.TypeNull},
+						&ir.Literal{Value: nil, Type: ir.TypeNull},
+						&ir.Literal{Value: nil, Type: ir.TypeNull},
 					},
 					{
-						&prql.Literal{Value: "a", Type: prql.TypeText},
-						&prql.Literal{Value: int64(30), Type: prql.TypeInt},
-						&prql.Literal{Value: 20.0, Type: prql.TypeFloat},
-						&prql.Literal{Value: true, Type: prql.TypeBool},
-						&prql.Literal{Value: "gamma", Type: prql.TypeText},
+						&ir.Literal{Value: "a", Type: ir.TypeText},
+						&ir.Literal{Value: int64(30), Type: ir.TypeInt},
+						&ir.Literal{Value: 20.0, Type: ir.TypeFloat},
+						&ir.Literal{Value: true, Type: ir.TypeBool},
+						&ir.Literal{Value: "gamma", Type: ir.TypeText},
 					},
 				},
 			},
 			Columns: cols,
-			Transforms: []prql.Transform{
-				&prql.Aggregate{Assignments: exprs},
+			Transforms: []ir.Transform{
+				&ir.Aggregate{Assignments: exprs},
 			},
 		}
 	}
 
-	p := pRel([]prql.Assignment{
-		{Name: "c_all", Value: &prql.Call{Func: "std.count", Type: prql.TypeInt}},
+	p := pRel([]ir.Assignment{
+		{Name: "c_all", Value: &ir.Call{Func: "std.count", Type: ir.TypeInt}},
 		{
 			Name: "c_this",
-			Value: &prql.Call{
+			Value: &ir.Call{
 				Func: "std.count",
-				Args: []prql.CallArg{
-					{Value: &prql.RowRef{Which: "this", Offset: 0, Names: []string{"grp", "xi", "xf", "flag", "txt"}}},
+				Args: []ir.CallArg{
+					{Value: &ir.RowRef{Which: "this", Offset: 0, Names: []string{"grp", "xi", "xf", "flag", "txt"}}},
 				},
-				Type: prql.TypeInt,
+				Type: ir.TypeInt,
 			},
 		},
 		{
 			Name: "c_col",
-			Value: &prql.Call{
+			Value: &ir.Call{
 				Func: "std.count",
-				Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Name: "xi", Type: prql.TypeInt}}},
-				Type: prql.TypeInt,
+				Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Name: "xi", Type: ir.TypeInt}}},
+				Type: ir.TypeInt,
 			},
 		},
 		{
 			Name: "c_dist",
-			Value: &prql.Call{
+			Value: &ir.Call{
 				Func: "std.count_distinct",
-				Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 2, Name: "xf", Type: prql.TypeFloat}}},
-				Type: prql.TypeInt,
+				Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 2, Name: "xf", Type: ir.TypeFloat}}},
+				Type: ir.TypeInt,
 			},
 		},
 		{
 			Name: "s_int",
-			Value: &prql.Call{
+			Value: &ir.Call{
 				Func: "std.sum",
-				Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Name: "xi", Type: prql.TypeInt}}},
-				Type: prql.TypeInt,
+				Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Name: "xi", Type: ir.TypeInt}}},
+				Type: ir.TypeInt,
 			},
 		},
 		{
 			Name: "avg_i",
-			Value: &prql.Call{
+			Value: &ir.Call{
 				Func: "std.average",
-				Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Name: "xi", Type: prql.TypeInt}}},
-				Type: prql.TypeFloat,
+				Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Name: "xi", Type: ir.TypeInt}}},
+				Type: ir.TypeFloat,
 			},
 		},
 		{
 			Name: "sd_i",
-			Value: &prql.Call{
+			Value: &ir.Call{
 				Func: "std.stddev",
-				Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Name: "xi", Type: prql.TypeInt}}},
-				Type: prql.TypeFloat,
+				Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Name: "xi", Type: ir.TypeInt}}},
+				Type: ir.TypeFloat,
 			},
 		},
 		{
 			Name: "min_t",
-			Value: &prql.Call{
+			Value: &ir.Call{
 				Func: "std.min",
-				Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 4, Name: "txt", Type: prql.TypeText}}},
-				Type: prql.TypeText,
+				Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 4, Name: "txt", Type: ir.TypeText}}},
+				Type: ir.TypeText,
 			},
 		},
 		{
 			Name: "max_t",
-			Value: &prql.Call{
+			Value: &ir.Call{
 				Func: "std.max",
-				Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 4, Name: "txt", Type: prql.TypeText}}},
-				Type: prql.TypeText,
+				Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 4, Name: "txt", Type: ir.TypeText}}},
+				Type: ir.TypeText,
 			},
 		},
 		{
 			Name: "any_f",
-			Value: &prql.Call{
+			Value: &ir.Call{
 				Func: "std.any",
-				Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 3, Name: "flag", Type: prql.TypeBool}}},
-				Type: prql.TypeBool,
+				Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 3, Name: "flag", Type: ir.TypeBool}}},
+				Type: ir.TypeBool,
 			},
 		},
 		{
 			Name: "all_f",
-			Value: &prql.Call{
+			Value: &ir.Call{
 				Func: "std.all",
-				Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 3, Name: "flag", Type: prql.TypeBool}}},
-				Type: prql.TypeBool,
+				Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 3, Name: "flag", Type: ir.TypeBool}}},
+				Type: ir.TypeBool,
 			},
 		},
 		{
 			Name: "arr_i",
-			Value: &prql.Call{
+			Value: &ir.Call{
 				Func: "std.concat_array",
-				Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Name: "xi", Type: prql.TypeInt}}},
-				Type: prql.TypeJSON,
+				Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Name: "xi", Type: ir.TypeInt}}},
+				Type: ir.TypeJSON,
 			},
 		},
-	}, []prql.Column{
-		{Name: "c_all", Type: prql.TypeInt},
-		{Name: "c_this", Type: prql.TypeInt},
-		{Name: "c_col", Type: prql.TypeInt},
-		{Name: "c_dist", Type: prql.TypeInt},
-		{Name: "s_int", Type: prql.TypeInt},
-		{Name: "avg_i", Type: prql.TypeFloat},
-		{Name: "sd_i", Type: prql.TypeFloat},
-		{Name: "min_t", Type: prql.TypeText},
-		{Name: "max_t", Type: prql.TypeText},
-		{Name: "any_f", Type: prql.TypeBool},
-		{Name: "all_f", Type: prql.TypeBool},
-		{Name: "arr_i", Type: prql.TypeJSON},
+	}, []ir.Column{
+		{Name: "c_all", Type: ir.TypeInt},
+		{Name: "c_this", Type: ir.TypeInt},
+		{Name: "c_col", Type: ir.TypeInt},
+		{Name: "c_dist", Type: ir.TypeInt},
+		{Name: "s_int", Type: ir.TypeInt},
+		{Name: "avg_i", Type: ir.TypeFloat},
+		{Name: "sd_i", Type: ir.TypeFloat},
+		{Name: "min_t", Type: ir.TypeText},
+		{Name: "max_t", Type: ir.TypeText},
+		{Name: "any_f", Type: ir.TypeBool},
+		{Name: "all_f", Type: ir.TypeBool},
+		{Name: "arr_i", Type: ir.TypeJSON},
 	})
 
 	rows, _ := runPipeline(t, p, nil, nil, nil)
@@ -298,88 +299,88 @@ func TestExecAggregate_AllFunctionsAndNullSemantics(t *testing.T) {
 
 	// Verify stddev n=1 -> NULL, all-NULL -> 0 for count/count_distinct and NULL for others,
 	// and Welford stability on huge offsets.
-	pWelford := &prql.Pipeline{
-		Relation: &prql.Relation{
-			Columns: []prql.Column{
-				{Name: "big", Type: prql.TypeFloat},
-				{Name: "one", Type: prql.TypeInt},
-				{Name: "allnull", Type: prql.TypeInt},
-				{Name: "bigi", Type: prql.TypeInt},
+	pWelford := &ir.Pipeline{
+		Relation: &ir.Relation{
+			Columns: []ir.Column{
+				{Name: "big", Type: ir.TypeFloat},
+				{Name: "one", Type: ir.TypeInt},
+				{Name: "allnull", Type: ir.TypeInt},
+				{Name: "bigi", Type: ir.TypeInt},
 			},
-			Rows: [][]prql.Expr{
+			Rows: [][]ir.Expr{
 				{
-					&prql.Literal{Value: 1e9 + 4.0, Type: prql.TypeFloat},
-					&prql.Literal{Value: int64(42), Type: prql.TypeInt},
-					&prql.Literal{Value: nil, Type: prql.TypeNull},
-					&prql.Literal{Value: int64(math.MaxInt64), Type: prql.TypeInt},
+					&ir.Literal{Value: 1e9 + 4.0, Type: ir.TypeFloat},
+					&ir.Literal{Value: int64(42), Type: ir.TypeInt},
+					&ir.Literal{Value: nil, Type: ir.TypeNull},
+					&ir.Literal{Value: int64(math.MaxInt64), Type: ir.TypeInt},
 				},
 				{
-					&prql.Literal{Value: 1e9 + 7.0, Type: prql.TypeFloat},
-					&prql.Literal{Value: nil, Type: prql.TypeNull},
-					&prql.Literal{Value: nil, Type: prql.TypeNull},
-					&prql.Literal{Value: int64(math.MaxInt64), Type: prql.TypeInt},
+					&ir.Literal{Value: 1e9 + 7.0, Type: ir.TypeFloat},
+					&ir.Literal{Value: nil, Type: ir.TypeNull},
+					&ir.Literal{Value: nil, Type: ir.TypeNull},
+					&ir.Literal{Value: int64(math.MaxInt64), Type: ir.TypeInt},
 				},
 				{
-					&prql.Literal{Value: 1e9 + 13.0, Type: prql.TypeFloat},
-					&prql.Literal{Value: nil, Type: prql.TypeNull},
-					&prql.Literal{Value: nil, Type: prql.TypeNull},
-					&prql.Literal{Value: int64(math.MaxInt64), Type: prql.TypeInt},
+					&ir.Literal{Value: 1e9 + 13.0, Type: ir.TypeFloat},
+					&ir.Literal{Value: nil, Type: ir.TypeNull},
+					&ir.Literal{Value: nil, Type: ir.TypeNull},
+					&ir.Literal{Value: int64(math.MaxInt64), Type: ir.TypeInt},
 				},
 				{
-					&prql.Literal{Value: 1e9 + 16.0, Type: prql.TypeFloat},
-					&prql.Literal{Value: nil, Type: prql.TypeNull},
-					&prql.Literal{Value: nil, Type: prql.TypeNull},
-					&prql.Literal{Value: int64(math.MaxInt64), Type: prql.TypeInt},
+					&ir.Literal{Value: 1e9 + 16.0, Type: ir.TypeFloat},
+					&ir.Literal{Value: nil, Type: ir.TypeNull},
+					&ir.Literal{Value: nil, Type: ir.TypeNull},
+					&ir.Literal{Value: int64(math.MaxInt64), Type: ir.TypeInt},
 				},
 			},
 		},
-		Columns: []prql.Column{
-			{Name: "sd_big", Type: prql.TypeFloat},
-			{Name: "sd_one", Type: prql.TypeFloat},
-			{Name: "s_null", Type: prql.TypeInt},
-			{Name: "avg_bigi", Type: prql.TypeFloat},
-			{Name: "arr_null", Type: prql.TypeJSON},
+		Columns: []ir.Column{
+			{Name: "sd_big", Type: ir.TypeFloat},
+			{Name: "sd_one", Type: ir.TypeFloat},
+			{Name: "s_null", Type: ir.TypeInt},
+			{Name: "avg_bigi", Type: ir.TypeFloat},
+			{Name: "arr_null", Type: ir.TypeJSON},
 		},
-		Transforms: []prql.Transform{
-			&prql.Aggregate{Assignments: []prql.Assignment{
+		Transforms: []ir.Transform{
+			&ir.Aggregate{Assignments: []ir.Assignment{
 				{
 					Name: "sd_big",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.stddev",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeFloat}}},
-						Type: prql.TypeFloat,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 0, Type: ir.TypeFloat}}},
+						Type: ir.TypeFloat,
 					},
 				},
 				{
 					Name: "sd_one",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.stddev",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Type: prql.TypeInt}}},
-						Type: prql.TypeFloat,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Type: ir.TypeInt}}},
+						Type: ir.TypeFloat,
 					},
 				},
 				{
 					Name: "s_null",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.sum",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 2, Type: prql.TypeInt}}},
-						Type: prql.TypeInt,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 2, Type: ir.TypeInt}}},
+						Type: ir.TypeInt,
 					},
 				},
 				{
 					Name: "avg_bigi",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.average",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 3, Type: prql.TypeInt}}},
-						Type: prql.TypeFloat,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 3, Type: ir.TypeInt}}},
+						Type: ir.TypeFloat,
 					},
 				},
 				{
 					Name: "arr_null",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.concat_array",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 2, Type: prql.TypeInt}}},
-						Type: prql.TypeJSON,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 2, Type: ir.TypeInt}}},
+						Type: ir.TypeJSON,
 					},
 				},
 			}},
@@ -406,100 +407,100 @@ func TestExecAggregate_AllFunctionsAndNullSemantics(t *testing.T) {
 
 	// Empty table scalar agg (1 row) vs empty table grouped agg (0 rows).
 	_ = ctx
-	emptyScalar := &prql.Pipeline{
-		Relation: &prql.Relation{
-			Columns: []prql.Column{
-				{Name: "k", Type: prql.TypeInt},
-				{Name: "v", Type: prql.TypeInt},
-				{Name: "b", Type: prql.TypeBool},
+	emptyScalar := &ir.Pipeline{
+		Relation: &ir.Relation{
+			Columns: []ir.Column{
+				{Name: "k", Type: ir.TypeInt},
+				{Name: "v", Type: ir.TypeInt},
+				{Name: "b", Type: ir.TypeBool},
 			},
 			Rows: nil,
 		},
-		Columns: []prql.Column{
-			{Name: "c", Type: prql.TypeInt},
-			{Name: "cd", Type: prql.TypeInt},
-			{Name: "s", Type: prql.TypeInt},
-			{Name: "mn", Type: prql.TypeInt},
-			{Name: "mx", Type: prql.TypeInt},
-			{Name: "av", Type: prql.TypeFloat},
-			{Name: "sd", Type: prql.TypeFloat},
-			{Name: "ay", Type: prql.TypeBool},
-			{Name: "al", Type: prql.TypeBool},
-			{Name: "ca", Type: prql.TypeJSON},
+		Columns: []ir.Column{
+			{Name: "c", Type: ir.TypeInt},
+			{Name: "cd", Type: ir.TypeInt},
+			{Name: "s", Type: ir.TypeInt},
+			{Name: "mn", Type: ir.TypeInt},
+			{Name: "mx", Type: ir.TypeInt},
+			{Name: "av", Type: ir.TypeFloat},
+			{Name: "sd", Type: ir.TypeFloat},
+			{Name: "ay", Type: ir.TypeBool},
+			{Name: "al", Type: ir.TypeBool},
+			{Name: "ca", Type: ir.TypeJSON},
 		},
-		Transforms: []prql.Transform{
-			&prql.Aggregate{Assignments: []prql.Assignment{
-				{Name: "c", Value: &prql.Call{Func: "std.count", Type: prql.TypeInt}},
+		Transforms: []ir.Transform{
+			&ir.Aggregate{Assignments: []ir.Assignment{
+				{Name: "c", Value: &ir.Call{Func: "std.count", Type: ir.TypeInt}},
 				{
 					Name: "cd",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.count_distinct",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Type: prql.TypeInt}}},
-						Type: prql.TypeInt,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Type: ir.TypeInt}}},
+						Type: ir.TypeInt,
 					},
 				},
 				{
 					Name: "s",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.sum",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Type: prql.TypeInt}}},
-						Type: prql.TypeInt,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Type: ir.TypeInt}}},
+						Type: ir.TypeInt,
 					},
 				},
 				{
 					Name: "mn",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.min",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Type: prql.TypeInt}}},
-						Type: prql.TypeInt,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Type: ir.TypeInt}}},
+						Type: ir.TypeInt,
 					},
 				},
 				{
 					Name: "mx",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.max",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Type: prql.TypeInt}}},
-						Type: prql.TypeInt,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Type: ir.TypeInt}}},
+						Type: ir.TypeInt,
 					},
 				},
 				{
 					Name: "av",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.average",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Type: prql.TypeInt}}},
-						Type: prql.TypeFloat,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Type: ir.TypeInt}}},
+						Type: ir.TypeFloat,
 					},
 				},
 				{
 					Name: "sd",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.stddev",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Type: prql.TypeInt}}},
-						Type: prql.TypeFloat,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Type: ir.TypeInt}}},
+						Type: ir.TypeFloat,
 					},
 				},
 				{
 					Name: "ay",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.any",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 2, Type: prql.TypeBool}}},
-						Type: prql.TypeBool,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 2, Type: ir.TypeBool}}},
+						Type: ir.TypeBool,
 					},
 				},
 				{
 					Name: "al",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.all",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 2, Type: prql.TypeBool}}},
-						Type: prql.TypeBool,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 2, Type: ir.TypeBool}}},
+						Type: ir.TypeBool,
 					},
 				},
 				{
 					Name: "ca",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.concat_array",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Type: prql.TypeInt}}},
-						Type: prql.TypeJSON,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Type: ir.TypeInt}}},
+						Type: ir.TypeJSON,
 					},
 				},
 			}},
@@ -519,15 +520,15 @@ func TestExecAggregate_AllFunctionsAndNullSemantics(t *testing.T) {
 	}
 
 	// Empty table grouped agg (0 rows).
-	emptyGrouped := &prql.Pipeline{
+	emptyGrouped := &ir.Pipeline{
 		Relation: emptyScalar.Relation,
-		Columns:  []prql.Column{{Name: "k", Type: prql.TypeInt}, {Name: "c", Type: prql.TypeInt}},
-		Transforms: []prql.Transform{
-			&prql.Group{
-				Keys: []prql.Assignment{{Name: "k", Value: &prql.ColumnRef{Index: 0, Type: prql.TypeInt}}},
-				Body: &prql.Aggregate{
-					Assignments: []prql.Assignment{
-						{Name: "c", Value: &prql.Call{Func: "std.count", Type: prql.TypeInt}},
+		Columns:  []ir.Column{{Name: "k", Type: ir.TypeInt}, {Name: "c", Type: ir.TypeInt}},
+		Transforms: []ir.Transform{
+			&ir.Group{
+				Keys: []ir.Assignment{{Name: "k", Value: &ir.ColumnRef{Index: 0, Type: ir.TypeInt}}},
+				Body: &ir.Aggregate{
+					Assignments: []ir.Assignment{
+						{Name: "c", Value: &ir.Call{Func: "std.count", Type: ir.TypeInt}},
 					},
 				},
 			},
@@ -541,23 +542,23 @@ func TestExecAggregate_AllFunctionsAndNullSemantics(t *testing.T) {
 
 func TestExecAggregate_SumOverflowAndMinMaxMultiBatchTypes(t *testing.T) {
 	// 1. Integer sum overflow -> exec.ErrOverflow.
-	ovPipe := &prql.Pipeline{
-		Relation: &prql.Relation{
-			Columns: []prql.Column{{Name: "x", Type: prql.TypeInt}},
-			Rows: [][]prql.Expr{
-				{&prql.Literal{Value: int64(math.MaxInt64 - 5), Type: prql.TypeInt}},
-				{&prql.Literal{Value: int64(10), Type: prql.TypeInt}},
+	ovPipe := &ir.Pipeline{
+		Relation: &ir.Relation{
+			Columns: []ir.Column{{Name: "x", Type: ir.TypeInt}},
+			Rows: [][]ir.Expr{
+				{&ir.Literal{Value: int64(math.MaxInt64 - 5), Type: ir.TypeInt}},
+				{&ir.Literal{Value: int64(10), Type: ir.TypeInt}},
 			},
 		},
-		Columns: []prql.Column{{Name: "s", Type: prql.TypeInt}},
-		Transforms: []prql.Transform{
-			&prql.Aggregate{Assignments: []prql.Assignment{
+		Columns: []ir.Column{{Name: "s", Type: ir.TypeInt}},
+		Transforms: []ir.Transform{
+			&ir.Aggregate{Assignments: []ir.Assignment{
 				{
 					Name: "s",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.sum",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeInt}}},
-						Type: prql.TypeInt,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 0, Type: ir.TypeInt}}},
+						Type: ir.TypeInt,
 					},
 				},
 			}},
@@ -602,7 +603,7 @@ func TestExecAggregate_SumOverflowAndMinMaxMultiBatchTypes(t *testing.T) {
 	b := catalog.NewBuilder(1, page.ID(1))
 	if err := b.AddEnum(catalog.EnumDef{
 		Name: "Role",
-		Members: []prql.EnumMember{
+		Members: []ir.EnumMember{
 			{Name: "guest", Value: 0},
 			{Name: "admin", Value: 2},
 		},
@@ -615,15 +616,15 @@ func TestExecAggregate_SumOverflowAndMinMaxMultiBatchTypes(t *testing.T) {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "txt", Type: prql.TypeText, Nullable: false},
-			{Name: "bin", Type: prql.TypeBlob, Nullable: false},
-			{Name: "d", Type: prql.TypeDate, Nullable: false},
-			{Name: "tm", Type: prql.TypeTime, Nullable: false},
-			{Name: "ts", Type: prql.TypeTimestamp, Nullable: false},
-			{Name: "uid", Type: prql.TypeUUID, Nullable: false},
-			{Name: "role", Type: prql.TypeEnum, TypeName: "Role", Nullable: false},
-			{Name: "ok", Type: prql.TypeBool, Nullable: false},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "txt", Type: ir.TypeText, Nullable: false},
+			{Name: "bin", Type: ir.TypeBlob, Nullable: false},
+			{Name: "d", Type: ir.TypeDate, Nullable: false},
+			{Name: "tm", Type: ir.TypeTime, Nullable: false},
+			{Name: "ts", Type: ir.TypeTimestamp, Nullable: false},
+			{Name: "uid", Type: ir.TypeUUID, Nullable: false},
+			{Name: "role", Type: ir.TypeEnum, TypeName: "Role", Nullable: false},
+			{Name: "ok", Type: ir.TypeBool, Nullable: false},
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -733,54 +734,54 @@ func TestExecAggregate_SumOverflowAndMinMaxMultiBatchTypes(t *testing.T) {
 func TestExecAggregate_NullAndFloatGroupingAndHasSel(t *testing.T) {
 	// NULLs group together into 1 group; -0.0 and +0.0 group together; NaN groups with NaN!
 	// Also verify HasSel filtering before both SimpleAggregate and HashAggregate.
-	pGroup := &prql.Pipeline{
-		Relation: &prql.Relation{
-			Columns: []prql.Column{
-				{Name: "k", Type: prql.TypeFloat},
-				{Name: "v", Type: prql.TypeInt},
+	pGroup := &ir.Pipeline{
+		Relation: &ir.Relation{
+			Columns: []ir.Column{
+				{Name: "k", Type: ir.TypeFloat},
+				{Name: "v", Type: ir.TypeInt},
 			},
-			Rows: [][]prql.Expr{
-				{&prql.Literal{Value: nil, Type: prql.TypeNull}, &prql.Literal{Value: int64(1), Type: prql.TypeInt}},
-				{&prql.Literal{Value: nil, Type: prql.TypeNull}, &prql.Literal{Value: int64(2), Type: prql.TypeInt}},
+			Rows: [][]ir.Expr{
+				{&ir.Literal{Value: nil, Type: ir.TypeNull}, &ir.Literal{Value: int64(1), Type: ir.TypeInt}},
+				{&ir.Literal{Value: nil, Type: ir.TypeNull}, &ir.Literal{Value: int64(2), Type: ir.TypeInt}},
 				{
-					&prql.Literal{Value: math.Copysign(0, -1), Type: prql.TypeFloat},
-					&prql.Literal{Value: int64(3), Type: prql.TypeInt},
+					&ir.Literal{Value: math.Copysign(0, -1), Type: ir.TypeFloat},
+					&ir.Literal{Value: int64(3), Type: ir.TypeInt},
 				},
-				{&prql.Literal{Value: +0.0, Type: prql.TypeFloat}, &prql.Literal{Value: int64(4), Type: prql.TypeInt}},
+				{&ir.Literal{Value: +0.0, Type: ir.TypeFloat}, &ir.Literal{Value: int64(4), Type: ir.TypeInt}},
 				{
-					&prql.Literal{Value: math.NaN(), Type: prql.TypeFloat},
-					&prql.Literal{Value: int64(5), Type: prql.TypeInt},
-				},
-				{
-					&prql.Literal{Value: math.NaN(), Type: prql.TypeFloat},
-					&prql.Literal{Value: int64(6), Type: prql.TypeInt},
+					&ir.Literal{Value: math.NaN(), Type: ir.TypeFloat},
+					&ir.Literal{Value: int64(5), Type: ir.TypeInt},
 				},
 				{
-					&prql.Literal{Value: 1.0, Type: prql.TypeFloat},
-					&prql.Literal{Value: int64(100), Type: prql.TypeInt},
+					&ir.Literal{Value: math.NaN(), Type: ir.TypeFloat},
+					&ir.Literal{Value: int64(6), Type: ir.TypeInt},
+				},
+				{
+					&ir.Literal{Value: 1.0, Type: ir.TypeFloat},
+					&ir.Literal{Value: int64(100), Type: ir.TypeInt},
 				}, // filtered out by HasSel!
 			},
 		},
-		Columns: []prql.Column{
-			{Name: "k", Type: prql.TypeFloat},
-			{Name: "s", Type: prql.TypeInt},
+		Columns: []ir.Column{
+			{Name: "k", Type: ir.TypeFloat},
+			{Name: "s", Type: ir.TypeInt},
 		},
-		Transforms: []prql.Transform{
-			&prql.Filter{Predicate: &prql.Binary{
+		Transforms: []ir.Transform{
+			&ir.Filter{Predicate: &ir.Binary{
 				Op:    token.TokenLt,
-				Left:  &prql.ColumnRef{Index: 1, Type: prql.TypeInt},
-				Right: &prql.Literal{Value: int64(50), Type: prql.TypeInt},
-				Type:  prql.TypeBool,
+				Left:  &ir.ColumnRef{Index: 1, Type: ir.TypeInt},
+				Right: &ir.Literal{Value: int64(50), Type: ir.TypeInt},
+				Type:  ir.TypeBool,
 			}},
-			&prql.Group{
-				Keys: []prql.Assignment{{Name: "k", Value: &prql.ColumnRef{Index: 0, Type: prql.TypeFloat}}},
-				Body: &prql.Aggregate{Assignments: []prql.Assignment{
+			&ir.Group{
+				Keys: []ir.Assignment{{Name: "k", Value: &ir.ColumnRef{Index: 0, Type: ir.TypeFloat}}},
+				Body: &ir.Aggregate{Assignments: []ir.Assignment{
 					{
 						Name: "s",
-						Value: &prql.Call{
+						Value: &ir.Call{
 							Func: "std.sum",
-							Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Type: prql.TypeInt}}},
-							Type: prql.TypeInt,
+							Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Type: ir.TypeInt}}},
+							Type: ir.TypeInt,
 						},
 					},
 				}},
@@ -1077,59 +1078,59 @@ func TestExecAggregate_MultiBatchHashCloseNestedCountAndMixedCountDistinct(t *te
 	}
 
 	// 3. Mixed int/float across batches (chunk 1 TypeInt -> chunk 2 TypeFloat) + 2^53+1 + NaN in count_distinct.
-	mixRowsInput := make([][]prql.Expr, 0, exec.DefaultBatchSize+2)
+	mixRowsInput := make([][]ir.Expr, 0, exec.DefaultBatchSize+2)
 	for range exec.DefaultBatchSize / 2 {
 		mixRowsInput = append(
 			mixRowsInput,
-			[]prql.Expr{
-				&prql.Literal{Value: int64(42), Type: prql.TypeInt},
-				&prql.Literal{Value: math.NaN(), Type: prql.TypeFloat},
+			[]ir.Expr{
+				&ir.Literal{Value: int64(42), Type: ir.TypeInt},
+				&ir.Literal{Value: math.NaN(), Type: ir.TypeFloat},
 			},
-			[]prql.Expr{
-				&prql.Literal{Value: int64((1 << 53) + 1), Type: prql.TypeInt},
-				&prql.Literal{Value: math.Copysign(0, -1), Type: prql.TypeFloat},
+			[]ir.Expr{
+				&ir.Literal{Value: int64((1 << 53) + 1), Type: ir.TypeInt},
+				&ir.Literal{Value: math.Copysign(0, -1), Type: ir.TypeFloat},
 			},
 		)
 	}
 	mixRowsInput = append(
 		mixRowsInput,
-		[]prql.Expr{
-			&prql.Literal{Value: 42.0, Type: prql.TypeFloat},
-			&prql.Literal{Value: math.NaN(), Type: prql.TypeFloat},
+		[]ir.Expr{
+			&ir.Literal{Value: 42.0, Type: ir.TypeFloat},
+			&ir.Literal{Value: math.NaN(), Type: ir.TypeFloat},
 		},
-		[]prql.Expr{
-			&prql.Literal{Value: float64(1 << 53), Type: prql.TypeFloat},
-			&prql.Literal{Value: +0.0, Type: prql.TypeFloat},
+		[]ir.Expr{
+			&ir.Literal{Value: float64(1 << 53), Type: ir.TypeFloat},
+			&ir.Literal{Value: +0.0, Type: ir.TypeFloat},
 		},
 	)
-	mixPipe := &prql.Pipeline{
-		Relation: &prql.Relation{
-			Columns: []prql.Column{
-				{Name: "x", Type: prql.TypeUnknown},
-				{Name: "y", Type: prql.TypeFloat},
+	mixPipe := &ir.Pipeline{
+		Relation: &ir.Relation{
+			Columns: []ir.Column{
+				{Name: "x", Type: ir.TypeUnknown},
+				{Name: "y", Type: ir.TypeFloat},
 			},
 			Rows: mixRowsInput,
 		},
-		Columns: []prql.Column{
-			{Name: "cdx", Type: prql.TypeInt},
-			{Name: "cdy", Type: prql.TypeInt},
+		Columns: []ir.Column{
+			{Name: "cdx", Type: ir.TypeInt},
+			{Name: "cdy", Type: ir.TypeInt},
 		},
-		Transforms: []prql.Transform{
-			&prql.Aggregate{Assignments: []prql.Assignment{
+		Transforms: []ir.Transform{
+			&ir.Aggregate{Assignments: []ir.Assignment{
 				{
 					Name: "cdx",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.count_distinct",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeUnknown}}},
-						Type: prql.TypeInt,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 0, Type: ir.TypeUnknown}}},
+						Type: ir.TypeInt,
 					},
 				},
 				{
 					Name: "cdy",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.count_distinct",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Type: prql.TypeFloat}}},
-						Type: prql.TypeInt,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Type: ir.TypeFloat}}},
+						Type: ir.TypeInt,
 					},
 				},
 			}},
@@ -1157,63 +1158,63 @@ func TestExecAggregate_MultiBatchHashCloseNestedCountAndMixedCountDistinct(t *te
 func TestExecAggregate_ReviewRegressions(t *testing.T) {
 	// 1. HAVING short-circuit: org_id == 0 has count 1 (<= 2), so (1 / org_id) == 0 MUST NOT
 	// be pushed below HashAggregate and trigger ErrDivisionByZero.
-	havingPipe := &prql.Pipeline{
-		Relation: &prql.Relation{
-			Columns: []prql.Column{
-				{Name: "org_id", Type: prql.TypeInt},
-				{Name: "val", Type: prql.TypeInt},
+	havingPipe := &ir.Pipeline{
+		Relation: &ir.Relation{
+			Columns: []ir.Column{
+				{Name: "org_id", Type: ir.TypeInt},
+				{Name: "val", Type: ir.TypeInt},
 			},
-			Rows: [][]prql.Expr{
+			Rows: [][]ir.Expr{
 				{
-					&prql.Literal{Value: int64(0), Type: prql.TypeInt},
-					&prql.Literal{Value: int64(1), Type: prql.TypeInt},
+					&ir.Literal{Value: int64(0), Type: ir.TypeInt},
+					&ir.Literal{Value: int64(1), Type: ir.TypeInt},
 				},
 				{
-					&prql.Literal{Value: int64(2), Type: prql.TypeInt},
-					&prql.Literal{Value: int64(10), Type: prql.TypeInt},
+					&ir.Literal{Value: int64(2), Type: ir.TypeInt},
+					&ir.Literal{Value: int64(10), Type: ir.TypeInt},
 				},
 				{
-					&prql.Literal{Value: int64(2), Type: prql.TypeInt},
-					&prql.Literal{Value: int64(20), Type: prql.TypeInt},
+					&ir.Literal{Value: int64(2), Type: ir.TypeInt},
+					&ir.Literal{Value: int64(20), Type: ir.TypeInt},
 				},
 				{
-					&prql.Literal{Value: int64(2), Type: prql.TypeInt},
-					&prql.Literal{Value: int64(30), Type: prql.TypeInt},
+					&ir.Literal{Value: int64(2), Type: ir.TypeInt},
+					&ir.Literal{Value: int64(30), Type: ir.TypeInt},
 				},
 			},
 		},
-		Columns: []prql.Column{
-			{Name: "org_id", Type: prql.TypeInt},
-			{Name: "n", Type: prql.TypeInt},
+		Columns: []ir.Column{
+			{Name: "org_id", Type: ir.TypeInt},
+			{Name: "n", Type: ir.TypeInt},
 		},
-		Transforms: []prql.Transform{
-			&prql.Group{
-				Keys: []prql.Assignment{{Name: "org_id", Value: &prql.ColumnRef{Index: 0, Type: prql.TypeInt}}},
-				Body: &prql.Aggregate{Assignments: []prql.Assignment{{
+		Transforms: []ir.Transform{
+			&ir.Group{
+				Keys: []ir.Assignment{{Name: "org_id", Value: &ir.ColumnRef{Index: 0, Type: ir.TypeInt}}},
+				Body: &ir.Aggregate{Assignments: []ir.Assignment{{
 					Name:  "n",
-					Value: &prql.Call{Func: "std.count", Type: prql.TypeInt},
+					Value: &ir.Call{Func: "std.count", Type: ir.TypeInt},
 				}}},
 			},
-			&prql.Filter{
-				Predicate: &prql.Binary{
+			&ir.Filter{
+				Predicate: &ir.Binary{
 					Op:   token.TokenAnd,
-					Type: prql.TypeBool,
-					Left: &prql.Binary{
+					Type: ir.TypeBool,
+					Left: &ir.Binary{
 						Op:    token.TokenGt,
-						Left:  &prql.ColumnRef{Index: 1, Name: "n", Type: prql.TypeInt},
-						Right: &prql.Literal{Value: int64(2), Type: prql.TypeInt},
-						Type:  prql.TypeBool,
+						Left:  &ir.ColumnRef{Index: 1, Name: "n", Type: ir.TypeInt},
+						Right: &ir.Literal{Value: int64(2), Type: ir.TypeInt},
+						Type:  ir.TypeBool,
 					},
-					Right: &prql.Binary{
+					Right: &ir.Binary{
 						Op: token.TokenEq,
-						Left: &prql.Binary{
+						Left: &ir.Binary{
 							Op:    token.TokenIntDiv,
-							Left:  &prql.Literal{Value: int64(1), Type: prql.TypeInt},
-							Right: &prql.ColumnRef{Index: 0, Name: "org_id", Type: prql.TypeInt},
-							Type:  prql.TypeInt,
+							Left:  &ir.Literal{Value: int64(1), Type: ir.TypeInt},
+							Right: &ir.ColumnRef{Index: 0, Name: "org_id", Type: ir.TypeInt},
+							Type:  ir.TypeInt,
 						},
-						Right: &prql.Literal{Value: int64(0), Type: prql.TypeInt},
-						Type:  prql.TypeBool,
+						Right: &ir.Literal{Value: int64(0), Type: ir.TypeInt},
+						Type:  ir.TypeBool,
 					},
 				},
 			},
@@ -1225,29 +1226,29 @@ func TestExecAggregate_ReviewRegressions(t *testing.T) {
 	}
 
 	// 2. Scalar aggregate over Empty with PostExprs (`coalesce (sum age) 0`) returns 1 row with 0.
-	emptyCoalescePipe := &prql.Pipeline{
-		Relation: &prql.Relation{
-			Columns: []prql.Column{{Name: "age", Type: prql.TypeInt}},
+	emptyCoalescePipe := &ir.Pipeline{
+		Relation: &ir.Relation{
+			Columns: []ir.Column{{Name: "age", Type: ir.TypeInt}},
 			Rows:    nil,
 		},
-		Columns: []prql.Column{{Name: "total", Type: prql.TypeInt}},
-		Transforms: []prql.Transform{
-			&prql.Aggregate{Assignments: []prql.Assignment{
+		Columns: []ir.Column{{Name: "total", Type: ir.TypeInt}},
+		Transforms: []ir.Transform{
+			&ir.Aggregate{Assignments: []ir.Assignment{
 				{
 					Name: "__agg_0",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.sum",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeInt}}},
-						Type: prql.TypeInt,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 0, Type: ir.TypeInt}}},
+						Type: ir.TypeInt,
 					},
 				},
 			}},
-			&prql.Select{
-				Fields: []prql.Expr{&prql.Binary{
+			&ir.Select{
+				Fields: []ir.Expr{&ir.Binary{
 					Op:    token.TokenCoalesce,
-					Left:  &prql.ColumnRef{Index: 0, Name: "__agg_0", Type: prql.TypeInt},
-					Right: &prql.Literal{Value: int64(0), Type: prql.TypeInt},
-					Type:  prql.TypeInt,
+					Left:  &ir.ColumnRef{Index: 0, Name: "__agg_0", Type: ir.TypeInt},
+					Right: &ir.Literal{Value: int64(0), Type: ir.TypeInt},
+					Type:  ir.TypeInt,
 				}},
 				Names:    []string{"total"},
 				Segments: [][]string{{"total"}},
@@ -1261,47 +1262,47 @@ func TestExecAggregate_ReviewRegressions(t *testing.T) {
 
 	// 3. >1024-row cross-chunk TypeInt -> TypeFloat dynamic widening for min/max over TypeUnknown
 	// in BOTH SimpleAggregate and HashAggregate.
-	dynRows := make([][]prql.Expr, 0, exec.DefaultBatchSize+4)
+	dynRows := make([][]ir.Expr, 0, exec.DefaultBatchSize+4)
 	for range exec.DefaultBatchSize {
-		dynRows = append(dynRows, []prql.Expr{
-			&prql.Literal{Value: int64(1), Type: prql.TypeInt},
-			&prql.Literal{Value: int64(10), Type: prql.TypeInt},
+		dynRows = append(dynRows, []ir.Expr{
+			&ir.Literal{Value: int64(1), Type: ir.TypeInt},
+			&ir.Literal{Value: int64(10), Type: ir.TypeInt},
 		})
 	}
 	dynRows = append(
 		dynRows,
-		[]prql.Expr{
-			&prql.Literal{Value: int64(1), Type: prql.TypeInt},
-			&prql.Literal{Value: 2.5, Type: prql.TypeFloat},
+		[]ir.Expr{
+			&ir.Literal{Value: int64(1), Type: ir.TypeInt},
+			&ir.Literal{Value: 2.5, Type: ir.TypeFloat},
 		},
-		[]prql.Expr{
-			&prql.Literal{Value: int64(1), Type: prql.TypeInt},
-			&prql.Literal{Value: 99.5, Type: prql.TypeFloat},
+		[]ir.Expr{
+			&ir.Literal{Value: int64(1), Type: ir.TypeInt},
+			&ir.Literal{Value: 99.5, Type: ir.TypeFloat},
 		},
 	)
 
-	dynSimple := &prql.Pipeline{
-		Relation: &prql.Relation{
-			Columns: []prql.Column{{Name: "g", Type: prql.TypeInt}, {Name: "v", Type: prql.TypeUnknown}},
+	dynSimple := &ir.Pipeline{
+		Relation: &ir.Relation{
+			Columns: []ir.Column{{Name: "g", Type: ir.TypeInt}, {Name: "v", Type: ir.TypeUnknown}},
 			Rows:    dynRows,
 		},
-		Columns: []prql.Column{{Name: "mn", Type: prql.TypeUnknown}, {Name: "mx", Type: prql.TypeUnknown}},
-		Transforms: []prql.Transform{
-			&prql.Aggregate{Assignments: []prql.Assignment{
+		Columns: []ir.Column{{Name: "mn", Type: ir.TypeUnknown}, {Name: "mx", Type: ir.TypeUnknown}},
+		Transforms: []ir.Transform{
+			&ir.Aggregate{Assignments: []ir.Assignment{
 				{
 					Name: "mn",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.min",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Type: prql.TypeUnknown}}},
-						Type: prql.TypeUnknown,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Type: ir.TypeUnknown}}},
+						Type: ir.TypeUnknown,
 					},
 				},
 				{
 					Name: "mx",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.max",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Type: prql.TypeUnknown}}},
-						Type: prql.TypeUnknown,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Type: ir.TypeUnknown}}},
+						Type: ir.TypeUnknown,
 					},
 				},
 			}},
@@ -1312,31 +1313,31 @@ func TestExecAggregate_ReviewRegressions(t *testing.T) {
 		t.Fatalf("SimpleAggregate dynamic int->float min/max = %v, want (2.5, 99.5)", dsRows)
 	}
 
-	dynHash := &prql.Pipeline{
+	dynHash := &ir.Pipeline{
 		Relation: dynSimple.Relation,
-		Columns: []prql.Column{
-			{Name: "g", Type: prql.TypeInt},
-			{Name: "mn", Type: prql.TypeUnknown},
-			{Name: "mx", Type: prql.TypeUnknown},
+		Columns: []ir.Column{
+			{Name: "g", Type: ir.TypeInt},
+			{Name: "mn", Type: ir.TypeUnknown},
+			{Name: "mx", Type: ir.TypeUnknown},
 		},
-		Transforms: []prql.Transform{
-			&prql.Group{
-				Keys: []prql.Assignment{{Name: "g", Value: &prql.ColumnRef{Index: 0, Type: prql.TypeInt}}},
-				Body: &prql.Aggregate{Assignments: []prql.Assignment{
+		Transforms: []ir.Transform{
+			&ir.Group{
+				Keys: []ir.Assignment{{Name: "g", Value: &ir.ColumnRef{Index: 0, Type: ir.TypeInt}}},
+				Body: &ir.Aggregate{Assignments: []ir.Assignment{
 					{
 						Name: "mn",
-						Value: &prql.Call{
+						Value: &ir.Call{
 							Func: "std.min",
-							Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Type: prql.TypeUnknown}}},
-							Type: prql.TypeUnknown,
+							Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Type: ir.TypeUnknown}}},
+							Type: ir.TypeUnknown,
 						},
 					},
 					{
 						Name: "mx",
-						Value: &prql.Call{
+						Value: &ir.Call{
 							Func: "std.max",
-							Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Type: prql.TypeUnknown}}},
-							Type: prql.TypeUnknown,
+							Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Type: ir.TypeUnknown}}},
+							Type: ir.TypeUnknown,
 						},
 					},
 				}},
@@ -1349,46 +1350,46 @@ func TestExecAggregate_ReviewRegressions(t *testing.T) {
 	}
 
 	// 4. min/max over TypeStruct with non-contiguous FieldIDs (10, 20) + post-agg field access.
-	structPipe := &prql.Pipeline{
-		Relation: &prql.Relation{
-			Columns: []prql.Column{{
+	structPipe := &ir.Pipeline{
+		Relation: &ir.Relation{
+			Columns: []ir.Column{{
 				Name: "s",
-				Type: prql.TypeComposite,
-				Fields: []prql.Column{
-					{Name: "rank", Type: prql.TypeInt, FieldID: 10},
-					{Name: "tag", Type: prql.TypeText, FieldID: 20},
+				Type: ir.TypeComposite,
+				Fields: []ir.Column{
+					{Name: "rank", Type: ir.TypeInt, FieldID: 10},
+					{Name: "tag", Type: ir.TypeText, FieldID: 20},
 				},
 			}},
-			Rows: [][]prql.Expr{
-				{&prql.Tuple{Type: prql.TypeTuple, Fields: []prql.TupleField{
-					{Name: "rank", Value: &prql.Literal{Value: int64(2), Type: prql.TypeInt}, Type: prql.TypeInt},
-					{Name: "tag", Value: &prql.Literal{Value: "b", Type: prql.TypeText}, Type: prql.TypeText},
+			Rows: [][]ir.Expr{
+				{&ir.Tuple{Type: ir.TypeTuple, Fields: []ir.TupleField{
+					{Name: "rank", Value: &ir.Literal{Value: int64(2), Type: ir.TypeInt}, Type: ir.TypeInt},
+					{Name: "tag", Value: &ir.Literal{Value: "b", Type: ir.TypeText}, Type: ir.TypeText},
 				}}},
-				{&prql.Tuple{Type: prql.TypeTuple, Fields: []prql.TupleField{
-					{Name: "rank", Value: &prql.Literal{Value: int64(1), Type: prql.TypeInt}, Type: prql.TypeInt},
-					{Name: "tag", Value: &prql.Literal{Value: "a", Type: prql.TypeText}, Type: prql.TypeText},
+				{&ir.Tuple{Type: ir.TypeTuple, Fields: []ir.TupleField{
+					{Name: "rank", Value: &ir.Literal{Value: int64(1), Type: ir.TypeInt}, Type: ir.TypeInt},
+					{Name: "tag", Value: &ir.Literal{Value: "a", Type: ir.TypeText}, Type: ir.TypeText},
 				}}},
 			},
 		},
-		Columns: []prql.Column{{Name: "min_tag", Type: prql.TypeText}},
-		Transforms: []prql.Transform{
-			&prql.Aggregate{Assignments: []prql.Assignment{
+		Columns: []ir.Column{{Name: "min_tag", Type: ir.TypeText}},
+		Transforms: []ir.Transform{
+			&ir.Aggregate{Assignments: []ir.Assignment{
 				{
 					Name: "__agg_0",
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.min",
-						Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeComposite}}},
-						Type: prql.TypeComposite,
+						Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 0, Type: ir.TypeComposite}}},
+						Type: ir.TypeComposite,
 					},
 				},
 			}},
-			&prql.Select{
-				Fields: []prql.Expr{&prql.ColumnRef{
+			&ir.Select{
+				Fields: []ir.Expr{&ir.ColumnRef{
 					Index:    0,
 					Path:     []int{20},
 					Name:     "tag",
 					Segments: []string{"__agg_0", "tag"},
-					Type:     prql.TypeText,
+					Type:     ir.TypeText,
 				}},
 				Names:    []string{"min_tag"},
 				Segments: [][]string{{"min_tag"}},

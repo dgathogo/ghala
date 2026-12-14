@@ -8,13 +8,13 @@ import (
 	"testing"
 
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/valcmp"
 )
 
-func buildVectorizedTestChunk(t *testing.T, sel []uint32) ([]ColumnType, []prql.Column, *Chunk) {
+func buildVectorizedTestChunk(t *testing.T, sel []uint32) ([]ColumnType, []ir.Column, *Chunk) {
 	t.Helper()
 	types := []ColumnType{
 		{Type: record.TypeInt, Nullable: true},
@@ -27,16 +27,16 @@ func buildVectorizedTestChunk(t *testing.T, sel []uint32) ([]ColumnType, []prql.
 		{Type: record.TypeBool, Nullable: true},
 		{Type: record.TypeEnum, Nullable: true, EnumID: 7},
 	}
-	schema := []prql.Column{
-		{Name: "id", Type: prql.TypeInt},
-		{Name: "score", Type: prql.TypeFloat},
-		{Name: "name", Type: prql.TypeText},
-		{Name: "raw", Type: prql.TypeBlob},
-		{Name: "dt", Type: prql.TypeDate},
-		{Name: "tm", Type: prql.TypeTime},
-		{Name: "ts", Type: prql.TypeTimestamp},
-		{Name: "ok", Type: prql.TypeBool},
-		{Name: "role", Type: prql.TypeEnum, EnumID: 7},
+	schema := []ir.Column{
+		{Name: "id", Type: ir.TypeInt},
+		{Name: "score", Type: ir.TypeFloat},
+		{Name: "name", Type: ir.TypeText},
+		{Name: "raw", Type: ir.TypeBlob},
+		{Name: "dt", Type: ir.TypeDate},
+		{Name: "tm", Type: ir.TypeTime},
+		{Name: "ts", Type: ir.TypeTimestamp},
+		{Name: "ok", Type: ir.TypeBool},
+		{Name: "role", Type: ir.TypeEnum, EnumID: 7},
 	}
 
 	ts0, _ := record.TimestampValue(1700000000, 100)
@@ -111,9 +111,9 @@ func buildVectorizedTestChunk(t *testing.T, sel []uint32) ([]ColumnType, []prql.
 
 func assertExprEvalParity(
 	t *testing.T,
-	expr prql.Expr,
+	expr ir.Expr,
 	types []ColumnType,
-	schema []prql.Column,
+	schema []ir.Column,
 	chunk *Chunk,
 	params Params,
 ) {
@@ -179,26 +179,26 @@ func TestVectorizedKernels_ParityAndEdgeCases(t *testing.T) {
 	for _, sel := range [][]uint32{nil, {3, 0, 2}} {
 		types, schema, ch := buildVectorizedTestChunk(t, sel)
 
-		colInt := &prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt}
-		colFloat := &prql.ColumnRef{Index: 1, Name: "score", Type: prql.TypeFloat}
-		colText := &prql.ColumnRef{Index: 2, Name: "name", Type: prql.TypeText}
-		colBlob := &prql.ColumnRef{Index: 3, Name: "raw", Type: prql.TypeBlob}
-		colDate := &prql.ColumnRef{Index: 4, Name: "dt", Type: prql.TypeDate}
-		colTime := &prql.ColumnRef{Index: 5, Name: "tm", Type: prql.TypeTime}
-		colTS := &prql.ColumnRef{Index: 6, Name: "ts", Type: prql.TypeTimestamp}
-		colBool := &prql.ColumnRef{Index: 7, Name: "ok", Type: prql.TypeBool}
-		colEnum := &prql.ColumnRef{Index: 8, Name: "role", Type: prql.TypeEnum, EnumID: 7}
+		colInt := &ir.ColumnRef{Index: 0, Name: "id", Type: ir.TypeInt}
+		colFloat := &ir.ColumnRef{Index: 1, Name: "score", Type: ir.TypeFloat}
+		colText := &ir.ColumnRef{Index: 2, Name: "name", Type: ir.TypeText}
+		colBlob := &ir.ColumnRef{Index: 3, Name: "raw", Type: ir.TypeBlob}
+		colDate := &ir.ColumnRef{Index: 4, Name: "dt", Type: ir.TypeDate}
+		colTime := &ir.ColumnRef{Index: 5, Name: "tm", Type: ir.TypeTime}
+		colTS := &ir.ColumnRef{Index: 6, Name: "ts", Type: ir.TypeTimestamp}
+		colBool := &ir.ColumnRef{Index: 7, Name: "ok", Type: ir.TypeBool}
+		colEnum := &ir.ColumnRef{Index: 8, Name: "role", Type: ir.TypeEnum, EnumID: 7}
 
 		// Float arithmetic parity (+, -, *, /, %, ^).
 		for _, op := range []token.Type{
 			token.TokenPlus, token.TokenMinus, token.TokenStar,
 			token.TokenSlash, token.TokenPercent, token.TokenPow,
 		} {
-			assertExprEvalParity(t, &prql.Binary{
+			assertExprEvalParity(t, &ir.Binary{
 				Op:    op,
 				Left:  colFloat,
-				Right: &prql.Literal{Type: prql.TypeFloat, Value: 2.5},
-				Type:  prql.TypeFloat,
+				Right: &ir.Literal{Type: ir.TypeFloat, Value: 2.5},
+				Type:  ir.TypeFloat,
 			}, types, schema, ch, nil)
 		}
 
@@ -211,23 +211,23 @@ func TestVectorizedKernels_ParityAndEdgeCases(t *testing.T) {
 		tsRef, _ := record.TimestampValue(1700000000, 200)
 		tmRef, _ := record.TimeValue(1000)
 		cmpPairs := []struct {
-			col   prql.Expr
-			rhs   prql.Expr
+			col   ir.Expr
+			rhs   ir.Expr
 			param record.Value
 		}{
-			{colInt, &prql.Literal{Type: prql.TypeInt, Value: int64(400)}, record.Value{}},
-			{colFloat, &prql.Literal{Type: prql.TypeFloat, Value: math.NaN()}, record.Value{}},
-			{colFloat, &prql.Literal{Type: prql.TypeFloat, Value: 0.0}, record.Value{}},
-			{colFloat, &prql.Param{Index: 1, Type: prql.TypeFloat}, record.FloatValue(math.Inf(1))},
-			{colText, &prql.Literal{Type: prql.TypeText, Value: "Rock Beta Jazz"}, record.Value{}},
-			{colText, &prql.Param{Index: 1, Type: prql.TypeText}, record.TextValue("Jazz")},
-			{colBlob, &prql.BlobLit{Data: []byte{0x01, 0x02}}, record.Value{}},
-			{colDate, &prql.Literal{Type: prql.TypeDate, Value: "1970-01-21"}, record.Value{}},
-			{colTime, &prql.Param{Index: 1, Type: prql.TypeTime}, tmRef},
-			{colTS, &prql.Param{Index: 1, Type: prql.TypeTimestamp}, tsRef},
-			{colBool, &prql.Literal{Type: prql.TypeBool, Value: true}, record.Value{}},
-			{colEnum, &prql.EnumRef{EnumID: 7, Value: 42}, record.Value{}},
-			{colFloat, &prql.Literal{Type: prql.TypeNull}, record.Value{}},
+			{colInt, &ir.Literal{Type: ir.TypeInt, Value: int64(400)}, record.Value{}},
+			{colFloat, &ir.Literal{Type: ir.TypeFloat, Value: math.NaN()}, record.Value{}},
+			{colFloat, &ir.Literal{Type: ir.TypeFloat, Value: 0.0}, record.Value{}},
+			{colFloat, &ir.Param{Index: 1, Type: ir.TypeFloat}, record.FloatValue(math.Inf(1))},
+			{colText, &ir.Literal{Type: ir.TypeText, Value: "Rock Beta Jazz"}, record.Value{}},
+			{colText, &ir.Param{Index: 1, Type: ir.TypeText}, record.TextValue("Jazz")},
+			{colBlob, &ir.BlobLit{Data: []byte{0x01, 0x02}}, record.Value{}},
+			{colDate, &ir.Literal{Type: ir.TypeDate, Value: "1970-01-21"}, record.Value{}},
+			{colTime, &ir.Param{Index: 1, Type: ir.TypeTime}, tmRef},
+			{colTS, &ir.Param{Index: 1, Type: ir.TypeTimestamp}, tsRef},
+			{colBool, &ir.Literal{Type: ir.TypeBool, Value: true}, record.Value{}},
+			{colEnum, &ir.EnumRef{EnumID: 7, Value: 42}, record.Value{}},
+			{colFloat, &ir.Literal{Type: ir.TypeNull}, record.Value{}},
 		}
 		for _, pair := range cmpPairs {
 			var params Params
@@ -235,118 +235,118 @@ func TestVectorizedKernels_ParityAndEdgeCases(t *testing.T) {
 				params = Params{pair.param}
 			}
 			for _, op := range ops {
-				assertExprEvalParity(t, &prql.Binary{
-					Op: op, Left: pair.col, Right: pair.rhs, Type: prql.TypeBool,
+				assertExprEvalParity(t, &ir.Binary{
+					Op: op, Left: pair.col, Right: pair.rhs, Type: ir.TypeBool,
 				}, types, schema, ch, params)
-				assertExprEvalParity(t, &prql.Binary{
-					Op: op, Left: pair.rhs, Right: pair.col, Type: prql.TypeBool,
+				assertExprEvalParity(t, &ir.Binary{
+					Op: op, Left: pair.rhs, Right: pair.col, Type: ir.TypeBool,
 				}, types, schema, ch, params)
 			}
 		}
 
 		// Text predicates, TokenTilde (~), compiled Regex (~=), IsNull, IN, compound &&.
 		textPredExprs := []struct {
-			expr   prql.Expr
+			expr   ir.Expr
 			params Params
 		}{
 			{
-				expr: &prql.Call{
+				expr: &ir.Call{
 					Func: "std.text.contains",
-					Args: []prql.CallArg{
-						{Value: &prql.Literal{Type: prql.TypeText, Value: "Jazz"}},
+					Args: []ir.CallArg{
+						{Value: &ir.Literal{Type: ir.TypeText, Value: "Jazz"}},
 						{Value: colText},
 					},
-					Type: prql.TypeBool,
+					Type: ir.TypeBool,
 				},
 			},
 			{
-				expr: &prql.Call{
+				expr: &ir.Call{
 					Func: "std.text.starts_with",
-					Args: []prql.CallArg{
-						{Value: &prql.Param{Index: 1, Type: prql.TypeText}},
+					Args: []ir.CallArg{
+						{Value: &ir.Param{Index: 1, Type: ir.TypeText}},
 						{Value: colText},
 					},
-					Type: prql.TypeBool,
+					Type: ir.TypeBool,
 				},
 				params: Params{record.TextValue("Jazz")},
 			},
 			{
-				expr: &prql.Call{
+				expr: &ir.Call{
 					Func: "std.text.ends_with",
-					Args: []prql.CallArg{
-						{Value: &prql.Literal{Type: prql.TypeText, Value: "Jazz"}},
+					Args: []ir.CallArg{
+						{Value: &ir.Literal{Type: ir.TypeText, Value: "Jazz"}},
 						{Value: colText},
 					},
-					Type: prql.TypeBool,
+					Type: ir.TypeBool,
 				},
 			},
 			{
-				expr: &prql.Binary{
+				expr: &ir.Binary{
 					Op:    token.TokenTilde,
 					Left:  colText,
-					Right: &prql.Literal{Type: prql.TypeText, Value: "Beta"},
-					Type:  prql.TypeBool,
+					Right: &ir.Literal{Type: ir.TypeText, Value: "Beta"},
+					Type:  ir.TypeBool,
 				},
 			},
 			{
-				expr: &prql.Binary{
+				expr: &ir.Binary{
 					Op:    token.TokenRegex,
 					Left:  colText,
-					Right: &prql.Literal{Type: prql.TypeText, Value: "^Jazz"},
-					Type:  prql.TypeBool,
+					Right: &ir.Literal{Type: ir.TypeText, Value: "^Jazz"},
+					Type:  ir.TypeBool,
 				},
 			},
 			{
-				expr: &prql.IsNull{Expr: colInt, Not: false},
+				expr: &ir.IsNull{Expr: colInt, Not: false},
 			},
 			{
-				expr: &prql.IsNull{Expr: colInt, Not: true},
+				expr: &ir.IsNull{Expr: colInt, Not: true},
 			},
 			{
-				expr: &prql.Binary{
+				expr: &ir.Binary{
 					Op: token.TokenAnd,
-					Left: &prql.Binary{
+					Left: &ir.Binary{
 						Op:    token.TokenGte,
 						Left:  colInt,
-						Right: &prql.Literal{Type: prql.TypeInt, Value: int64(100)},
-						Type:  prql.TypeBool,
+						Right: &ir.Literal{Type: ir.TypeInt, Value: int64(100)},
+						Type:  ir.TypeBool,
 					},
-					Right: &prql.Call{
+					Right: &ir.Call{
 						Func: "std.text.contains",
-						Args: []prql.CallArg{
-							{Value: &prql.Literal{Type: prql.TypeText, Value: "Jazz"}},
+						Args: []ir.CallArg{
+							{Value: &ir.Literal{Type: ir.TypeText, Value: "Jazz"}},
 							{Value: colText},
 						},
-						Type: prql.TypeBool,
+						Type: ir.TypeBool,
 					},
-					Type: prql.TypeBool,
+					Type: ir.TypeBool,
 				},
 			},
 			{
-				expr: &prql.Case{
-					Branches: []prql.CaseBranch{
+				expr: &ir.Case{
+					Branches: []ir.CaseBranch{
 						{
-							Condition: &prql.Binary{
+							Condition: &ir.Binary{
 								Op: token.TokenGt, Left: colInt,
-								Right: &prql.Literal{Type: prql.TypeInt, Value: int64(7000)},
-								Type:  prql.TypeBool,
+								Right: &ir.Literal{Type: ir.TypeInt, Value: int64(7000)},
+								Type:  ir.TypeBool,
 							},
-							Value: &prql.Literal{Type: prql.TypeText, Value: "high"},
+							Value: &ir.Literal{Type: ir.TypeText, Value: "high"},
 						},
 						{
-							Condition: &prql.Binary{
+							Condition: &ir.Binary{
 								Op: token.TokenGt, Left: colInt,
-								Right: &prql.Literal{Type: prql.TypeInt, Value: int64(3000)},
-								Type:  prql.TypeBool,
+								Right: &ir.Literal{Type: ir.TypeInt, Value: int64(3000)},
+								Type:  ir.TypeBool,
 							},
-							Value: &prql.Literal{Type: prql.TypeText, Value: "mid"},
+							Value: &ir.Literal{Type: ir.TypeText, Value: "mid"},
 						},
 						{
-							Condition: &prql.Literal{Type: prql.TypeBool, Value: true},
-							Value:     &prql.Literal{Type: prql.TypeText, Value: "low"},
+							Condition: &ir.Literal{Type: ir.TypeBool, Value: true},
+							Value:     &ir.Literal{Type: ir.TypeText, Value: "low"},
 						},
 					},
-					Type: prql.TypeText,
+					Type: ir.TypeText,
 				},
 			},
 		}
@@ -360,11 +360,11 @@ func TestVectorizedKernels_ParityAndEdgeCases(t *testing.T) {
 	// 1. Float division by zero.
 	types, schema, ch := buildVectorizedTestChunk(t, nil)
 	defer ch.Close()
-	evDiv0, err := NewExprEvaluator(&prql.Binary{
+	evDiv0, err := NewExprEvaluator(&ir.Binary{
 		Op:    token.TokenSlash,
-		Left:  &prql.ColumnRef{Index: 1, Name: "score", Type: prql.TypeFloat},
-		Right: &prql.ColumnRef{Index: 1, Name: "score", Type: prql.TypeFloat},
-		Type:  prql.TypeFloat,
+		Left:  &ir.ColumnRef{Index: 1, Name: "score", Type: ir.TypeFloat},
+		Right: &ir.ColumnRef{Index: 1, Name: "score", Type: ir.TypeFloat},
+		Type:  ir.TypeFloat,
 	}, types, schema)
 	if err != nil {
 		t.Fatal(err)
@@ -374,11 +374,11 @@ func TestVectorizedKernels_ParityAndEdgeCases(t *testing.T) {
 	}
 
 	// 2. Mismatched EnumID on non-null rows still returns ErrTypeMismatch.
-	evEnumErr, err := NewExprEvaluator(&prql.Binary{
+	evEnumErr, err := NewExprEvaluator(&ir.Binary{
 		Op:    token.TokenEq,
-		Left:  &prql.ColumnRef{Index: 8, Name: "role", Type: prql.TypeEnum, EnumID: 7},
-		Right: &prql.EnumRef{EnumID: 99, Value: 1},
-		Type:  prql.TypeBool,
+		Left:  &ir.ColumnRef{Index: 8, Name: "role", Type: ir.TypeEnum, EnumID: 7},
+		Right: &ir.EnumRef{EnumID: 99, Value: 1},
+		Type:  ir.TypeBool,
 	}, types, schema)
 	if err != nil {
 		t.Fatal(err)
@@ -402,21 +402,21 @@ func TestVectorizedKernels_ParityAndEdgeCases(t *testing.T) {
 	if err := ch3vl.AppendRow([]record.Value{record.NullValue(), record.IntValue(0)}); err != nil {
 		t.Fatal(err)
 	}
-	ev3VL, err := NewExprEvaluator(&prql.Binary{
+	ev3VL, err := NewExprEvaluator(&ir.Binary{
 		Op: token.TokenAnd,
-		Left: &prql.Binary{
-			Op: token.TokenGt, Left: &prql.ColumnRef{Index: 0, Type: prql.TypeInt},
-			Right: &prql.Literal{Type: prql.TypeInt, Value: int64(0)}, Type: prql.TypeBool,
+		Left: &ir.Binary{
+			Op: token.TokenGt, Left: &ir.ColumnRef{Index: 0, Type: ir.TypeInt},
+			Right: &ir.Literal{Type: ir.TypeInt, Value: int64(0)}, Type: ir.TypeBool,
 		},
-		Right: &prql.Binary{
+		Right: &ir.Binary{
 			Op: token.TokenEq,
-			Left: &prql.Binary{
-				Op: token.TokenIntDiv, Left: &prql.Literal{Type: prql.TypeInt, Value: int64(1)},
-				Right: &prql.ColumnRef{Index: 1, Type: prql.TypeInt}, Type: prql.TypeInt,
+			Left: &ir.Binary{
+				Op: token.TokenIntDiv, Left: &ir.Literal{Type: ir.TypeInt, Value: int64(1)},
+				Right: &ir.ColumnRef{Index: 1, Type: ir.TypeInt}, Type: ir.TypeInt,
 			},
-			Right: &prql.Literal{Type: prql.TypeInt, Value: int64(1)}, Type: prql.TypeBool,
+			Right: &ir.Literal{Type: ir.TypeInt, Value: int64(1)}, Type: ir.TypeBool,
 		},
-		Type: prql.TypeBool,
+		Type: ir.TypeBool,
 	}, []ColumnType{{Type: record.TypeInt, Nullable: true}, {Type: record.TypeInt, Nullable: true}}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -437,12 +437,12 @@ func TestVectorizedKernels_ZeroAllocFilterAndTextPred(t *testing.T) {
 		{Type: record.TypeTimestamp, Nullable: true},
 		{Type: record.TypeEnum, Nullable: true, EnumID: 7},
 	}
-	schema := []prql.Column{
-		{Name: "id", Type: prql.TypeInt},
-		{Name: "score", Type: prql.TypeFloat},
-		{Name: "name", Type: prql.TypeText},
-		{Name: "ts", Type: prql.TypeTimestamp},
-		{Name: "kind", Type: prql.TypeEnum, EnumID: 7},
+	schema := []ir.Column{
+		{Name: "id", Type: ir.TypeInt},
+		{Name: "score", Type: ir.TypeFloat},
+		{Name: "name", Type: ir.TypeText},
+		{Name: "ts", Type: ir.TypeTimestamp},
+		{Name: "kind", Type: ir.TypeEnum, EnumID: 7},
 	}
 	const rows = 500
 	ch, err := NewChunk(types, rows, nil)
@@ -467,85 +467,85 @@ func TestVectorizedKernels_ZeroAllocFilterAndTextPred(t *testing.T) {
 		}
 	}
 
-	colID := &prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt}
-	colScore := &prql.ColumnRef{Index: 1, Name: "score", Type: prql.TypeFloat}
-	colName := &prql.ColumnRef{Index: 2, Name: "name", Type: prql.TypeText}
+	colID := &ir.ColumnRef{Index: 0, Name: "id", Type: ir.TypeInt}
+	colScore := &ir.ColumnRef{Index: 1, Name: "score", Type: ir.TypeFloat}
+	colName := &ir.ColumnRef{Index: 2, Name: "name", Type: ir.TypeText}
 
 	filters := []struct {
 		name     string
-		expr     prql.Expr
+		expr     ir.Expr
 		wantHits int
 	}{
 		{
 			name: "int_ge",
-			expr: &prql.Binary{
+			expr: &ir.Binary{
 				Op: token.TokenGte, Left: colID,
-				Right: &prql.Literal{Type: prql.TypeInt, Value: int64(50)}, Type: prql.TypeBool,
+				Right: &ir.Literal{Type: ir.TypeInt, Value: int64(50)}, Type: ir.TypeBool,
 			},
 			wantHits: 450,
 		},
 		{
 			name: "float_and_int",
-			expr: &prql.Binary{
+			expr: &ir.Binary{
 				Op: token.TokenAnd,
-				Left: &prql.Binary{
+				Left: &ir.Binary{
 					Op: token.TokenGte, Left: colScore,
-					Right: &prql.Literal{Type: prql.TypeFloat, Value: 50.5}, Type: prql.TypeBool,
+					Right: &ir.Literal{Type: ir.TypeFloat, Value: 50.5}, Type: ir.TypeBool,
 				},
-				Right: &prql.Binary{
+				Right: &ir.Binary{
 					Op: token.TokenLt, Left: colID,
-					Right: &prql.Literal{Type: prql.TypeInt, Value: int64(400)}, Type: prql.TypeBool,
+					Right: &ir.Literal{Type: ir.TypeInt, Value: int64(400)}, Type: ir.TypeBool,
 				},
-				Type: prql.TypeBool,
+				Type: ir.TypeBool,
 			},
 			wantHits: 299,
 		},
 		{
 			name: "text_eq",
-			expr: &prql.Binary{
+			expr: &ir.Binary{
 				Op: token.TokenEq, Left: colName,
-				Right: &prql.Literal{Type: prql.TypeText, Value: "Jazz FM station-10"}, Type: prql.TypeBool,
+				Right: &ir.Literal{Type: ir.TypeText, Value: "Jazz FM station-10"}, Type: ir.TypeBool,
 			},
 			wantHits: 1,
 		},
 		{
 			name: "text_contains",
-			expr: &prql.Call{
+			expr: &ir.Call{
 				Func: "std.text.contains",
-				Args: []prql.CallArg{
-					{Value: &prql.Literal{Type: prql.TypeText, Value: "Jazz"}},
+				Args: []ir.CallArg{
+					{Value: &ir.Literal{Type: ir.TypeText, Value: "Jazz"}},
 					{Value: colName},
 				},
-				Type: prql.TypeBool,
+				Type: ir.TypeBool,
 			},
 			wantHits: 50,
 		},
 		{
 			name: "text_tilde",
-			expr: &prql.Binary{
+			expr: &ir.Binary{
 				Op: token.TokenTilde, Left: colName,
-				Right: &prql.Literal{Type: prql.TypeText, Value: "Jazz"}, Type: prql.TypeBool,
+				Right: &ir.Literal{Type: ir.TypeText, Value: "Jazz"}, Type: ir.TypeBool,
 			},
 			wantHits: 50,
 		},
 		{
 			name:     "is_null",
-			expr:     &prql.IsNull{Expr: colID, Not: false},
+			expr:     &ir.IsNull{Expr: colID, Not: false},
 			wantHits: 0,
 		},
 		{
 			name: "in_text",
-			expr: &prql.Call{
+			expr: &ir.Call{
 				Func: "std.in",
-				Args: []prql.CallArg{
-					{Value: &prql.Array{Items: []prql.Expr{
-						&prql.Literal{Type: prql.TypeText, Value: "station-1"},
-						&prql.Literal{Type: prql.TypeText, Value: "station-2"},
-						&prql.Literal{Type: prql.TypeText, Value: "station-3"},
+				Args: []ir.CallArg{
+					{Value: &ir.Array{Items: []ir.Expr{
+						&ir.Literal{Type: ir.TypeText, Value: "station-1"},
+						&ir.Literal{Type: ir.TypeText, Value: "station-2"},
+						&ir.Literal{Type: ir.TypeText, Value: "station-3"},
 					}}},
 					{Value: colName},
 				},
-				Type: prql.TypeBool,
+				Type: ir.TypeBool,
 			},
 			wantHits: 3,
 		},
@@ -570,28 +570,28 @@ func TestVectorizedKernels_ZeroAllocFilterAndTextPred(t *testing.T) {
 		}
 	}
 
-	evCase, err := NewExprEvaluator(&prql.Case{
-		Branches: []prql.CaseBranch{
+	evCase, err := NewExprEvaluator(&ir.Case{
+		Branches: []ir.CaseBranch{
 			{
-				Condition: &prql.Binary{
+				Condition: &ir.Binary{
 					Op: token.TokenGt, Left: colID,
-					Right: &prql.Literal{Type: prql.TypeInt, Value: int64(300)}, Type: prql.TypeBool,
+					Right: &ir.Literal{Type: ir.TypeInt, Value: int64(300)}, Type: ir.TypeBool,
 				},
-				Value: &prql.Literal{Type: prql.TypeText, Value: "high"},
+				Value: &ir.Literal{Type: ir.TypeText, Value: "high"},
 			},
 			{
-				Condition: &prql.Binary{
+				Condition: &ir.Binary{
 					Op: token.TokenGt, Left: colID,
-					Right: &prql.Literal{Type: prql.TypeInt, Value: int64(100)}, Type: prql.TypeBool,
+					Right: &ir.Literal{Type: ir.TypeInt, Value: int64(100)}, Type: ir.TypeBool,
 				},
-				Value: &prql.Literal{Type: prql.TypeText, Value: "mid"},
+				Value: &ir.Literal{Type: ir.TypeText, Value: "mid"},
 			},
 			{
-				Condition: &prql.Literal{Type: prql.TypeBool, Value: true},
-				Value:     &prql.Literal{Type: prql.TypeText, Value: "low"},
+				Condition: &ir.Literal{Type: ir.TypeBool, Value: true},
+				Value:     &ir.Literal{Type: ir.TypeText, Value: "low"},
 			},
 		},
-		Type: prql.TypeText,
+		Type: ir.TypeText,
 	}, types, schema)
 	if err != nil {
 		t.Fatal(err)
@@ -615,17 +615,17 @@ func TestProjectOp_OwnershipSafePassThroughAndMemoryAccount(t *testing.T) {
 		{Type: record.TypeInt, Nullable: false},
 		{Type: record.TypeText, Nullable: false},
 	}
-	prqlCols := []prql.Column{
-		{Name: "id", Type: prql.TypeInt},
-		{Name: "name", Type: prql.TypeText},
+	prqlCols := []ir.Column{
+		{Name: "id", Type: ir.TypeInt},
+		{Name: "name", Type: ir.TypeText},
 	}
 
 	const totalRows = 500
-	rows := make([][]prql.Expr, totalRows)
+	rows := make([][]ir.Expr, totalRows)
 	for i := range totalRows {
-		rows[i] = []prql.Expr{
-			&prql.Literal{Type: prql.TypeInt, Value: int64(i)},
-			&prql.Literal{Type: prql.TypeText, Value: fmt.Sprintf("station-%04d", i)},
+		rows[i] = []ir.Expr{
+			&ir.Literal{Type: ir.TypeInt, Value: int64(i)},
+			&ir.Literal{Type: ir.TypeText, Value: fmt.Sprintf("station-%04d", i)},
 		}
 	}
 	src := &plan.PhysicalValues{Rows: rows, Columns: prqlCols}
@@ -633,22 +633,22 @@ func TestProjectOp_OwnershipSafePassThroughAndMemoryAccount(t *testing.T) {
 	// 1. Pure pass-through with duplicate columns + upstream HasSel filter + Rebind.
 	filtered := &plan.PhysicalFilter{
 		Input: src,
-		Predicate: &prql.Binary{
-			Op: token.TokenGte, Left: &prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt},
-			Right: &prql.Param{Index: 1, Type: prql.TypeInt}, Type: prql.TypeBool,
+		Predicate: &ir.Binary{
+			Op: token.TokenGte, Left: &ir.ColumnRef{Index: 0, Name: "id", Type: ir.TypeInt},
+			Right: &ir.Param{Index: 1, Type: ir.TypeInt}, Type: ir.TypeBool,
 		},
 	}
 	dupProj := &plan.PhysicalProject{
 		Input: filtered,
-		Exprs: []prql.Expr{
-			&prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt},
-			&prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt},
-			&prql.ColumnRef{Index: 1, Name: "name", Type: prql.TypeText},
+		Exprs: []ir.Expr{
+			&ir.ColumnRef{Index: 0, Name: "id", Type: ir.TypeInt},
+			&ir.ColumnRef{Index: 0, Name: "id", Type: ir.TypeInt},
+			&ir.ColumnRef{Index: 1, Name: "name", Type: ir.TypeText},
 		},
-		Columns: []prql.Column{
-			{Name: "id1", Type: prql.TypeInt},
-			{Name: "id2", Type: prql.TypeInt},
-			{Name: "name", Type: prql.TypeText},
+		Columns: []ir.Column{
+			{Name: "id1", Type: ir.TypeInt},
+			{Name: "id2", Type: ir.TypeInt},
+			{Name: "name", Type: ir.TypeText},
 		},
 	}
 	cpDup, err := Build(&plan.PhysicalPlan{Root: dupProj, Schema: dupProj.Columns})
@@ -709,16 +709,16 @@ func TestProjectOp_OwnershipSafePassThroughAndMemoryAccount(t *testing.T) {
 	// 2. Mixed pass-through + computed expression, both with !HasSel and HasSel + error mid-column cleanup.
 	mixedProj := &plan.PhysicalProject{
 		Input: src,
-		Exprs: []prql.Expr{
-			&prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt},
-			&prql.Binary{
-				Op: token.TokenPlus, Left: &prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt},
-				Right: &prql.Literal{Type: prql.TypeInt, Value: int64(1)}, Type: prql.TypeInt,
+		Exprs: []ir.Expr{
+			&ir.ColumnRef{Index: 0, Name: "id", Type: ir.TypeInt},
+			&ir.Binary{
+				Op: token.TokenPlus, Left: &ir.ColumnRef{Index: 0, Name: "id", Type: ir.TypeInt},
+				Right: &ir.Literal{Type: ir.TypeInt, Value: int64(1)}, Type: ir.TypeInt,
 			},
 		},
-		Columns: []prql.Column{
-			{Name: "id", Type: prql.TypeInt},
-			{Name: "next_id", Type: prql.TypeInt},
+		Columns: []ir.Column{
+			{Name: "id", Type: ir.TypeInt},
+			{Name: "next_id", Type: ir.TypeInt},
 		},
 	}
 	cpMixed, err := Build(&plan.PhysicalPlan{Root: mixedProj, Schema: mixedProj.Columns})
@@ -781,16 +781,16 @@ func TestProjectOp_OwnershipSafePassThroughAndMemoryAccount(t *testing.T) {
 	// 3. Error mid-projection must release previously evaluated columns.
 	errProj := &plan.PhysicalProject{
 		Input: src,
-		Exprs: []prql.Expr{
-			&prql.ColumnRef{Index: 1, Name: "name", Type: prql.TypeText},
-			&prql.Binary{
-				Op: token.TokenIntDiv, Left: &prql.Literal{Type: prql.TypeInt, Value: int64(1)},
-				Right: &prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt}, Type: prql.TypeInt,
+		Exprs: []ir.Expr{
+			&ir.ColumnRef{Index: 1, Name: "name", Type: ir.TypeText},
+			&ir.Binary{
+				Op: token.TokenIntDiv, Left: &ir.Literal{Type: ir.TypeInt, Value: int64(1)},
+				Right: &ir.ColumnRef{Index: 0, Name: "id", Type: ir.TypeInt}, Type: ir.TypeInt,
 			},
 		},
-		Columns: []prql.Column{
-			{Name: "name", Type: prql.TypeText},
-			{Name: "inv", Type: prql.TypeInt},
+		Columns: []ir.Column{
+			{Name: "name", Type: ir.TypeText},
+			{Name: "inv", Type: ir.TypeInt},
 		},
 	}
 	cpErr, err := Build(&plan.PhysicalPlan{Root: errProj, Schema: errProj.Columns})
@@ -826,9 +826,9 @@ func TestProjectOp_OwnershipSafePassThroughAndMemoryAccount(t *testing.T) {
 	oneShotChild := &fixedChunkOp{chunk: inChunk, schema: types}
 	projCompiled, err := compileProjectNode(&plan.PhysicalProject{
 		Input: &plan.PhysicalValues{Columns: prqlCols},
-		Exprs: []prql.Expr{
-			&prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt},
-			&prql.ColumnRef{Index: 1, Name: "name", Type: prql.TypeText},
+		Exprs: []ir.Expr{
+			&ir.ColumnRef{Index: 0, Name: "id", Type: ir.TypeInt},
+			&ir.ColumnRef{Index: 1, Name: "name", Type: ir.TypeText},
 		},
 		Columns: prqlCols,
 	})
@@ -853,7 +853,7 @@ func TestProjectOp_OwnershipSafePassThroughAndMemoryAccount(t *testing.T) {
 	}
 }
 
-func prqlColsToTypes(cols []prql.Column) []ColumnType { return columnTypesFromPRQL(cols) }
+func prqlColsToTypes(cols []ir.Column) []ColumnType { return columnTypesFromPRQL(cols) }
 
 type fixedChunkOp struct {
 	chunk   *Chunk
@@ -878,18 +878,18 @@ func (f *fixedChunkOp) Rebind(Params) error  { f.emitted = false; return nil }
 
 func TestCollectStats_GatedDurationAndPreservedCounters(t *testing.T) {
 	ctx := context.Background()
-	cols := []prql.Column{
-		{Name: "id", Type: prql.TypeInt},
+	cols := []ir.Column{
+		{Name: "id", Type: ir.TypeInt},
 	}
 	pNode := &plan.PhysicalProject{
 		Input: &plan.PhysicalValues{
-			Rows: [][]prql.Expr{
-				{&prql.Literal{Type: prql.TypeInt, Value: int64(1)}},
-				{&prql.Literal{Type: prql.TypeInt, Value: int64(2)}},
+			Rows: [][]ir.Expr{
+				{&ir.Literal{Type: ir.TypeInt, Value: int64(1)}},
+				{&ir.Literal{Type: ir.TypeInt, Value: int64(2)}},
 			},
 			Columns: cols,
 		},
-		Exprs:   []prql.Expr{&prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt}},
+		Exprs:   []ir.Expr{&ir.ColumnRef{Index: 0, Name: "id", Type: ir.TypeInt}},
 		Columns: cols,
 	}
 
@@ -948,9 +948,9 @@ func TestVectorizedKernels_AndShortCircuitUTF8Error(t *testing.T) {
 		{Type: record.TypeInt, Nullable: true},
 		{Type: record.TypeText, Nullable: true},
 	}
-	schema := []prql.Column{
-		{Name: "id", Type: prql.TypeInt},
-		{Name: "name", Type: prql.TypeText},
+	schema := []ir.Column{
+		{Name: "id", Type: ir.TypeInt},
+		{Name: "name", Type: ir.TypeText},
 	}
 
 	buildChunk := func(includeValidSecondRow bool) *Chunk {
@@ -973,35 +973,35 @@ func TestVectorizedKernels_AndShortCircuitUTF8Error(t *testing.T) {
 		return ch
 	}
 
-	colID := &prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt}
-	colName := &prql.ColumnRef{Index: 1, Name: "name", Type: prql.TypeText}
-	idGt0 := &prql.Binary{
+	colID := &ir.ColumnRef{Index: 0, Name: "id", Type: ir.TypeInt}
+	colName := &ir.ColumnRef{Index: 1, Name: "name", Type: ir.TypeText}
+	idGt0 := &ir.Binary{
 		Op: token.TokenGt, Left: colID,
-		Right: &prql.Literal{Type: prql.TypeInt, Value: int64(0)}, Type: prql.TypeBool,
+		Right: &ir.Literal{Type: ir.TypeInt, Value: int64(0)}, Type: ir.TypeBool,
 	}
-	nameTilde := &prql.Binary{
+	nameTilde := &ir.Binary{
 		Op: token.TokenTilde, Left: colName,
-		Right: &prql.Literal{Type: prql.TypeText, Value: "a"}, Type: prql.TypeBool,
+		Right: &ir.Literal{Type: ir.TypeText, Value: "a"}, Type: ir.TypeBool,
 	}
-	nameContains := &prql.Call{
+	nameContains := &ir.Call{
 		Func: "std.text.contains",
-		Args: []prql.CallArg{
-			{Value: &prql.Literal{Type: prql.TypeText, Value: "a"}},
+		Args: []ir.CallArg{
+			{Value: &ir.Literal{Type: ir.TypeText, Value: "a"}},
 			{Value: colName},
 		},
-		Type: prql.TypeBool,
+		Type: ir.TypeBool,
 	}
 
-	preds := []prql.Expr{
-		&prql.Binary{Op: token.TokenAnd, Left: idGt0, Right: nameTilde, Type: prql.TypeBool},
-		&prql.Call{
+	preds := []ir.Expr{
+		&ir.Binary{Op: token.TokenAnd, Left: idGt0, Right: nameTilde, Type: ir.TypeBool},
+		&ir.Call{
 			Func: "std.and",
-			Args: []prql.CallArg{{Value: idGt0}, {Value: nameContains}},
-			Type: prql.TypeBool,
+			Args: []ir.CallArg{{Value: idGt0}, {Value: nameContains}},
+			Type: ir.TypeBool,
 		},
-		&prql.Binary{
-			Op: token.TokenAnd, Left: &prql.Literal{Type: prql.TypeNull},
-			Right: nameTilde, Type: prql.TypeBool,
+		&ir.Binary{
+			Op: token.TokenAnd, Left: &ir.Literal{Type: ir.TypeNull},
+			Right: nameTilde, Type: ir.TypeBool,
 		},
 	}
 
@@ -1020,9 +1020,9 @@ func TestVectorizedKernels_AndShortCircuitUTF8Error(t *testing.T) {
 				)
 			}
 		}
-		falseAnd := &prql.Binary{
-			Op: token.TokenAnd, Left: &prql.Literal{Type: prql.TypeBool, Value: false},
-			Right: nameTilde, Type: prql.TypeBool,
+		falseAnd := &ir.Binary{
+			Op: token.TokenAnd, Left: &ir.Literal{Type: ir.TypeBool, Value: false},
+			Right: nameTilde, Type: ir.TypeBool,
 		}
 		evFalse, err := NewExprEvaluator(falseAnd, types, schema)
 		if err != nil {

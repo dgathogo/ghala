@@ -14,6 +14,7 @@ import (
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -83,10 +84,10 @@ func buildExecFTSDB(t *testing.T) *testDB {
 			ClusteredPK: true,
 			PKColumns:   []string{"id"},
 			Columns: []catalog.ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-				{Name: "title", Type: prql.TypeText, Nullable: false},
-				{Name: "body", Type: prql.TypeText, Nullable: false},
-				{Name: "published", Type: prql.TypeBool, Nullable: false},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+				{Name: "title", Type: ir.TypeText, Nullable: false},
+				{Name: "body", Type: ir.TypeText, Nullable: false},
+				{Name: "published", Type: ir.TypeBool, Nullable: false},
 			},
 		}); err != nil {
 			return err

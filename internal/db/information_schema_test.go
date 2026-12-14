@@ -16,6 +16,7 @@ import (
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -26,7 +27,7 @@ func buildRichCatalog(t *testing.T) *catalog.Catalog {
 	if err := b.AddEnum(catalog.EnumDef{
 		ID:   1,
 		Name: "Role",
-		Members: []prql.EnumMember{
+		Members: []ir.EnumMember{
 			{Name: "admin", Value: 0},
 			{Name: "member", Value: 1},
 		},
@@ -36,8 +37,8 @@ func buildRichCatalog(t *testing.T) *catalog.Catalog {
 	if err := b.AddType(catalog.CompositeDef{
 		Name: "Address",
 		Fields: []catalog.CompositeFieldDef{
-			{FieldID: 1, Name: "city", Type: prql.TypeText},
-			{FieldID: 2, Name: "zip", Type: prql.TypeInt},
+			{FieldID: 1, Name: "city", Type: ir.TypeText},
+			{FieldID: 2, Name: "zip", Type: ir.TypeInt},
 		},
 	}); err != nil {
 		t.Fatalf("AddType: %v", err)
@@ -48,8 +49,8 @@ func buildRichCatalog(t *testing.T) *catalog.Catalog {
 		SequenceCol: "id",
 		SequenceVal: 5,
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, AutoIncrement: true},
-			{Name: "slug", Type: prql.TypeText, Unique: true, Nullable: false},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, AutoIncrement: true},
+			{Name: "slug", Type: ir.TypeText, Unique: true, Nullable: false},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable(orgs): %v", err)
@@ -60,11 +61,11 @@ func buildRichCatalog(t *testing.T) *catalog.Catalog {
 		SequenceCol: "id",
 		SequenceVal: 12,
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, AutoIncrement: true, CheckText: "id > 0"},
-			{Name: "org_id", Type: prql.TypeInt, Nullable: true},
-			{Name: "email", Type: prql.TypeText, Unique: true, Nullable: false},
-			{Name: "role", Type: prql.TypeEnum, TypeName: "Role", HasDefault: true, DefaultExprText: `"member"`},
-			{Name: "addr", Type: prql.TypeComposite, TypeName: "Address", Nullable: true},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, AutoIncrement: true, CheckText: "id > 0"},
+			{Name: "org_id", Type: ir.TypeInt, Nullable: true},
+			{Name: "email", Type: ir.TypeText, Unique: true, Nullable: false},
+			{Name: "role", Type: ir.TypeEnum, TypeName: "Role", HasDefault: true, DefaultExprText: `"member"`},
+			{Name: "addr", Type: ir.TypeComposite, TypeName: "Address", Nullable: true},
 		},
 		ForeignKeys: []catalog.ForeignKeyDef{
 			{
@@ -353,7 +354,7 @@ func TestProvider_BatchingErrorsCancellationAndRace(t *testing.T) {
 			Name:       fmt.Sprintf("t_%03d", i),
 			RootPageID: page.ID(10 + i),
 			Columns: []catalog.ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
 			},
 		}); err != nil {
 			t.Fatalf("AddTable(%d): %v", i, err)

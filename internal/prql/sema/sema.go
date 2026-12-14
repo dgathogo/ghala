@@ -10,8 +10,8 @@ import (
 	"fmt"
 	"strings"
 
-	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/syntax"
 	"ghala.dev/internal/prql/token"
 )
 
@@ -37,14 +37,14 @@ type SchemaProvider interface {
 }
 
 // Resolve lowers a parsed pipeline into a resolved IR pipeline.
-func Resolve(stmt *ast.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, error) {
+func Resolve(stmt *syntax.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, error) {
 	return resolvePipeline(stmt, provider, NewEnv())
 }
 
 // resolvePipeline lowers a pipeline against env, so `let` bindings resolve in
 // its expressions and its source.
 func resolvePipeline(
-	stmt *ast.PipelineStmt,
+	stmt *syntax.PipelineStmt,
 	provider SchemaProvider,
 	env *Env,
 ) (*ir.Pipeline, error) {
@@ -52,7 +52,7 @@ func resolvePipeline(
 }
 
 func resolvePipelineWithCount(
-	stmt *ast.PipelineStmt,
+	stmt *syntax.PipelineStmt,
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
@@ -76,7 +76,7 @@ func resolvePipelineWithCount(
 }
 
 func resolvePipelineCallsWithCount(
-	calls []ast.Expr,
+	calls []syntax.Expr,
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
@@ -91,7 +91,7 @@ func resolvePipelineCallsWithCount(
 		inlineCount = new(int)
 	}
 
-	head, ok := calls[0].(*ast.CallExpr)
+	head, ok := calls[0].(*syntax.CallExpr)
 	if !ok || !isFromCall(head) {
 		if ok && strings.EqualFold(head.Func, "select") {
 			return nil, fmt.Errorf(
@@ -108,7 +108,7 @@ func resolvePipelineCallsWithCount(
 	}
 
 	for _, c := range calls[1:] {
-		call, ok := c.(*ast.CallExpr)
+		call, ok := c.(*syntax.CallExpr)
 		if !ok {
 			return nil, fmt.Errorf(
 				"%w: expected a transform call, got %s",
@@ -183,7 +183,7 @@ func windowNeedsOrder(assigns []ir.Assignment) bool {
 }
 
 func resolveFromWithCount(
-	call *ast.CallExpr,
+	call *syntax.CallExpr,
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
@@ -191,7 +191,7 @@ func resolveFromWithCount(
 	if len(call.Args) != 1 {
 		hint := ""
 		if len(call.Args) > 1 {
-			if id, ok := call.Args[1].Value.(*ast.IdentExpr); ok && !id.Quoted {
+			if id, ok := call.Args[1].Value.(*syntax.IdentExpr); ok && !id.Quoted {
 				switch strings.ToLower(id.Name) {
 				case "where":
 					hint = " (use '| filter ...')"
@@ -226,7 +226,7 @@ func resolveFromWithCount(
 	sourceName := ""
 
 	val := arg.Value
-	if callVal, ok := val.(*ast.CallExpr); ok && env != nil {
+	if callVal, ok := val.(*syntax.CallExpr); ok && env != nil {
 		if _, isUF := env.lookupUserFunc(callVal.Func); isUF {
 			helper := &scope{provider: provider, env: env, inlineCount: inlineCount}
 			expanded, err := helper.expandUserFuncsAST(callVal)
@@ -235,7 +235,7 @@ func resolveFromWithCount(
 			}
 			val = expanded
 		}
-	} else if idVal, ok := val.(*ast.IdentExpr); ok && !idVal.Quoted && env != nil {
+	} else if idVal, ok := val.(*syntax.IdentExpr); ok && !idVal.Quoted && env != nil {
 		if _, isRel := env.relation(idVal.Name); !isRel {
 			if uf, isUF := env.lookupUserFunc(idVal.Name); isUF && len(uf.params) == 0 {
 				helper := &scope{provider: provider, env: env, inlineCount: inlineCount}
@@ -249,7 +249,7 @@ func resolveFromWithCount(
 	}
 
 	switch v := val.(type) {
-	case *ast.ArrayExpr:
+	case *syntax.ArrayExpr:
 		rel, err := resolveRelationWithCount(v.Items, env, inlineCount)
 		if err != nil {
 			return nil, nil, err
@@ -257,7 +257,7 @@ func resolveFromWithCount(
 		p.Relation = rel
 		cols = rel.Columns
 
-	case *ast.CallExpr:
+	case *syntax.CallExpr:
 		inner, err := flattenPipelineExprWithScope(v, &scope{
 			provider:    provider,
 			env:         env,
@@ -273,7 +273,7 @@ func resolveFromWithCount(
 		p.Subquery = sub
 		cols = sub.Columns
 
-	case *ast.IdentExpr:
+	case *syntax.IdentExpr:
 		// A `let`-bound relation shadows a table of the same name when unquoted:
 		// the local binding is inlined as a subquery.
 		if !v.Quoted {
@@ -293,7 +293,7 @@ func resolveFromWithCount(
 		p.SourceSegments = []string{v.Name}
 		sourceName = v.Name
 
-	case *ast.FieldAccessExpr:
+	case *syntax.FieldAccessExpr:
 		p.Source = dottedPath(v)
 		if idents, ok := fieldAccessIdents(v); ok {
 			p.SourceSegments = identsToStrings(idents)
@@ -363,8 +363,8 @@ func enrichColumns(cols []ir.Column, provider SchemaProvider) []ir.Column {
 // flattenPipelineExprWithScope lowers a nested call chain (the result of
 // parsing a parenthesized pipeline such as `from (from x | take 1)` or
 // `from (user_fn 5 | filter id > 0)`) into a flat list of pipeline calls.
-func flattenPipelineExprWithScope(e ast.Expr, s *scope) ([]ast.Expr, error) {
-	if id, ok := e.(*ast.IdentExpr); ok && !id.Quoted && s != nil && s.env != nil {
+func flattenPipelineExprWithScope(e syntax.Expr, s *scope) ([]syntax.Expr, error) {
+	if id, ok := e.(*syntax.IdentExpr); ok && !id.Quoted && s != nil && s.env != nil {
 		if uf, isUF := s.env.lookupUserFunc(id.Name); isUF && len(uf.params) == 0 {
 			expanded, err := s.expandUserFuncsAST(id)
 			if err != nil {
@@ -373,7 +373,7 @@ func flattenPipelineExprWithScope(e ast.Expr, s *scope) ([]ast.Expr, error) {
 			return flattenPipelineExprWithScope(expanded, s)
 		}
 	}
-	call, ok := e.(*ast.CallExpr)
+	call, ok := e.(*syntax.CallExpr)
 	if !ok {
 		return nil, fmt.Errorf(
 			"%w: expected a pipeline, got %s",
@@ -382,7 +382,7 @@ func flattenPipelineExprWithScope(e ast.Expr, s *scope) ([]ast.Expr, error) {
 		)
 	}
 	if isFromCall(call) {
-		return []ast.Expr{call}, nil
+		return []syntax.Expr{call}, nil
 	}
 	if s != nil && s.env != nil {
 		if _, isUF := s.env.lookupUserFunc(call.Func); isUF {
@@ -418,18 +418,18 @@ func flattenPipelineExprWithScope(e ast.Expr, s *scope) ([]ast.Expr, error) {
 }
 
 // isFromCall reports whether call is the `from` transform.
-func isFromCall(call *ast.CallExpr) bool {
+func isFromCall(call *syntax.CallExpr) bool {
 	fn, ok := lookupFunc(call.Func)
 	return ok && fn.Name == "std.from"
 }
 
 // describeExpr returns a short human-readable description of an expression for
 // error messages.
-func describeExpr(e ast.Expr) string {
+func describeExpr(e syntax.Expr) string {
 	switch ex := e.(type) {
-	case *ast.IdentExpr:
+	case *syntax.IdentExpr:
 		return fmt.Sprintf("%q", ex.Name)
-	case *ast.CallExpr:
+	case *syntax.CallExpr:
 		return fmt.Sprintf("call to %q", ex.Func)
 	default:
 		return fmt.Sprintf("%T", e)
@@ -440,11 +440,11 @@ func describeExpr(e ast.Expr) string {
 // an ir.Relation. Rows must be tuples with the same named fields in the same
 // order; field values are resolved against an empty scope, so they may be
 // literals or parameters but not column references.
-func resolveRelationWithCount(rows []ast.Expr, env *Env, inlineCount *int) (*ir.Relation, error) {
+func resolveRelationWithCount(rows []syntax.Expr, env *Env, inlineCount *int) (*ir.Relation, error) {
 	if len(rows) == 0 {
 		return nil, fmt.Errorf("%w: must have at least one row", ErrInvalidRelation)
 	}
-	first, ok := rows[0].(*ast.TupleExpr)
+	first, ok := rows[0].(*syntax.TupleExpr)
 	if !ok {
 		return nil, fmt.Errorf("%w: rows must be tuples, got %T", ErrInvalidRelation, rows[0])
 	}
@@ -459,7 +459,7 @@ func resolveRelationWithCount(rows []ast.Expr, env *Env, inlineCount *int) (*ir.
 	empty := &scope{env: env, inlineCount: inlineCount}
 	out := &ir.Relation{Rows: make([][]ir.Expr, len(rows))}
 	for ri, rowExpr := range rows {
-		tup, ok := rowExpr.(*ast.TupleExpr)
+		tup, ok := rowExpr.(*syntax.TupleExpr)
 		if !ok {
 			return nil, fmt.Errorf("%w: rows must be tuples, got %T", ErrInvalidRelation, rowExpr)
 		}
@@ -502,7 +502,7 @@ func resolveRelationWithCount(rows []ast.Expr, env *Env, inlineCount *int) (*ir.
 
 // ResolveExpr resolves a standalone expression against a column set. It is used
 // for expressions outside a pipeline (e.g. DML assignment values).
-func ResolveExpr(e ast.Expr, cols []ir.Column) (ir.Expr, error) {
+func ResolveExpr(e syntax.Expr, cols []ir.Column) (ir.Expr, error) {
 	s := &scope{columns: cols}
 	return s.resolveExpr(e)
 }
@@ -549,7 +549,7 @@ type scope struct {
 // resolveCallMulti resolves a transform call that may desugar into one or more
 // IR transforms (e.g., composite expressions over aggregates/windows, or
 // multi-step pipeline bodies inside `group`).
-func (s *scope) resolveCallMulti(call *ast.CallExpr) ([]ir.Transform, *scope, error) {
+func (s *scope) resolveCallMulti(call *syntax.CallExpr) ([]ir.Transform, *scope, error) {
 	fn, ok := lookupFunc(call.Func)
 	if !ok {
 		return nil, nil, unknownTransform(call.Func)
@@ -577,7 +577,7 @@ func (s *scope) resolveCallMulti(call *ast.CallExpr) ([]ir.Transform, *scope, er
 }
 
 // resolveCall resolves a single-transform call against the current scope.
-func (s *scope) resolveCall(call *ast.CallExpr) (ir.Transform, *scope, error) {
+func (s *scope) resolveCall(call *syntax.CallExpr) (ir.Transform, *scope, error) {
 	fn, ok := lookupFunc(call.Func)
 	if !ok {
 		return nil, nil, unknownTransform(call.Func)
@@ -610,7 +610,7 @@ func (s *scope) resolveCall(call *ast.CallExpr) (ir.Transform, *scope, error) {
 	}
 }
 
-func (s *scope) resolveFilter(call *ast.CallExpr) (ir.Transform, *scope, error) {
+func (s *scope) resolveFilter(call *syntax.CallExpr) (ir.Transform, *scope, error) {
 	if len(call.Args) != 1 {
 		return nil, nil, fmt.Errorf(
 			"%w: `filter` takes one argument, got %d",
@@ -630,7 +630,7 @@ func (s *scope) resolveFilter(call *ast.CallExpr) (ir.Transform, *scope, error) 
 			badCol,
 		)
 	}
-	if tup, ok := call.Args[0].Value.(*ast.TupleExpr); ok && len(tup.Fields) == 1 && tup.Fields[0].Name != "" {
+	if tup, ok := call.Args[0].Value.(*syntax.TupleExpr); ok && len(tup.Fields) == 1 && tup.Fields[0].Name != "" {
 		return nil, nil, fmt.Errorf(
 			"%w: `filter` expects a boolean predicate, got assignment %q (use '==' for equality)",
 			ErrInvalidArgument,
@@ -644,7 +644,7 @@ func (s *scope) resolveFilter(call *ast.CallExpr) (ir.Transform, *scope, error) 
 	return &ir.Filter{Predicate: pred}, s, nil
 }
 
-func (s *scope) resolveSelect(call *ast.CallExpr) (ir.Transform, *scope, error) {
+func (s *scope) resolveSelect(call *syntax.CallExpr) (ir.Transform, *scope, error) {
 	if len(call.Args) != 1 {
 		return nil, nil, fmt.Errorf(
 			"%w: `select` takes one argument, got %d",
@@ -655,8 +655,8 @@ func (s *scope) resolveSelect(call *ast.CallExpr) (ir.Transform, *scope, error) 
 	arg := call.Args[0]
 
 	// Exclusion form: `select !{ … }` is `!` applied to a tuple of column paths.
-	if un, ok := arg.Value.(*ast.UnaryExpr); ok && un.Op == token.TokenNot {
-		tup, ok := un.Expr.(*ast.TupleExpr)
+	if un, ok := arg.Value.(*syntax.UnaryExpr); ok && un.Op == token.TokenNot {
+		tup, ok := un.Expr.(*syntax.TupleExpr)
 		if !ok {
 			return nil, nil, fmt.Errorf(
 				"%w: `select !` requires a tuple of column names",
@@ -713,7 +713,7 @@ func (s *scope) resolveSelect(call *ast.CallExpr) (ir.Transform, *scope, error) 
 	return &ir.Select{Fields: fields, Names: names, Segments: segsList}, next, nil
 }
 
-func (s *scope) resolveDeriveMulti(call *ast.CallExpr) ([]ir.Transform, *scope, error) {
+func (s *scope) resolveDeriveMulti(call *syntax.CallExpr) ([]ir.Transform, *scope, error) {
 	assigns, err := assignmentsFromArgs(call.Args)
 	if err != nil {
 		return nil, nil, err
@@ -776,7 +776,7 @@ func (s *scope) resolveDeriveMulti(call *ast.CallExpr) ([]ir.Transform, *scope, 
 	return []ir.Transform{&ir.Derive{Assignments: out}}, next, nil
 }
 
-func (s *scope) resolveSort(call *ast.CallExpr) (ir.Transform, *scope, error) {
+func (s *scope) resolveSort(call *syntax.CallExpr) (ir.Transform, *scope, error) {
 	exprs, err := fieldExprs(call.Args)
 	if err != nil {
 		return nil, nil, err
@@ -784,7 +784,7 @@ func (s *scope) resolveSort(call *ast.CallExpr) (ir.Transform, *scope, error) {
 	fields := make([]ir.SortField, len(exprs))
 	for i, e := range exprs {
 		desc := false
-		if un, ok := e.(*ast.UnaryExpr); ok && un.Op == token.TokenMinus {
+		if un, ok := e.(*syntax.UnaryExpr); ok && un.Op == token.TokenMinus {
 			desc = true
 			e = un.Expr
 		}
@@ -797,7 +797,7 @@ func (s *scope) resolveSort(call *ast.CallExpr) (ir.Transform, *scope, error) {
 	return &ir.Sort{Fields: fields}, s, nil
 }
 
-func (s *scope) resolveTake(call *ast.CallExpr) (ir.Transform, *scope, error) {
+func (s *scope) resolveTake(call *syntax.CallExpr) (ir.Transform, *scope, error) {
 	if len(call.Args) != 1 {
 		return nil, nil, fmt.Errorf(
 			"%w: `take` takes one argument, got %d",
@@ -805,7 +805,7 @@ func (s *scope) resolveTake(call *ast.CallExpr) (ir.Transform, *scope, error) {
 			len(call.Args),
 		)
 	}
-	if rng, ok := call.Args[0].Value.(*ast.RangeExpr); ok {
+	if rng, ok := call.Args[0].Value.(*syntax.RangeExpr); ok {
 		t, err := resolveTakeRange(rng, s.env)
 		if err != nil {
 			return nil, nil, err
@@ -821,7 +821,7 @@ func (s *scope) resolveTake(call *ast.CallExpr) (ir.Transform, *scope, error) {
 }
 
 // resolveTakeRange lowers a `take start..end` range into a Take transform.
-func resolveTakeRange(rng *ast.RangeExpr, env *Env) (*ir.Take, error) {
+func resolveTakeRange(rng *syntax.RangeExpr, env *Env) (*ir.Take, error) {
 	if rng.Start == nil && rng.End == nil {
 		return nil, fmt.Errorf("%w: take range must have a start or an end", ErrInvalidArgument)
 	}
@@ -844,9 +844,9 @@ func resolveTakeRange(rng *ast.RangeExpr, env *Env) (*ir.Take, error) {
 }
 
 // resolveTakeBound resolves a `take` bound to an integer expression.
-func resolveTakeBound(e ast.Expr, env *Env) (ir.Expr, error) {
+func resolveTakeBound(e syntax.Expr, env *Env) (ir.Expr, error) {
 	switch ex := e.(type) {
-	case *ast.LiteralExpr:
+	case *syntax.LiteralExpr:
 		lit, err := literal(ex)
 		if err != nil {
 			return nil, err
@@ -858,9 +858,9 @@ func resolveTakeBound(e ast.Expr, env *Env) (ir.Expr, error) {
 			)
 		}
 		return lit, nil
-	case *ast.ParamExpr:
+	case *syntax.ParamExpr:
 		return &ir.Param{Name: ex.Name, Index: ex.Index}, nil
-	case *ast.IdentExpr:
+	case *syntax.IdentExpr:
 		if !ex.Quoted && env != nil {
 			if v, ok := env.scalar(ex.Name); ok {
 				if l, ok := v.(*ir.Literal); ok && l.Type == ir.TypeInt {
@@ -886,22 +886,22 @@ func resolveTakeBound(e ast.Expr, env *Env) (ir.Expr, error) {
 // assignmentsFromArgs extracts the assignments of a `select`/`derive` argument
 // list: a single tuple argument expands to its fields; otherwise each positional
 // argument is one assignment, named by its alias (empty to infer).
-func assignmentsFromArgs(args []ast.CallArg) ([]ast.Assignment, error) {
+func assignmentsFromArgs(args []syntax.CallArg) ([]syntax.Assignment, error) {
 	if len(args) == 1 {
-		if tup, ok := args[0].Value.(*ast.TupleExpr); ok {
-			out := make([]ast.Assignment, len(tup.Fields))
+		if tup, ok := args[0].Value.(*syntax.TupleExpr); ok {
+			out := make([]syntax.Assignment, len(tup.Fields))
 			for i, f := range tup.Fields {
-				out[i] = ast.Assignment(f)
+				out[i] = syntax.Assignment(f)
 			}
 			return out, nil
 		}
 	}
-	out := make([]ast.Assignment, len(args))
+	out := make([]syntax.Assignment, len(args))
 	for i, a := range args {
 		if a.Name != "" {
 			return nil, fmt.Errorf("%w: unexpected named argument %q", ErrInvalidArgument, a.Name)
 		}
-		out[i] = ast.Assignment{Name: a.Alias, Segments: a.AliasSegments, Value: a.Value}
+		out[i] = syntax.Assignment{Name: a.Alias, Segments: a.AliasSegments, Value: a.Value}
 	}
 	return out, nil
 }
@@ -909,17 +909,17 @@ func assignmentsFromArgs(args []ast.CallArg) ([]ast.Assignment, error) {
 // fieldExprs flattens a transform's arguments into a list of field expressions:
 // a single tuple argument expands to its fields; otherwise each positional
 // argument is one field.
-func fieldExprs(args []ast.CallArg) ([]ast.Expr, error) {
+func fieldExprs(args []syntax.CallArg) ([]syntax.Expr, error) {
 	if len(args) == 1 {
-		if tup, ok := args[0].Value.(*ast.TupleExpr); ok {
-			out := make([]ast.Expr, len(tup.Fields))
+		if tup, ok := args[0].Value.(*syntax.TupleExpr); ok {
+			out := make([]syntax.Expr, len(tup.Fields))
 			for i, f := range tup.Fields {
 				out[i] = f.Value
 			}
 			return out, nil
 		}
 	}
-	out := make([]ast.Expr, len(args))
+	out := make([]syntax.Expr, len(args))
 	for i, a := range args {
 		if a.Name != "" {
 			return nil, fmt.Errorf("%w: unexpected named argument %q", ErrInvalidArgument, a.Name)
@@ -930,7 +930,7 @@ func fieldExprs(args []ast.CallArg) ([]ast.Expr, error) {
 }
 
 // exclusionPaths extracts the discrete column segment paths of a `select !{ … }` tuple.
-func exclusionPaths(tup *ast.TupleExpr) ([][]string, error) {
+func exclusionPaths(tup *syntax.TupleExpr) ([][]string, error) {
 	out := make([][]string, len(tup.Fields))
 	for i, f := range tup.Fields {
 		if f.Name != "" {

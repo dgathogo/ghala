@@ -3,8 +3,8 @@ package sema
 import (
 	"testing"
 
-	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // Contract tests for the type registry. It maps PRQL's `std.types` names plus
@@ -47,10 +47,10 @@ func TestLookupType(t *testing.T) {
 func TestResolveTypeName(t *testing.T) {
 	// A named type resolves through the registry; a non-named type expression
 	// (array, tuple, func) has no single front-end type.
-	if got := resolveTypeName(&ast.NamedType{Name: "uuid"}); got != ir.TypeUUID {
+	if got := resolveTypeName(&syntax.NamedType{Name: "uuid"}); got != ir.TypeUUID {
 		t.Errorf("resolveTypeName(uuid) = %v, want uuid", got)
 	}
-	if got := resolveTypeName(&ast.NamedType{Name: "Address"}); got != ir.TypeUnknown {
+	if got := resolveTypeName(&syntax.NamedType{Name: "Address"}); got != ir.TypeUnknown {
 		t.Errorf("resolveTypeName(Address) = %v, want unknown (a declared type)", got)
 	}
 }

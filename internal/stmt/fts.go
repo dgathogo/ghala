@@ -15,7 +15,7 @@ import (
 	"ghala.dev/internal/ftsindex"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -331,7 +331,7 @@ func (st *execState) ftsOnDelete(tbl *catalog.TableDef, rowKey int64) error {
 
 func resolveTextIndexSpec(
 	tbl *catalog.TableDef,
-	s *prql.CreateIndexStmt,
+	s *ir.CreateIndexStmt,
 ) (fts.TokenizerKind, []int, error) {
 	if s.Unique || len(s.Include) > 0 {
 		return "", nil, fmt.Errorf("%w: invalid text index options on %q", catalog.ErrInvalidSchema, s.Name)
@@ -367,7 +367,7 @@ func resolveTextIndexSpec(
 			return "", nil, fmt.Errorf("%w: text index %q column %q not found in %q",
 				catalog.ErrInvalidSchema, s.Name, cName, tbl.Name)
 		}
-		if col.Type != prql.TypeText {
+		if col.Type != ir.TypeText {
 			return "", nil, fmt.Errorf("%w: text index %q column %q has type %s, want text",
 				catalog.ErrInvalidSchema, s.Name, cName, col.Type)
 		}
@@ -394,7 +394,7 @@ func resolveTextIndexSpec(
 func createTextIndexBuiltin(
 	st *execState,
 	tbl *catalog.TableDef,
-	s *prql.CreateIndexStmt,
+	s *ir.CreateIndexStmt,
 ) (page.ID, error) {
 	cat := st.sctx.WCat.Current()
 	if _, _, exists := cat.TextIndex(s.Name); exists {

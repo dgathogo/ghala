@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // Contract: a dotted reference to an enum member carries the member's
@@ -56,7 +56,7 @@ func findEnumRef(t *testing.T, row []ir.Expr) *ir.EnumRef {
 }
 
 func TestEnumRefCarriesDeclaredValue(t *testing.T) {
-	stmt, err := parser.ParseStatement(`insert users [ { id = 1, level = tier.gold } ]`)
+	stmt, err := syntax.ParseStatement(`insert users [ { id = 1, level = tier.gold } ]`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestEnumRefCarriesDeclaredValue(t *testing.T) {
 }
 
 func TestEnumRefUnknownMemberIsHardError(t *testing.T) {
-	stmt, err := parser.ParseStatement(`insert users [ { id = 1, level = tier.platinum } ]`)
+	stmt, err := syntax.ParseStatement(`insert users [ { id = 1, level = tier.platinum } ]`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

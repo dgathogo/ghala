@@ -10,33 +10,33 @@ import (
 	"strings"
 	"time"
 
-	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/syntax"
 	"ghala.dev/internal/prql/token"
 )
 
-func isNullLiteral(e ast.Expr) bool {
-	lit, ok := e.(*ast.LiteralExpr)
+func isNullLiteral(e syntax.Expr) bool {
+	lit, ok := e.(*syntax.LiteralExpr)
 	return ok && lit.Type == token.TokenKeyword && lit.Value == "null"
 }
 
-func dottedPath(fa *ast.FieldAccessExpr) string {
+func dottedPath(fa *syntax.FieldAccessExpr) string {
 	// Dotted paths are shallow, so collect the segments into a stack buffer and
 	// join them root-to-leaf. Only the result string is heap-allocated; a
 	// pathologically deep path falls back to a growing slice.
 	var buf [8]string
 	n := 0
-	var cur ast.Expr = fa
+	var cur syntax.Expr = fa
 	for cur != nil {
 		if n == len(buf) {
 			return dottedPathDeep(fa)
 		}
 		switch e := cur.(type) {
-		case *ast.FieldAccessExpr:
+		case *syntax.FieldAccessExpr:
 			buf[n] = e.Field
 			n++
 			cur = e.Parent
-		case *ast.IdentExpr:
+		case *syntax.IdentExpr:
 			buf[n] = e.Name
 			n++
 			cur = nil
@@ -63,15 +63,15 @@ func dottedPath(fa *ast.FieldAccessExpr) string {
 }
 
 // dottedPathDeep handles paths deeper than dottedPath's stack buffer.
-func dottedPathDeep(fa *ast.FieldAccessExpr) string {
+func dottedPathDeep(fa *syntax.FieldAccessExpr) string {
 	var parts []string
-	var cur ast.Expr = fa
+	var cur syntax.Expr = fa
 	for cur != nil {
 		switch e := cur.(type) {
-		case *ast.FieldAccessExpr:
+		case *syntax.FieldAccessExpr:
 			parts = append(parts, e.Field)
 			cur = e.Parent
-		case *ast.IdentExpr:
+		case *syntax.IdentExpr:
 			parts = append(parts, e.Name)
 			cur = nil
 		default:
@@ -90,29 +90,29 @@ func dottedPathDeep(fa *ast.FieldAccessExpr) string {
 
 // fieldAccessIdents collects discrete identifier segments from root to leaf.
 // It returns false if the root is a non-identifier expression.
-func fieldAccessIdents(fa *ast.FieldAccessExpr) ([]ast.Ident, bool) {
-	var rev []ast.Ident
-	var cur ast.Expr = fa
+func fieldAccessIdents(fa *syntax.FieldAccessExpr) ([]syntax.Ident, bool) {
+	var rev []syntax.Ident
+	var cur syntax.Expr = fa
 	for cur != nil {
 		switch e := cur.(type) {
-		case *ast.FieldAccessExpr:
-			rev = append(rev, ast.Ident{Name: e.Field, Quoted: e.Quoted})
+		case *syntax.FieldAccessExpr:
+			rev = append(rev, syntax.Ident{Name: e.Field, Quoted: e.Quoted})
 			cur = e.Parent
-		case *ast.IdentExpr:
-			rev = append(rev, ast.Ident{Name: e.Name, Quoted: e.Quoted})
+		case *syntax.IdentExpr:
+			rev = append(rev, syntax.Ident{Name: e.Name, Quoted: e.Quoted})
 			cur = nil
 		default:
 			return nil, false
 		}
 	}
-	out := make([]ast.Ident, len(rev))
+	out := make([]syntax.Ident, len(rev))
 	for i := range rev {
 		out[i] = rev[len(rev)-1-i]
 	}
 	return out, true
 }
 
-func identsToStrings(idents []ast.Ident) []string {
+func identsToStrings(idents []syntax.Ident) []string {
 	if len(idents) == 0 {
 		return nil
 	}
@@ -123,22 +123,22 @@ func identsToStrings(idents []ast.Ident) []string {
 	return out
 }
 
-func exprIdents(e ast.Expr) ([]ast.Ident, bool) {
+func exprIdents(e syntax.Expr) ([]syntax.Ident, bool) {
 	switch ex := e.(type) {
-	case *ast.IdentExpr:
-		return []ast.Ident{{Name: ex.Name, Quoted: ex.Quoted}}, true
-	case *ast.FieldAccessExpr:
+	case *syntax.IdentExpr:
+		return []syntax.Ident{{Name: ex.Name, Quoted: ex.Quoted}}, true
+	case *syntax.FieldAccessExpr:
 		return fieldAccessIdents(ex)
 	default:
 		return nil, false
 	}
 }
 
-func exprName(e ast.Expr) (string, error) {
+func exprName(e syntax.Expr) (string, error) {
 	switch ex := e.(type) {
-	case *ast.IdentExpr:
+	case *syntax.IdentExpr:
 		return ex.Name, nil
-	case *ast.FieldAccessExpr:
+	case *syntax.FieldAccessExpr:
 		return dottedPath(ex), nil
 	default:
 		return "", fmt.Errorf("%w: cannot determine a name for %T", ErrInvalidArgument, e)
@@ -147,7 +147,7 @@ func exprName(e ast.Expr) (string, error) {
 
 // inferName derives an output column name for a select field, stripping a
 // leading source qualifier so `e.first_name` names the column `first_name`.
-func (s *scope) inferName(e ast.Expr) (string, error) {
+func (s *scope) inferName(e syntax.Expr) (string, error) {
 	name, err := exprName(e)
 	if err != nil {
 		return "", err
@@ -168,7 +168,7 @@ func (s *scope) inferName(e ast.Expr) (string, error) {
 
 // inferSegments derives discrete output column segments for an unaliased
 // select/derive field, stripping a leading source qualifier when present.
-func (s *scope) inferSegments(e ast.Expr, fallbackName string) []string {
+func (s *scope) inferSegments(e syntax.Expr, fallbackName string) []string {
 	if idents, ok := exprIdents(e); ok && len(idents) > 0 {
 		if s.source != "" && len(idents) > 1 && strings.EqualFold(idents[0].Name, s.source) {
 			return identsToStrings(idents[1:])
@@ -185,7 +185,7 @@ func joinStrings(segs []string) string {
 	return strings.Join(segs, ".")
 }
 
-func literal(lit *ast.LiteralExpr) (ir.Expr, error) {
+func literal(lit *syntax.LiteralExpr) (ir.Expr, error) {
 	switch lit.Type {
 	case token.TokenNumber:
 		return numberLiteral(lit.Value)

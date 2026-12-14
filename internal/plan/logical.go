@@ -4,12 +4,12 @@ import (
 	"slices"
 
 	"ghala.dev/internal/catalog"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 )
 
 // LogicalNode is a relational algebra node in the unoptimized or optimized logical plan.
 type LogicalNode interface {
-	Schema() []prql.Column
+	Schema() []ir.Column
 	Children() []LogicalNode
 	logicalNode()
 }
@@ -18,11 +18,11 @@ type LogicalNode interface {
 type LogicalScan struct {
 	Table         *catalog.TableDef
 	Alias         string
-	Columns       []prql.Column
+	Columns       []ir.Column
 	ProjectedCols []uint16
 }
 
-func (n *LogicalScan) Schema() []prql.Column   { return n.Columns }
+func (n *LogicalScan) Schema() []ir.Column     { return n.Columns }
 func (n *LogicalScan) Children() []LogicalNode { return nil }
 func (*LogicalScan) logicalNode()              {}
 
@@ -30,54 +30,54 @@ func (*LogicalScan) logicalNode()              {}
 type LogicalVirtualScan struct {
 	VirtualTable  *catalog.VirtualTableDef
 	Alias         string
-	Columns       []prql.Column
+	Columns       []ir.Column
 	ProjectedCols []uint16
 }
 
-func (n *LogicalVirtualScan) Schema() []prql.Column   { return n.Columns }
+func (n *LogicalVirtualScan) Schema() []ir.Column     { return n.Columns }
 func (n *LogicalVirtualScan) Children() []LogicalNode { return nil }
 func (*LogicalVirtualScan) logicalNode()              {}
 
 // LogicalValues produces rows from an inline relation literal.
 type LogicalValues struct {
-	Columns       []prql.Column
-	Rows          [][]prql.Expr
+	Columns       []ir.Column
+	Rows          [][]ir.Expr
 	ProjectedCols []uint16
 }
 
-func (n *LogicalValues) Schema() []prql.Column   { return n.Columns }
+func (n *LogicalValues) Schema() []ir.Column     { return n.Columns }
 func (n *LogicalValues) Children() []LogicalNode { return nil }
 func (*LogicalValues) logicalNode()              {}
 
 // LogicalFilter keeps rows matching Predicate.
 type LogicalFilter struct {
 	Input     LogicalNode
-	Predicate prql.Expr
+	Predicate ir.Expr
 }
 
-func (n *LogicalFilter) Schema() []prql.Column   { return n.Input.Schema() }
+func (n *LogicalFilter) Schema() []ir.Column     { return n.Input.Schema() }
 func (n *LogicalFilter) Children() []LogicalNode { return []LogicalNode{n.Input} }
 func (*LogicalFilter) logicalNode()              {}
 
 // LogicalProject evaluates Exprs to produce a new schema.
 type LogicalProject struct {
 	Input   LogicalNode
-	Columns []prql.Column
-	Exprs   []prql.Expr
+	Columns []ir.Column
+	Exprs   []ir.Expr
 	Names   []string
 }
 
-func (n *LogicalProject) Schema() []prql.Column   { return n.Columns }
+func (n *LogicalProject) Schema() []ir.Column     { return n.Columns }
 func (n *LogicalProject) Children() []LogicalNode { return []LogicalNode{n.Input} }
 func (*LogicalProject) logicalNode()              {}
 
 // LogicalSort orders input rows by OrderBy.
 type LogicalSort struct {
 	Input   LogicalNode
-	OrderBy []prql.SortField
+	OrderBy []ir.SortField
 }
 
-func (n *LogicalSort) Schema() []prql.Column   { return n.Input.Schema() }
+func (n *LogicalSort) Schema() []ir.Column     { return n.Input.Schema() }
 func (n *LogicalSort) Children() []LogicalNode { return []LogicalNode{n.Input} }
 func (*LogicalSort) logicalNode()              {}
 
@@ -87,20 +87,20 @@ type LogicalLimit struct {
 	Offset    int64
 	Limit     int64
 	HasLimit  bool
-	StartExpr prql.Expr
-	EndExpr   prql.Expr
+	StartExpr ir.Expr
+	EndExpr   ir.Expr
 }
 
-func (n *LogicalLimit) Schema() []prql.Column   { return n.Input.Schema() }
+func (n *LogicalLimit) Schema() []ir.Column     { return n.Input.Schema() }
 func (n *LogicalLimit) Children() []LogicalNode { return []LogicalNode{n.Input} }
 func (*LogicalLimit) logicalNode()              {}
 
 // LogicalEmpty represents a relation statically proven to produce zero rows.
 type LogicalEmpty struct {
-	Columns []prql.Column
+	Columns []ir.Column
 }
 
-func (n *LogicalEmpty) Schema() []prql.Column   { return n.Columns }
+func (n *LogicalEmpty) Schema() []ir.Column     { return n.Columns }
 func (n *LogicalEmpty) Children() []LogicalNode { return nil }
 func (*LogicalEmpty) logicalNode()              {}
 
@@ -109,12 +109,12 @@ type LogicalJoin struct {
 	Left      LogicalNode
 	Right     LogicalNode
 	Side      string
-	On        prql.Expr
-	Columns   []prql.Column
-	RightCols []prql.Column
+	On        ir.Expr
+	Columns   []ir.Column
+	RightCols []ir.Column
 }
 
-func (n *LogicalJoin) Schema() []prql.Column   { return n.Columns }
+func (n *LogicalJoin) Schema() []ir.Column     { return n.Columns }
 func (n *LogicalJoin) Children() []LogicalNode { return []LogicalNode{n.Left, n.Right} }
 func (*LogicalJoin) logicalNode()              {}
 
@@ -124,24 +124,24 @@ type AggregateCall struct {
 	Name     string
 	Segments []string
 	Func     string
-	Args     []prql.CallArg
-	Type     prql.Type
+	Args     []ir.CallArg
+	Type     ir.Type
 	TypeName string
 	EnumID   int
-	Fields   []prql.Column
+	Fields   []ir.Column
 }
 
 // LogicalAggregate groups Child by GroupKeys (empty for scalar aggregation),
 // evaluates Aggs, and evaluates PostExprs into OutputCols.
 type LogicalAggregate struct {
 	Child      LogicalNode
-	GroupKeys  []prql.Assignment
+	GroupKeys  []ir.Assignment
 	Aggs       []AggregateCall
-	PostExprs  []prql.Expr
-	OutputCols []prql.Column
+	PostExprs  []ir.Expr
+	OutputCols []ir.Column
 }
 
-func (n *LogicalAggregate) Schema() []prql.Column   { return n.OutputCols }
+func (n *LogicalAggregate) Schema() []ir.Column     { return n.OutputCols }
 func (n *LogicalAggregate) Children() []LogicalNode { return []LogicalNode{n.Child} }
 func (*LogicalAggregate) logicalNode()              {}
 
@@ -150,36 +150,36 @@ type WindowCall struct {
 	Name     string
 	Segments []string
 	Func     string
-	Args     []prql.CallArg
-	Type     prql.Type
+	Args     []ir.CallArg
+	Type     ir.Type
 	TypeName string
 	EnumID   int
-	Fields   []prql.Column
+	Fields   []ir.Column
 }
 
 // WindowOutput maps one output column of LogicalWindow / PhysicalWindow to either
 // a pass-through child column (InputCol >= 0), a computed window call (CallIdx >= 0),
 // or a pure scalar expression over the child row (ScalarExpr != nil).
 type WindowOutput struct {
-	Column     prql.Column
+	Column     ir.Column
 	InputCol   int
 	CallIdx    int
-	ScalarExpr prql.Expr
+	ScalarExpr ir.Expr
 }
 
 // LogicalWindow partitions Child by PartitionKeys, orders each partition by OrderBy,
 // and computes window Calls and Outputs under optional Frame.
 type LogicalWindow struct {
 	Child         LogicalNode
-	PartitionKeys []prql.Assignment
-	OrderBy       []prql.SortField
-	Frame         *prql.WindowFrame
+	PartitionKeys []ir.Assignment
+	OrderBy       []ir.SortField
+	Frame         *ir.WindowFrame
 	Calls         []WindowCall
 	Outputs       []WindowOutput
-	OutputCols    []prql.Column
+	OutputCols    []ir.Column
 }
 
-func (n *LogicalWindow) Schema() []prql.Column   { return n.OutputCols }
+func (n *LogicalWindow) Schema() []ir.Column     { return n.OutputCols }
 func (n *LogicalWindow) Children() []LogicalNode { return []LogicalNode{n.Child} }
 func (*LogicalWindow) logicalNode()              {}
 
@@ -191,25 +191,25 @@ type LogicalSetOp struct {
 	Right    LogicalNode
 	LeftMap  []int
 	RightMap []int
-	Columns  []prql.Column
+	Columns  []ir.Column
 }
 
-func (n *LogicalSetOp) Schema() []prql.Column   { return n.Columns }
+func (n *LogicalSetOp) Schema() []ir.Column     { return n.Columns }
 func (n *LogicalSetOp) Children() []LogicalNode { return []LogicalNode{n.Left, n.Right} }
 func (*LogicalSetOp) logicalNode()              {}
 
-func cloneColumns(cols []prql.Column) []prql.Column {
+func cloneColumns(cols []ir.Column) []ir.Column {
 	if len(cols) == 0 {
 		return nil
 	}
-	out := make([]prql.Column, len(cols))
+	out := make([]ir.Column, len(cols))
 	for i, c := range cols {
 		out[i] = cloneColumn(c)
 	}
 	return out
 }
 
-func cloneColumn(c prql.Column) prql.Column {
+func cloneColumn(c ir.Column) ir.Column {
 	out := c
 	out.Segments = slices.Clone(c.Segments)
 	out.Fields = cloneColumns(c.Fields)

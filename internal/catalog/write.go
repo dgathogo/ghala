@@ -13,6 +13,7 @@ import (
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -307,7 +308,7 @@ func (w *WriteCatalog) ReleaseSavepoint(name string) error {
 }
 
 // CreateEnum validates and creates a new enum type in sys_schema.
-func (w *WriteCatalog) CreateEnum(ctx context.Context, stmt *prql.CreateEnumStmt) (*EnumDef, error) {
+func (w *WriteCatalog) CreateEnum(ctx context.Context, stmt *ir.CreateEnumStmt) (*EnumDef, error) {
 	if err := w.checkActive(ctx); err != nil {
 		return nil, err
 	}
@@ -406,14 +407,14 @@ func (w *WriteCatalog) DropEnum(ctx context.Context, name string, ifExists bool)
 func checkEnumDependencies(cat *Catalog, e *EnumDef) error {
 	for _, d := range cat.Types() {
 		for _, f := range d.Fields {
-			if f.Type == prql.TypeEnum && strings.EqualFold(f.TypeName, e.Name) {
+			if f.Type == ir.TypeEnum && strings.EqualFold(f.TypeName, e.Name) {
 				return fmt.Errorf("%w: enum %q is used by composite type %s.%s", ErrDependency, e.Name, d.Name, f.Name)
 			}
 		}
 	}
 	for _, tbl := range cat.Tables() {
 		for _, col := range tbl.Columns {
-			if col.Type == prql.TypeEnum && strings.EqualFold(col.TypeName, e.Name) {
+			if col.Type == ir.TypeEnum && strings.EqualFold(col.TypeName, e.Name) {
 				return fmt.Errorf("%w: enum %q is used by column %s.%s", ErrDependency, e.Name, tbl.Name, col.Name)
 			}
 			if col.HasDefault {
@@ -449,7 +450,7 @@ func checkEnumDependencies(cat *Catalog, e *EnumDef) error {
 }
 
 // CreateType validates and creates a new composite type in sys_schema.
-func (w *WriteCatalog) CreateType(ctx context.Context, stmt *prql.CreateTypeStmt) (*CompositeDef, error) {
+func (w *WriteCatalog) CreateType(ctx context.Context, stmt *ir.CreateTypeStmt) (*CompositeDef, error) {
 	if err := w.checkActive(ctx); err != nil {
 		return nil, err
 	}
@@ -533,7 +534,7 @@ func (w *WriteCatalog) DropType(ctx context.Context, name string, ifExists bool)
 			continue
 		}
 		for _, f := range other.Fields {
-			if f.Type == prql.TypeComposite && strings.EqualFold(f.TypeName, typ.Name) {
+			if f.Type == ir.TypeComposite && strings.EqualFold(f.TypeName, typ.Name) {
 				return fmt.Errorf("%w: type %q is used by composite type %s.%s",
 					ErrDependency, typ.Name, other.Name, f.Name)
 			}
@@ -541,7 +542,7 @@ func (w *WriteCatalog) DropType(ctx context.Context, name string, ifExists bool)
 	}
 	for _, tbl := range w.staged.Tables() {
 		for _, col := range tbl.Columns {
-			if col.Type == prql.TypeComposite && strings.EqualFold(col.TypeName, typ.Name) {
+			if col.Type == ir.TypeComposite && strings.EqualFold(col.TypeName, typ.Name) {
 				return fmt.Errorf("%w: type %q is used by column %s.%s",
 					ErrDependency, typ.Name, tbl.Name, col.Name)
 			}
@@ -549,7 +550,7 @@ func (w *WriteCatalog) DropType(ctx context.Context, name string, ifExists bool)
 	}
 	for _, v := range w.staged.Views() {
 		for _, vc := range v.Columns {
-			if vc.Type == prql.TypeComposite && strings.EqualFold(vc.TypeName, typ.Name) {
+			if vc.Type == ir.TypeComposite && strings.EqualFold(vc.TypeName, typ.Name) {
 				return fmt.Errorf("%w: type %q is used by view %q", ErrDependency, typ.Name, v.Name)
 			}
 		}
@@ -570,7 +571,7 @@ func (w *WriteCatalog) DropType(ctx context.Context, name string, ifExists bool)
 }
 
 // CreateTable validates and creates a new table and its backing B+Trees in sys_schema.
-func (w *WriteCatalog) CreateTable(ctx context.Context, stmt *prql.CreateTableStmt) (*TableDef, error) {
+func (w *WriteCatalog) CreateTable(ctx context.Context, stmt *ir.CreateTableStmt) (*TableDef, error) {
 	if err := w.checkActive(ctx); err != nil {
 		return nil, err
 	}
@@ -638,7 +639,7 @@ func (w *WriteCatalog) CreateTable(ctx context.Context, stmt *prql.CreateTableSt
 	return committed.tables[strings.ToLower(tblDef.Name)], nil
 }
 
-func (w *WriteCatalog) prepareNewTableDef(stmt *prql.CreateTableStmt) (TableDef, error) {
+func (w *WriteCatalog) prepareNewTableDef(stmt *ir.CreateTableStmt) (TableDef, error) {
 	cols := make([]ColumnDef, len(stmt.Columns))
 	colIdxByName := make(map[string]int, len(stmt.Columns))
 	var pkCols []string
@@ -701,7 +702,7 @@ func (w *WriteCatalog) prepareNewTableDef(stmt *prql.CreateTableStmt) (TableDef,
 	clusteredPK := false
 	if len(pkCols) == 1 {
 		idx := colIdxByName[strings.ToLower(pkCols[0])]
-		clusteredPK = cols[idx].Type == prql.TypeInt
+		clusteredPK = cols[idx].Type == ir.TypeInt
 	}
 
 	tbl := TableDef{
@@ -728,7 +729,7 @@ func (w *WriteCatalog) prepareNewTableDef(stmt *prql.CreateTableStmt) (TableDef,
 func (w *WriteCatalog) prepareColumnDef(
 	tableName string,
 	colID uint32,
-	c prql.ColumnDef,
+	c ir.ColumnDef,
 ) (ColumnDef, *ForeignKeyDef, error) {
 	typ, typeName, enumID, ready, err := resolveTypeRef(w.staged, c.Type, c.TypeName)
 	if err != nil || !ready {
@@ -740,10 +741,10 @@ func (w *WriteCatalog) prepareColumnDef(
 
 	nullable := !c.NotNull && !c.PrimaryKey
 	var defText string
-	var defExpr prql.Expr
+	var defExpr ir.Expr
 	hasDef := c.Default != nil
 	if hasDef {
-		defText, err = prql.FormatExpr(c.Default)
+		defText, err = ir.FormatExpr(c.Default)
 		if err != nil {
 			return ColumnDef{}, nil, fmt.Errorf("%w: %s.%s default: %w", ErrInvalidSchema, tableName, c.Name, err)
 		}
@@ -755,7 +756,7 @@ func (w *WriteCatalog) prepareColumnDef(
 			return ColumnDef{}, nil, fmt.Errorf("%w: %s.%s default: %w", ErrInvalidSchema, tableName, c.Name, err)
 		}
 		if !nullable {
-			if lit, isLit := defExpr.(*prql.Literal); isLit && (lit.Type == prql.TypeNull || lit.Value == nil) {
+			if lit, isLit := defExpr.(*ir.Literal); isLit && (lit.Type == ir.TypeNull || lit.Value == nil) {
 				return ColumnDef{}, nil, fmt.Errorf("%w: non-nullable column %s.%s cannot default to null",
 					ErrInvalidSchema, tableName, c.Name)
 			}
@@ -878,7 +879,7 @@ func allocateUniqueIndexName(used map[string]struct{}, base string) string {
 func (w *WriteCatalog) AddColumn(
 	ctx context.Context,
 	table string,
-	colStmt *prql.ColumnDef,
+	colStmt *ir.ColumnDef,
 	initialDefault record.Value,
 ) (*TableDef, error) {
 	if err := w.checkActive(ctx); err != nil {
@@ -1331,7 +1332,7 @@ func (w *WriteCatalog) classifyRenameColumnBuildError(tableName, oldCol, newCol 
 		}) {
 			continue
 		}
-		ddlSrc := fmt.Sprintf("create view %s = (%s)", prql.FormatIdent(v.Name), v.CanonicalQuery)
+		ddlSrc := fmt.Sprintf("create view %s = (%s)", ir.FormatIdent(v.Name), v.CanonicalQuery)
 		if _, err := prql.Compile(ddlSrc, noViewCat); err != nil {
 			return fmt.Errorf("%w: column %s.%s rename breaks dependent view %q: %w",
 				ErrDependency, tableName, oldCol, v.Name, buildErr)
@@ -1520,7 +1521,7 @@ func (w *WriteCatalog) DropTable(ctx context.Context, name string, ifExists bool
 }
 
 // CreateIndex validates and creates a secondary or unique B+Tree index.
-func (w *WriteCatalog) CreateIndex(ctx context.Context, stmt *prql.CreateIndexStmt) (*IndexDef, error) {
+func (w *WriteCatalog) CreateIndex(ctx context.Context, stmt *ir.CreateIndexStmt) (*IndexDef, error) {
 	if err := w.checkActive(ctx); err != nil {
 		return nil, err
 	}
@@ -1611,7 +1612,7 @@ func (w *WriteCatalog) CreateIndex(ctx context.Context, stmt *prql.CreateIndexSt
 	return committed.indexes[strings.ToLower(stmt.Name)].idx, nil
 }
 
-func (w *WriteCatalog) prepareIndexKeys(tbl *TableDef, stmt *prql.CreateIndexStmt) ([]IndexKeyDef, error) {
+func (w *WriteCatalog) prepareIndexKeys(tbl *TableDef, stmt *ir.CreateIndexStmt) ([]IndexKeyDef, error) {
 	rawKeys := stmt.Keys
 	if len(rawKeys) == 0 || len(rawKeys) > prql.MaxIndexKeys {
 		return nil, fmt.Errorf("%w: index %q key count %d", ErrInvalidSchema, stmt.Name, len(rawKeys))
@@ -1628,7 +1629,7 @@ func (w *WriteCatalog) prepareIndexKeys(tbl *TableDef, stmt *prql.CreateIndexStm
 				}
 				if exprText == "" {
 					var err error
-					exprText, err = prql.FormatExpr(expr)
+					exprText, err = ir.FormatExpr(expr)
 					if err != nil {
 						return nil, fmt.Errorf("%w: index %q expression key: %w", ErrInvalidSchema, stmt.Name, err)
 					}
@@ -1642,7 +1643,7 @@ func (w *WriteCatalog) prepareIndexKeys(tbl *TableDef, stmt *prql.CreateIndexStm
 				return nil, fmt.Errorf("%w: index %q expression key: %w", ErrInvalidSchema, stmt.Name, err)
 			}
 			typ := exprResultType(compiled)
-			if typ != prql.TypeUnknown {
+			if typ != ir.TypeUnknown {
 				recType, ok := prqlTypeToRecordType(typ)
 				if !ok || !recType.KeyOrderable() {
 					return nil, fmt.Errorf("%w: index %q expression key returns non-orderable type %s",
@@ -1671,7 +1672,7 @@ func (w *WriteCatalog) prepareIndexKeys(tbl *TableDef, stmt *prql.CreateIndexStm
 // CreateTextIndex validates and registers a full-text index with the supplied root page ID.
 func (w *WriteCatalog) CreateTextIndex(
 	ctx context.Context,
-	stmt *prql.CreateIndexStmt,
+	stmt *ir.CreateIndexStmt,
 	rootPageID page.ID,
 ) (*TextIndexDef, error) {
 	if err := w.checkActive(ctx); err != nil {
@@ -1725,7 +1726,7 @@ func (w *WriteCatalog) CreateTextIndex(
 			return nil, fmt.Errorf("%w: text index %q column %q not found in %q",
 				ErrInvalidSchema, stmt.Name, cName, tbl.Name)
 		}
-		if col.Type != prql.TypeText {
+		if col.Type != ir.TypeText {
 			return nil, fmt.Errorf("%w: text index %q column %q has type %s, want text",
 				ErrInvalidSchema, stmt.Name, cName, col.Type)
 		}
@@ -1922,7 +1923,7 @@ func copyCatalogToBuilderWithoutIndex(
 }
 
 // CreateView validates and creates or replaces a persistent PRQL view.
-func (w *WriteCatalog) CreateView(ctx context.Context, stmt *prql.CreateViewStmt) (*ViewDef, error) {
+func (w *WriteCatalog) CreateView(ctx context.Context, stmt *ir.CreateViewStmt) (*ViewDef, error) {
 	if err := w.checkActive(ctx); err != nil {
 		return nil, err
 	}
@@ -1952,7 +1953,7 @@ func (w *WriteCatalog) CreateView(ctx context.Context, stmt *prql.CreateViewStmt
 
 	// Compile against a view provider excluding stmt.Name so direct self-cycles fail immediately.
 	compileProvider := catalogWithoutView(w.staged, stmt.Name)
-	ddlSrc := fmt.Sprintf("create view %s = (%s)", prql.FormatIdent(stmt.Name), stmt.CanonicalQuery)
+	ddlSrc := fmt.Sprintf("create view %s = (%s)", ir.FormatIdent(stmt.Name), stmt.CanonicalQuery)
 	stmts, err := prql.Compile(ddlSrc, compileProvider)
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid view %q: %w", ErrInvalidSchema, stmt.Name, err)
@@ -1960,7 +1961,7 @@ func (w *WriteCatalog) CreateView(ctx context.Context, stmt *prql.CreateViewStmt
 	if len(stmts) != 1 {
 		return nil, fmt.Errorf("%w: view %q compiled to %d statements", ErrInvalidSchema, stmt.Name, len(stmts))
 	}
-	cv, ok := stmts[0].(*prql.CreateViewStmt)
+	cv, ok := stmts[0].(*ir.CreateViewStmt)
 	if !ok || cv.Pipeline == nil {
 		return nil, fmt.Errorf("%w: view %q did not lower to CreateViewStmt", ErrInvalidSchema, stmt.Name)
 	}
@@ -2402,7 +2403,7 @@ type probeSchemaProvider struct {
 	omitView    string
 }
 
-func (p *probeSchemaProvider) Schema(name string) ([]prql.Column, error) {
+func (p *probeSchemaProvider) Schema(name string) ([]ir.Column, error) {
 	if p.overrideTbl != nil && strings.EqualFold(name, p.overrideTbl.Name) {
 		return p.base.tablePRQLColumns(p.overrideTbl), nil
 	}
@@ -2416,11 +2417,11 @@ func (p *probeSchemaProvider) UniqueConstraints(table string) ([][]string, bool)
 	return p.base.UniqueConstraints(table)
 }
 
-func (p *probeSchemaProvider) Enum(name string) (prql.EnumType, bool) {
+func (p *probeSchemaProvider) Enum(name string) (ir.EnumType, bool) {
 	return p.base.Enum(name)
 }
 
-func (p *probeSchemaProvider) Composite(name string) ([]prql.Column, bool) {
+func (p *probeSchemaProvider) Composite(name string) ([]ir.Column, bool) {
 	return p.base.Composite(name)
 }
 
@@ -2552,9 +2553,9 @@ func validateProbeCheckExpr(
 		if typeName == "" {
 			typeName = c.Type.String()
 		}
-		b.WriteString(prql.FormatIdent(c.Name))
+		b.WriteString(ir.FormatIdent(c.Name))
 		b.WriteString(" = ")
-		b.WriteString(prql.FormatIdent(typeName))
+		b.WriteString(ir.FormatIdent(typeName))
 		if i == targetIdx {
 			b.WriteString(" check (")
 			b.WriteString(col.CheckText)
@@ -2569,14 +2570,14 @@ func validateProbeCheckExpr(
 	if len(stmts) != 1 {
 		return "", fmt.Errorf("invalid check expression %q", col.CheckText)
 	}
-	ct, ok := stmts[0].(*prql.CreateTableStmt)
+	ct, ok := stmts[0].(*ir.CreateTableStmt)
 	if !ok || targetIdx >= len(ct.Columns) {
 		return "", fmt.Errorf("invalid check expression %q", col.CheckText)
 	}
 	norm := ct.Columns[targetIdx].CheckText
 
 	// 2. Compile as a filter predicate against probe to enforce purity (no aggregates/windows/subqueries/params).
-	filterSrc := fmt.Sprintf("from %s | filter (%s)", prql.FormatIdent(tbl.Name), norm)
+	filterSrc := fmt.Sprintf("from %s | filter (%s)", ir.FormatIdent(tbl.Name), norm)
 	pl, err := prql.CompileQuery(filterSrc, probe)
 	if err != nil {
 		return "", fmt.Errorf("invalid check expression %q: %w", col.CheckText, err)
@@ -2584,7 +2585,7 @@ func validateProbeCheckExpr(
 	if len(pl.Transforms) != 1 {
 		return "", fmt.Errorf("invalid check expression %q", col.CheckText)
 	}
-	flt, ok := pl.Transforms[0].(*prql.Filter)
+	flt, ok := pl.Transforms[0].(*ir.Filter)
 	if !ok || flt.Predicate == nil {
 		return "", fmt.Errorf("invalid check expression %q", col.CheckText)
 	}
@@ -2631,22 +2632,22 @@ var disallowedPureExprFuncs = map[string]struct{}{
 	"std.from_csv":       {},
 }
 
-func validateExprPurity(expr prql.Expr, allowColumns, allowNonDet bool) error {
+func validateExprPurity(expr ir.Expr, allowColumns, allowNonDet bool) error {
 	var err error
-	walkExpr(expr, func(node prql.Expr) bool {
+	walkExpr(expr, func(node ir.Expr) bool {
 		switch ex := node.(type) {
-		case *prql.Param:
+		case *ir.Param:
 			err = errors.New("expression cannot contain bound parameters")
 			return false
-		case *prql.RowRef, *prql.ExcludedRef:
+		case *ir.RowRef, *ir.ExcludedRef:
 			err = errors.New("expression cannot reference whole rows")
 			return false
-		case *prql.ColumnRef:
+		case *ir.ColumnRef:
 			if !allowColumns {
 				err = errors.New("expression cannot reference columns")
 				return false
 			}
-		case *prql.Call:
+		case *ir.Call:
 			if _, bad := disallowedPureExprFuncs[ex.Func]; bad {
 				err = fmt.Errorf("expression cannot contain aggregate, window, or transform function %q", ex.Func)
 				return false
@@ -2661,7 +2662,7 @@ func validateExprPurity(expr prql.Expr, allowColumns, allowNonDet bool) error {
 	return err
 }
 
-func walkExpr(expr prql.Expr, visit func(prql.Expr) bool) bool {
+func walkExpr(expr ir.Expr, visit func(ir.Expr) bool) bool {
 	if expr == nil {
 		return true
 	}
@@ -2669,39 +2670,39 @@ func walkExpr(expr prql.Expr, visit func(prql.Expr) bool) bool {
 		return false
 	}
 	switch ex := expr.(type) {
-	case *prql.Unary:
+	case *ir.Unary:
 		return walkExpr(ex.Expr, visit)
-	case *prql.Binary:
+	case *ir.Binary:
 		return walkExpr(ex.Left, visit) && walkExpr(ex.Right, visit)
-	case *prql.IsNull:
+	case *ir.IsNull:
 		return walkExpr(ex.Expr, visit)
-	case *prql.Call:
+	case *ir.Call:
 		for _, a := range ex.Args {
 			if !walkExpr(a.Value, visit) {
 				return false
 			}
 		}
-	case *prql.FString:
+	case *ir.FString:
 		for _, p := range ex.Parts {
 			if !walkExpr(p.Expr, visit) {
 				return false
 			}
 		}
-	case *prql.Array:
+	case *ir.Array:
 		for _, it := range ex.Items {
 			if !walkExpr(it, visit) {
 				return false
 			}
 		}
-	case *prql.Tuple:
+	case *ir.Tuple:
 		for _, f := range ex.Fields {
 			if !walkExpr(f.Value, visit) {
 				return false
 			}
 		}
-	case *prql.Range:
+	case *ir.Range:
 		return walkExpr(ex.Start, visit) && walkExpr(ex.End, visit)
-	case *prql.Case:
+	case *ir.Case:
 		for _, br := range ex.Branches {
 			if !walkExpr(br.Condition, visit) || !walkExpr(br.Value, visit) {
 				return false
@@ -2711,49 +2712,49 @@ func walkExpr(expr prql.Expr, visit func(prql.Expr) bool) bool {
 	return true
 }
 
-func exprResultType(expr prql.Expr) prql.Type {
+func exprResultType(expr ir.Expr) ir.Type {
 	switch ex := expr.(type) {
-	case *prql.Literal:
+	case *ir.Literal:
 		return ex.Type
-	case *prql.BlobLit:
+	case *ir.BlobLit:
 		return ex.Type
-	case *prql.ColumnRef:
+	case *ir.ColumnRef:
 		return ex.Type
-	case *prql.ExcludedRef:
+	case *ir.ExcludedRef:
 		return ex.Type
-	case *prql.Param:
+	case *ir.Param:
 		return ex.Type
-	case *prql.Unary:
+	case *ir.Unary:
 		return ex.Type
-	case *prql.Binary:
+	case *ir.Binary:
 		return ex.Type
-	case *prql.IsNull:
-		return prql.TypeBool
-	case *prql.Call:
+	case *ir.IsNull:
+		return ir.TypeBool
+	case *ir.Call:
 		return ex.Type
-	case *prql.FString:
+	case *ir.FString:
 		return ex.Type
-	case *prql.Array:
+	case *ir.Array:
 		return ex.Type
-	case *prql.Tuple:
+	case *ir.Tuple:
 		return ex.Type
-	case *prql.Range:
+	case *ir.Range:
 		return ex.Type
-	case *prql.RowRef:
+	case *ir.RowRef:
 		return ex.Type
-	case *prql.EnumRef:
+	case *ir.EnumRef:
 		return ex.Type
-	case *prql.Case:
+	case *ir.Case:
 		return ex.Type
 	default:
-		return prql.TypeUnknown
+		return ir.TypeUnknown
 	}
 }
 
-func exprReferencesEnum(expr prql.Expr, e *EnumDef) bool {
+func exprReferencesEnum(expr ir.Expr, e *EnumDef) bool {
 	found := false
-	walkExpr(expr, func(node prql.Expr) bool {
-		if er, ok := node.(*prql.EnumRef); ok {
+	walkExpr(expr, func(node ir.Expr) bool {
+		if er, ok := node.(*ir.EnumRef); ok {
 			if er.EnumID == e.ID || strings.EqualFold(er.TypeName, e.Name) {
 				found = true
 				return false
@@ -2765,12 +2766,12 @@ func exprReferencesEnum(expr prql.Expr, e *EnumDef) bool {
 }
 
 func checkExprReferencesEnum(cat *Catalog, tbl *TableDef, checkText string, e *EnumDef) bool {
-	filterSrc := fmt.Sprintf("from %s | filter (%s)", prql.FormatIdent(tbl.Name), checkText)
+	filterSrc := fmt.Sprintf("from %s | filter (%s)", ir.FormatIdent(tbl.Name), checkText)
 	pl, err := prql.CompileQuery(filterSrc, cat)
 	if err != nil || len(pl.Transforms) != 1 {
 		return false
 	}
-	flt, ok := pl.Transforms[0].(*prql.Filter)
+	flt, ok := pl.Transforms[0].(*ir.Filter)
 	if !ok {
 		return false
 	}
@@ -2779,7 +2780,7 @@ func checkExprReferencesEnum(cat *Catalog, tbl *TableDef, checkText string, e *E
 
 func viewReferencesEnum(cat *Catalog, v *ViewDef, e *EnumDef) bool {
 	for _, col := range v.Columns {
-		if col.Type == prql.TypeEnum && (col.EnumID == e.ID || strings.EqualFold(col.TypeName, e.Name)) {
+		if col.Type == ir.TypeEnum && (col.EnumID == e.ID || strings.EqualFold(col.TypeName, e.Name)) {
 			return true
 		}
 	}
@@ -2790,7 +2791,7 @@ func viewReferencesEnum(cat *Catalog, v *ViewDef, e *EnumDef) bool {
 	return pipelineReferencesEnum(pl, e)
 }
 
-func pipelineReferencesEnum(pl *prql.Pipeline, e *EnumDef) bool {
+func pipelineReferencesEnum(pl *ir.Pipeline, e *EnumDef) bool {
 	if pl == nil {
 		return false
 	}
@@ -2799,35 +2800,35 @@ func pipelineReferencesEnum(pl *prql.Pipeline, e *EnumDef) bool {
 	}
 	if pl.Relation != nil {
 		for _, row := range pl.Relation.Rows {
-			if slices.ContainsFunc(row, func(cell prql.Expr) bool { return exprReferencesEnum(cell, e) }) {
+			if slices.ContainsFunc(row, func(cell ir.Expr) bool { return exprReferencesEnum(cell, e) }) {
 				return true
 			}
 		}
 	}
 	for _, tr := range pl.Transforms {
 		switch x := tr.(type) {
-		case *prql.Filter:
+		case *ir.Filter:
 			if exprReferencesEnum(x.Predicate, e) {
 				return true
 			}
-		case *prql.Select:
-			if slices.ContainsFunc(x.Fields, func(f prql.Expr) bool { return exprReferencesEnum(f, e) }) {
+		case *ir.Select:
+			if slices.ContainsFunc(x.Fields, func(f ir.Expr) bool { return exprReferencesEnum(f, e) }) {
 				return true
 			}
-		case *prql.Derive:
-			if slices.ContainsFunc(x.Assignments, func(a prql.Assignment) bool {
+		case *ir.Derive:
+			if slices.ContainsFunc(x.Assignments, func(a ir.Assignment) bool {
 				return exprReferencesEnum(a.Value, e)
 			}) {
 				return true
 			}
-		case *prql.Aggregate:
-			if slices.ContainsFunc(x.Assignments, func(a prql.Assignment) bool {
+		case *ir.Aggregate:
+			if slices.ContainsFunc(x.Assignments, func(a ir.Assignment) bool {
 				return exprReferencesEnum(a.Value, e)
 			}) {
 				return true
 			}
-		case *prql.Group:
-			if slices.ContainsFunc(x.Keys, func(a prql.Assignment) bool {
+		case *ir.Group:
+			if slices.ContainsFunc(x.Keys, func(a ir.Assignment) bool {
 				return exprReferencesEnum(a.Value, e)
 			}) {
 				return true
@@ -2835,29 +2836,29 @@ func pipelineReferencesEnum(pl *prql.Pipeline, e *EnumDef) bool {
 			if x.Body != nil && transformReferencesEnum(x.Body, e) {
 				return true
 			}
-		case *prql.Window:
-			if slices.ContainsFunc(x.Assignments, func(a prql.Assignment) bool {
+		case *ir.Window:
+			if slices.ContainsFunc(x.Assignments, func(a ir.Assignment) bool {
 				return exprReferencesEnum(a.Value, e)
-			}) || slices.ContainsFunc(x.Order, func(sf prql.SortField) bool {
+			}) || slices.ContainsFunc(x.Order, func(sf ir.SortField) bool {
 				return exprReferencesEnum(sf.Expr, e)
 			}) {
 				return true
 			}
-		case *prql.Sort:
-			if slices.ContainsFunc(x.Fields, func(sf prql.SortField) bool {
+		case *ir.Sort:
+			if slices.ContainsFunc(x.Fields, func(sf ir.SortField) bool {
 				return exprReferencesEnum(sf.Expr, e)
 			}) {
 				return true
 			}
-		case *prql.SearchTransform:
+		case *ir.SearchTransform:
 			if exprReferencesEnum(x.Query, e) {
 				return true
 			}
-		case *prql.Join:
+		case *ir.Join:
 			if exprReferencesEnum(x.On, e) || pipelineReferencesEnum(x.Relation, e) {
 				return true
 			}
-		case *prql.SetOp:
+		case *ir.SetOp:
 			if pipelineReferencesEnum(x.Relation, e) {
 				return true
 			}
@@ -2866,16 +2867,16 @@ func pipelineReferencesEnum(pl *prql.Pipeline, e *EnumDef) bool {
 	return false
 }
 
-func transformReferencesEnum(tr prql.Transform, e *EnumDef) bool {
+func transformReferencesEnum(tr ir.Transform, e *EnumDef) bool {
 	switch x := tr.(type) {
-	case *prql.Aggregate:
-		return slices.ContainsFunc(x.Assignments, func(a prql.Assignment) bool {
+	case *ir.Aggregate:
+		return slices.ContainsFunc(x.Assignments, func(a ir.Assignment) bool {
 			return exprReferencesEnum(a.Value, e)
 		})
-	case *prql.Window:
-		return slices.ContainsFunc(x.Assignments, func(a prql.Assignment) bool {
+	case *ir.Window:
+		return slices.ContainsFunc(x.Assignments, func(a ir.Assignment) bool {
 			return exprReferencesEnum(a.Value, e)
-		}) || slices.ContainsFunc(x.Order, func(sf prql.SortField) bool {
+		}) || slices.ContainsFunc(x.Order, func(sf ir.SortField) bool {
 			return exprReferencesEnum(sf.Expr, e)
 		})
 	default:
@@ -2884,12 +2885,12 @@ func transformReferencesEnum(tr prql.Transform, e *EnumDef) bool {
 }
 
 func checkExprReferencesCol(cat *Catalog, tbl *TableDef, checkText, colName string, colIdx int) bool {
-	filterSrc := fmt.Sprintf("from %s | filter (%s)", prql.FormatIdent(tbl.Name), checkText)
+	filterSrc := fmt.Sprintf("from %s | filter (%s)", ir.FormatIdent(tbl.Name), checkText)
 	pl, err := prql.CompileQuery(filterSrc, cat)
 	if err != nil || len(pl.Transforms) != 1 {
 		return false
 	}
-	flt, ok := pl.Transforms[0].(*prql.Filter)
+	flt, ok := pl.Transforms[0].(*ir.Filter)
 	if !ok {
 		return false
 	}
@@ -2927,10 +2928,10 @@ func indexReferencesCol(cat *Catalog, tbl *TableDef, idx IndexDef, colName strin
 	return false
 }
 
-func exprReferencesCol(expr prql.Expr, colName string, colIdx int) bool {
+func exprReferencesCol(expr ir.Expr, colName string, colIdx int) bool {
 	found := false
-	walkExpr(expr, func(node prql.Expr) bool {
-		if cr, ok := node.(*prql.ColumnRef); ok {
+	walkExpr(expr, func(node ir.Expr) bool {
+		if cr, ok := node.(*ir.ColumnRef); ok {
 			if cr.Index == colIdx ||
 				(len(cr.Segments) > 0 && strings.EqualFold(cr.Segments[0], colName)) ||
 				strings.EqualFold(cr.Name, colName) {

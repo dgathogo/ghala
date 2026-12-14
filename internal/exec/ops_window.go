@@ -10,7 +10,7 @@ import (
 	"unsafe"
 
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/valcmp"
 )
@@ -62,13 +62,13 @@ type compiledWindow struct {
 	partKeyEvals []*ExprEvaluator
 	partKeyEnums []int
 	orderKeys    []compiledSortKey
-	frame        *prql.WindowFrame
+	frame        *ir.WindowFrame
 	calls        []compiledWinCall
 	aggSpecs     []compiledAggSpec
 	outputs      []compiledWinOutput
 	outSchema    []ColumnType
-	prqlCols     []prql.Column
-	inPRQLCols   []prql.Column
+	prqlCols     []ir.Column
+	inPRQLCols   []ir.Column
 	explainStr   string
 }
 
@@ -244,7 +244,7 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 		case o.InputCol >= 0:
 			ct := inTypes[o.InputCol].clone()
 			isDyn := o.InputCol < len(inPRQL) &&
-				(inPRQL[o.InputCol].Type == prql.TypeNull || inPRQL[o.InputCol].Type == prql.TypeUnknown)
+				(inPRQL[o.InputCol].Type == ir.TypeNull || inPRQL[o.InputCol].Type == ir.TypeUnknown)
 			outputs[i] = compiledWinOutput{
 				inputCol:  o.InputCol,
 				callIdx:   -1,
@@ -282,9 +282,9 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 		}
 	}
 
-	var frame *prql.WindowFrame
+	var frame *ir.WindowFrame
 	if n.Frame != nil {
-		cp := &prql.WindowFrame{Kind: n.Frame.Kind}
+		cp := &ir.WindowFrame{Kind: n.Frame.Kind}
 		if n.Frame.Start != nil {
 			v := *n.Frame.Start
 			cp.Start = &v
@@ -312,8 +312,8 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 	}, nil
 }
 
-func (c *compiledWindow) schema() []ColumnType      { return c.outSchema }
-func (c *compiledWindow) prqlSchema() []prql.Column { return c.prqlCols }
+func (c *compiledWindow) schema() []ColumnType    { return c.outSchema }
+func (c *compiledWindow) prqlSchema() []ir.Column { return c.prqlCols }
 func (c *compiledWindow) instantiate(env *execEnv, params Params) (Operator, error) {
 	child, err := c.input.instantiate(env, params)
 	if err != nil {
@@ -901,7 +901,7 @@ func (o *windowOp) preparePartition(partIdx int) error {
 	p := &o.parts[partIdx]
 
 	// Classify NULL and NaN regions for FrameRange.
-	if o.tmpl.frame != nil && o.tmpl.frame.Kind == prql.FrameRange && len(o.tmpl.orderKeys) > 0 {
+	if o.tmpl.frame != nil && o.tmpl.frame.Kind == ir.FrameRange && len(o.tmpl.orderKeys) > 0 {
 		rows := p.rows
 		nonNullEnd := len(rows)
 		for nonNullEnd > 0 {
@@ -988,13 +988,13 @@ func (o *windowOp) preparePartition(partIdx int) error {
 	}
 
 	// Expanding FrameRows (Start == nil && *End == 0): incremental O(N) accumulator.
-	if o.tmpl.frame.Kind == prql.FrameRows && o.tmpl.frame.Start == nil &&
+	if o.tmpl.frame.Kind == ir.FrameRows && o.tmpl.frame.Start == nil &&
 		o.tmpl.frame.End != nil && *o.tmpl.frame.End == 0 {
 		o.runningAggs = make([]aggState, len(o.tmpl.calls))
 		o.runningUpTo = -1
 	}
 	// Expanding FrameRange (Start == nil && *End == 0): incremental O(N) accumulator by peer group.
-	if o.tmpl.frame.Kind == prql.FrameRange && o.tmpl.frame.Start == nil &&
+	if o.tmpl.frame.Kind == ir.FrameRange && o.tmpl.frame.Start == nil &&
 		o.tmpl.frame.End != nil && *o.tmpl.frame.End == 0 {
 		o.runningAggs = make([]aggState, len(o.tmpl.calls))
 		o.runningUpTo = -1
@@ -1047,7 +1047,7 @@ func (o *windowOp) frameRangeBounds(p *winPartition, r int) (lo, hi int, empty b
 	if f == nil {
 		return 0, partLen - 1, partLen == 0, nil
 	}
-	if f.Kind == prql.FrameRows {
+	if f.Kind == ir.FrameRows {
 		lo = 0
 		if f.Start != nil {
 			lo = clampRowOffset(r, partLen, *f.Start)
@@ -1375,7 +1375,7 @@ func (o *windowOp) evalWinCallAtRow(p *winPartition, r, ci int) (record.Value, e
 	if o.runningAggs != nil && call.kind == winAgg {
 		spec := &o.tmpl.aggSpecs[call.aggIdx]
 		targetUpTo := r
-		if o.tmpl.frame.Kind == prql.FrameRange {
+		if o.tmpl.frame.Kind == ir.FrameRange {
 			_, pHi, err := o.peerRange(p, r)
 			if err != nil {
 				return record.Value{}, err

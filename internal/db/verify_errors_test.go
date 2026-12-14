@@ -18,6 +18,7 @@ import (
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/stmt"
 	"ghala.dev/internal/vfs"
@@ -331,9 +332,9 @@ func execStmtPRQL(
 				return err
 			}
 			switch s.(type) {
-			case *prql.CreateTypeStmt, *prql.CreateEnumStmt, *prql.CreateTableStmt,
-				*prql.CreateViewStmt, *prql.CreateIndexStmt, *prql.AlterTableStmt,
-				*prql.DropStmt, *prql.DropViewStmt:
+			case *ir.CreateTypeStmt, *ir.CreateEnumStmt, *ir.CreateTableStmt,
+				*ir.CreateViewStmt, *ir.CreateIndexStmt, *ir.AlterTableStmt,
+				*ir.DropStmt, *ir.DropViewStmt:
 				if err := stmt.ExecuteDDL(ctx, sctx, s); err != nil {
 					return err
 				}

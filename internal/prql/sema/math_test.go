@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // Contract: the math.* scalar functions resolve with the right canonical name
@@ -50,7 +50,7 @@ func TestResolveMathArity(t *testing.T) {
 		`from users | derive { x = math.pow id }`,
 		`from users | derive { x = math.pi id }`,
 	} {
-		stmt, err := parser.ParsePipeline(query)
+		stmt, err := syntax.ParsePipeline(query)
 		if err != nil {
 			t.Fatalf("parse %q: %v", query, err)
 		}

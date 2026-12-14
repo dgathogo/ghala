@@ -17,6 +17,7 @@ import (
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/stmt"
@@ -25,7 +26,7 @@ import (
 
 type stmtFolder struct{}
 
-func (stmtFolder) FoldConst(expr prql.Expr) (record.Value, bool, error) {
+func (stmtFolder) FoldConst(expr ir.Expr) (record.Value, bool, error) {
 	return exec.FoldConstant(expr)
 }
 
@@ -93,8 +94,8 @@ func (h *harness) execScript(src string, opts ...func(*stmt.StmtContext)) ([]stm
 				return err
 			}
 			switch s := irStmt.(type) {
-			case *prql.LetStmt:
-			case *prql.InsertStmt, *prql.UpdateStmt, *prql.DeleteStmt:
+			case *ir.LetStmt:
+			case *ir.InsertStmt, *ir.UpdateStmt, *ir.DeleteStmt:
 				op, res, err := stmt.ExecuteDML(h.t.Context(), sctx, s)
 				if err != nil {
 					return err
@@ -937,7 +938,7 @@ func TestJoinUpdateDeleteAndFTSErrorPaths(t *testing.T) {
 	if _, _, err := stmt.ExecuteDML(
 		canceledCtx,
 		&stmt.StmtContext{},
-		&prql.InsertStmt{},
+		&ir.InsertStmt{},
 	); !errors.Is(
 		err,
 		context.Canceled,
@@ -1120,7 +1121,7 @@ func TestStmtCoverageAndBatchEdgeCases(t *testing.T) {
 		if err := stmt.ExecuteDDL(
 			t.Context(),
 			sctx,
-			&prql.ImportTableStmt{Name: "imp"},
+			&ir.ImportTableStmt{Name: "imp"},
 		); err == nil {
 			t.Fatal("empty import table expected error")
 		}
@@ -1306,79 +1307,79 @@ insert fts_pk [ { id = 1, body = "alpha" } ];
 			return err
 		}
 		const totalRows = 1030
-		rowsExprs := make([][]prql.Expr, totalRows)
+		rowsExprs := make([][]ir.Expr, totalRows)
 		for i := range totalRows {
 			idVal := int64(i + 2)
 			noteVal := ""
 			if i >= 1025 {
 				noteVal = "late"
 			}
-			rowsExprs[i] = []prql.Expr{
-				&prql.Literal{Value: idVal, Type: prql.TypeInt},
-				&prql.Literal{Value: noteVal, Type: prql.TypeText},
+			rowsExprs[i] = []ir.Expr{
+				&ir.Literal{Value: idVal, Type: ir.TypeInt},
+				&ir.Literal{Value: noteVal, Type: ir.TypeText},
 			}
 		}
-		lateCase := &prql.Case{
-			Branches: []prql.CaseBranch{
+		lateCase := &ir.Case{
+			Branches: []ir.CaseBranch{
 				{
-					Condition: &prql.Binary{
+					Condition: &ir.Binary{
 						Op:    token.TokenEq,
-						Left:  &prql.ColumnRef{Index: 1, Name: "note", Segments: []string{"note"}, Type: prql.TypeText},
-						Right: &prql.Literal{Value: "", Type: prql.TypeText},
+						Left:  &ir.ColumnRef{Index: 1, Name: "note", Segments: []string{"note"}, Type: ir.TypeText},
+						Right: &ir.Literal{Value: "", Type: ir.TypeText},
 					},
-					Value: &prql.Literal{Value: nil, Type: prql.TypeNull},
+					Value: &ir.Literal{Value: nil, Type: ir.TypeNull},
 				},
 				{
-					Condition: &prql.Literal{Value: true, Type: prql.TypeBool},
-					Value:     &prql.Param{Index: 1, Type: prql.TypeUnknown},
+					Condition: &ir.Literal{Value: true, Type: ir.TypeBool},
+					Value:     &ir.Param{Index: 1, Type: ir.TypeUnknown},
 				},
 			},
 		}
-		numCase := &prql.Case{
-			Branches: []prql.CaseBranch{
+		numCase := &ir.Case{
+			Branches: []ir.CaseBranch{
 				{
-					Condition: &prql.Binary{
+					Condition: &ir.Binary{
 						Op:    token.TokenLte,
-						Left:  &prql.ColumnRef{Index: 0, Name: "id", Segments: []string{"id"}, Type: prql.TypeInt},
-						Right: &prql.Literal{Value: int64(1026), Type: prql.TypeInt},
+						Left:  &ir.ColumnRef{Index: 0, Name: "id", Segments: []string{"id"}, Type: ir.TypeInt},
+						Right: &ir.Literal{Value: int64(1026), Type: ir.TypeInt},
 					},
-					Value: &prql.ColumnRef{Index: 0, Name: "id", Segments: []string{"id"}, Type: prql.TypeInt},
+					Value: &ir.ColumnRef{Index: 0, Name: "id", Segments: []string{"id"}, Type: ir.TypeInt},
 				},
 				{
-					Condition: &prql.Literal{Value: true, Type: prql.TypeBool},
-					Value:     &prql.Param{Index: 2, Type: prql.TypeUnknown},
+					Condition: &ir.Literal{Value: true, Type: ir.TypeBool},
+					Value:     &ir.Param{Index: 2, Type: ir.TypeUnknown},
 				},
 			},
 		}
-		structCase := &prql.Case{
-			Branches: []prql.CaseBranch{
+		structCase := &ir.Case{
+			Branches: []ir.CaseBranch{
 				{
-					Condition: &prql.Binary{
+					Condition: &ir.Binary{
 						Op:    token.TokenLte,
-						Left:  &prql.ColumnRef{Index: 0, Name: "id", Segments: []string{"id"}, Type: prql.TypeInt},
-						Right: &prql.Literal{Value: int64(1026), Type: prql.TypeInt},
+						Left:  &ir.ColumnRef{Index: 0, Name: "id", Segments: []string{"id"}, Type: ir.TypeInt},
+						Right: &ir.Literal{Value: int64(1026), Type: ir.TypeInt},
 					},
-					Value: &prql.Literal{Value: nil, Type: prql.TypeNull},
+					Value: &ir.Literal{Value: nil, Type: ir.TypeNull},
 				},
 				{
-					Condition: &prql.Literal{Value: true, Type: prql.TypeBool},
-					Value:     &prql.Param{Index: 3, Type: prql.TypeUnknown},
+					Condition: &ir.Literal{Value: true, Type: ir.TypeBool},
+					Value:     &ir.Param{Index: 3, Type: ir.TypeUnknown},
 				},
 			},
 		}
-		insStmt := &prql.InsertStmt{
+		insStmt := &ir.InsertStmt{
 			Table:   "big_t",
 			Columns: []string{"id", "note"},
 			Rows:    rowsExprs,
-			Returning: []prql.Assignment{
+			Returning: []ir.Assignment{
 				{
 					Name:  "id",
-					Value: &prql.ColumnRef{Index: 0, Name: "id", Segments: []string{"id"}, Type: prql.TypeInt},
+					Value: &ir.ColumnRef{Index: 0, Name: "id", Segments: []string{"id"}, Type: ir.TypeInt},
 				},
 				{Name: "late_col", Value: lateCase},
 				{Name: "num_col", Value: numCase},
 				{Name: "struct_col", Value: structCase},
-				{Name: "unk_col", Value: &prql.Literal{Value: nil, Type: prql.TypeNull}},
+				{Name: "unk_col", Value: &ir.Literal{Value: nil, Type: ir.TypeNull}},
 			},
 		}
 		sctx := &stmt.StmtContext{
@@ -1496,14 +1497,14 @@ insert pk_upsert [ { id = 99, code = "c1", v = 15 } ] on conflict code do update
 			return err
 		}
 		sctx := &stmt.StmtContext{RW: rw, WCat: wcat, Now: h.now}
-		badDateStmt := &prql.InsertStmt{
+		badDateStmt := &ir.InsertStmt{
 			Table:   "temporal_t",
 			Columns: []string{"id", "d", "ts"},
-			Rows: [][]prql.Expr{
+			Rows: [][]ir.Expr{
 				{
-					&prql.Literal{Value: int64(2), Type: prql.TypeInt},
-					&prql.Literal{Value: "2026-06-15T12:00:00+24:00", Type: prql.TypeText},
-					&prql.Literal{Value: "2026-06-15 12:00:00", Type: prql.TypeText},
+					&ir.Literal{Value: int64(2), Type: ir.TypeInt},
+					&ir.Literal{Value: "2026-06-15T12:00:00+24:00", Type: ir.TypeText},
+					&ir.Literal{Value: "2026-06-15 12:00:00", Type: ir.TypeText},
 				},
 			},
 		}
@@ -1513,14 +1514,14 @@ insert pk_upsert [ { id = 99, code = "c1", v = 15 } ] on conflict code do update
 		) {
 			return fmt.Errorf("expected ErrValueOutOfRange for +24:00 date offset, got %w", err)
 		}
-		validBoundaryDate := &prql.InsertStmt{
+		validBoundaryDate := &ir.InsertStmt{
 			Table:   "temporal_t",
 			Columns: []string{"id", "d", "ts"},
-			Rows: [][]prql.Expr{
+			Rows: [][]ir.Expr{
 				{
-					&prql.Literal{Value: int64(2), Type: prql.TypeInt},
-					&prql.Literal{Value: "2026-06-15T12:00:00+23:59", Type: prql.TypeText},
-					&prql.Literal{Value: "2026-06-15T12:00:00", Type: prql.TypeText},
+					&ir.Literal{Value: int64(2), Type: ir.TypeInt},
+					&ir.Literal{Value: "2026-06-15T12:00:00+23:59", Type: ir.TypeText},
+					&ir.Literal{Value: "2026-06-15T12:00:00", Type: ir.TypeText},
 				},
 			},
 		}
@@ -1531,7 +1532,7 @@ insert pk_upsert [ { id = 99, code = "c1", v = 15 } ] on conflict code do update
 		if _, err := wcat.AddColumn(
 			t.Context(),
 			"alter_short",
-			&prql.ColumnDef{Name: "drop_me", Type: prql.TypeText},
+			&ir.ColumnDef{Name: "drop_me", Type: ir.TypeText},
 			record.NullValue(),
 		); err != nil {
 			return err
@@ -1625,27 +1626,27 @@ alter table drop_toast_col drop column drop_big;
 		}
 		sctx := &stmt.StmtContext{RW: rw, WCat: wcat, Now: h.now}
 		// Invalid time/timestamp/uuid/enum domain coercions.
-		for _, bad := range []*prql.InsertStmt{
+		for _, bad := range []*ir.InsertStmt{
 			{
 				Table:   "items_cov",
 				Columns: []string{"tm"},
-				Rows:    [][]prql.Expr{{&prql.Literal{Value: "99:99", Type: prql.TypeText}}},
+				Rows:    [][]ir.Expr{{&ir.Literal{Value: "99:99", Type: ir.TypeText}}},
 			},
 			{
 				Table:   "items_cov",
 				Columns: []string{"ts"},
-				Rows:    [][]prql.Expr{{&prql.Literal{Value: "not-a-ts", Type: prql.TypeText}}},
+				Rows:    [][]ir.Expr{{&ir.Literal{Value: "not-a-ts", Type: ir.TypeText}}},
 			},
 			{
 				Table:   "items_cov",
 				Columns: []string{"u"},
-				Rows:    [][]prql.Expr{{&prql.Literal{Value: "bad-uuid", Type: prql.TypeText}}},
+				Rows:    [][]ir.Expr{{&ir.Literal{Value: "bad-uuid", Type: ir.TypeText}}},
 			},
 			{
 				Table:   "items_cov",
 				Columns: []string{"c"},
-				Rows: [][]prql.Expr{
-					{&prql.EnumRef{EnumID: 1, TypeName: "Color", Value: 99, Type: prql.TypeEnum}},
+				Rows: [][]ir.Expr{
+					{&ir.EnumRef{EnumID: 1, TypeName: "Color", Value: 99, Type: ir.TypeEnum}},
 				},
 			},
 		} {
@@ -1654,30 +1655,30 @@ alter table drop_toast_col drop column drop_big;
 			}
 		}
 		// Conflict without target on do update & unknown conflict target errors.
-		noTargetUpsert := &prql.InsertStmt{
+		noTargetUpsert := &ir.InsertStmt{
 			Table:   "drop_toast_col",
 			Columns: []string{"id", "keep_val"},
-			Rows: [][]prql.Expr{
+			Rows: [][]ir.Expr{
 				{
-					&prql.Literal{Value: int64(1), Type: prql.TypeInt},
-					&prql.Literal{Value: int64(2), Type: prql.TypeInt},
+					&ir.Literal{Value: int64(1), Type: ir.TypeInt},
+					&ir.Literal{Value: int64(2), Type: ir.TypeInt},
 				},
 			},
-			Conflict: &prql.ConflictClause{DoNothing: false},
+			Conflict: &ir.ConflictClause{DoNothing: false},
 		}
 		if _, _, err := stmt.ExecuteDML(t.Context(), sctx, noTargetUpsert); err == nil {
 			return errors.New("expected error for do update without conflict target")
 		}
-		badTarget := &prql.InsertStmt{
+		badTarget := &ir.InsertStmt{
 			Table:   "drop_toast_col",
 			Columns: []string{"id", "keep_val"},
-			Rows: [][]prql.Expr{
+			Rows: [][]ir.Expr{
 				{
-					&prql.Literal{Value: int64(1), Type: prql.TypeInt},
-					&prql.Literal{Value: int64(2), Type: prql.TypeInt},
+					&ir.Literal{Value: int64(1), Type: ir.TypeInt},
+					&ir.Literal{Value: int64(2), Type: ir.TypeInt},
 				},
 			},
-			Conflict: &prql.ConflictClause{Targets: [][]string{{"nonexistent_col"}}, DoNothing: true},
+			Conflict: &ir.ConflictClause{Targets: [][]string{{"nonexistent_col"}}, DoNothing: true},
 		}
 		if _, _, err := stmt.ExecuteDML(t.Context(), sctx, badTarget); err == nil {
 			return errors.New("expected error for unknown conflict target")
@@ -1752,13 +1753,13 @@ drop table comp_up;
 		if err := stmt.ExecuteDDL(t.Context(), &stmt.StmtContext{RW: rw, WCat: wcat}, nil); err == nil {
 			return errors.New("expected nil DDL stmt error")
 		}
-		if _, _, err := stmt.ExecuteDML(t.Context(), &stmt.StmtContext{RW: rw}, &prql.DeleteStmt{}); err == nil {
+		if _, _, err := stmt.ExecuteDML(t.Context(), &stmt.StmtContext{RW: rw}, &ir.DeleteStmt{}); err == nil {
 			return errors.New("expected nil WCat error")
 		}
 		if err := stmt.ExecuteDDL(
 			t.Context(),
 			&stmt.StmtContext{RW: rw, WCat: wcat},
-			&prql.DropStmt{Kind: "bogus", Name: "x"},
+			&ir.DropStmt{Kind: "bogus", Name: "x"},
 		); err == nil {
 			return errors.New("expected invalid drop kind error")
 		}
@@ -1767,7 +1768,7 @@ drop table comp_up;
 		if _, _, err := stmt.ExecuteDML(
 			cCtx,
 			&stmt.StmtContext{RW: rw, WCat: wcat},
-			&prql.DeleteStmt{},
+			&ir.DeleteStmt{},
 		); !errors.Is(err, context.Canceled) {
 			return fmt.Errorf("expected context.Canceled, got %w", err)
 		}

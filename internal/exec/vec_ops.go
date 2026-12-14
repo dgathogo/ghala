@@ -6,7 +6,7 @@ import (
 	"context"
 	"fmt"
 
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/valcmp"
 )
@@ -15,7 +15,7 @@ func directColIndex(eval *ExprEvaluator) int {
 	if eval == nil || eval.root == nil {
 		return -1
 	}
-	ref, ok := eval.root.expr.(*prql.ColumnRef)
+	ref, ok := eval.root.expr.(*ir.ColumnRef)
 	if !ok || len(ref.Path) != 0 || ref.Index < 0 {
 		return -1
 	}

@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/record"
 )
@@ -22,7 +22,7 @@ func isValidSetOpKind(kind string) bool {
 	}
 }
 
-func findColumnIndexFold(cols []prql.Column, name string) int {
+func findColumnIndexFold(cols []ir.Column, name string) int {
 	for i, c := range cols {
 		if strings.EqualFold(c.Name, name) {
 			return i
@@ -31,11 +31,11 @@ func findColumnIndexFold(cols []prql.Column, name string) int {
 	return -1
 }
 
-func reconcileSetOpColumn(lCol, rCol prql.Column, hasR bool) (prql.Column, error) {
+func reconcileSetOpColumn(lCol, rCol ir.Column, hasR bool) (ir.Column, error) {
 	if !hasR {
 		return cloneColumn(lCol), nil
 	}
-	preserveIdentity := func(src prql.Column) prql.Column {
+	preserveIdentity := func(src ir.Column) ir.Column {
 		out := cloneColumn(src)
 		if lCol.Name != "" {
 			out.Name = lCol.Name
@@ -47,38 +47,38 @@ func reconcileSetOpColumn(lCol, rCol prql.Column, hasR bool) (prql.Column, error
 	}
 
 	lt, rt := lCol.Type, rCol.Type
-	if lt == prql.TypeNull || lt == prql.TypeUnknown {
+	if lt == ir.TypeNull || lt == ir.TypeUnknown {
 		return preserveIdentity(rCol), nil
 	}
-	if rt == prql.TypeNull || rt == prql.TypeUnknown {
+	if rt == ir.TypeNull || rt == ir.TypeUnknown {
 		return preserveIdentity(lCol), nil
 	}
-	if (lt == prql.TypeInt && rt == prql.TypeFloat) || (lt == prql.TypeFloat && rt == prql.TypeInt) {
+	if (lt == ir.TypeInt && rt == ir.TypeFloat) || (lt == ir.TypeFloat && rt == ir.TypeInt) {
 		out := preserveIdentity(lCol)
-		out.Type = prql.TypeFloat
+		out.Type = ir.TypeFloat
 		out.TypeName = ""
 		out.EnumID = 0
 		out.Fields = nil
 		return out, nil
 	}
 	if lt != rt {
-		return prql.Column{}, fmt.Errorf("%w: setop column %q type mismatch (%s vs %s)",
+		return ir.Column{}, fmt.Errorf("%w: setop column %q type mismatch (%s vs %s)",
 			ErrInvalidPlan, lCol.Name, lt, rt)
 	}
-	if lt == prql.TypeEnum && lCol.EnumID != 0 && rCol.EnumID != 0 && lCol.EnumID != rCol.EnumID {
-		return prql.Column{}, fmt.Errorf("%w: setop enum column %q mismatch (%d vs %d)",
+	if lt == ir.TypeEnum && lCol.EnumID != 0 && rCol.EnumID != 0 && lCol.EnumID != rCol.EnumID {
+		return ir.Column{}, fmt.Errorf("%w: setop enum column %q mismatch (%d vs %d)",
 			ErrInvalidPlan, lCol.Name, lCol.EnumID, rCol.EnumID)
 	}
-	if (lt == prql.TypeComposite || lt == prql.TypeTuple) && (len(lCol.Fields) > 0 || len(rCol.Fields) > 0) {
+	if (lt == ir.TypeComposite || lt == ir.TypeTuple) && (len(lCol.Fields) > 0 || len(rCol.Fields) > 0) {
 		if len(lCol.Fields) != len(rCol.Fields) {
-			return prql.Column{}, fmt.Errorf("%w: setop struct column %q field count %d != %d",
+			return ir.Column{}, fmt.Errorf("%w: setop struct column %q field count %d != %d",
 				ErrInvalidPlan, lCol.Name, len(lCol.Fields), len(rCol.Fields))
 		}
 		out := cloneColumn(lCol)
 		for i := range lCol.Fields {
 			f, err := reconcileSetOpColumn(lCol.Fields[i], rCol.Fields[i], true)
 			if err != nil {
-				return prql.Column{}, err
+				return ir.Column{}, err
 			}
 			out.Fields[i] = f
 		}
@@ -88,15 +88,15 @@ func reconcileSetOpColumn(lCol, rCol prql.Column, hasR bool) (prql.Column, error
 }
 
 func alignSetOpSchemas(
-	leftCols, rightCols []prql.Column,
+	leftCols, rightCols []ir.Column,
 	byName bool,
-) (cols []prql.Column, leftMap, rightMap []int, err error) {
+) (cols []ir.Column, leftMap, rightMap []int, err error) {
 	if !byName {
 		if len(leftCols) != len(rightCols) {
 			return nil, nil, nil, fmt.Errorf("%w: setop requires equal column counts (%d vs %d)",
 				ErrInvalidPlan, len(leftCols), len(rightCols))
 		}
-		cols = make([]prql.Column, len(leftCols))
+		cols = make([]ir.Column, len(leftCols))
 		leftMap = make([]int, len(leftCols))
 		rightMap = make([]int, len(leftCols))
 		for i := range leftCols {
@@ -111,7 +111,7 @@ func alignSetOpSchemas(
 		return cols, leftMap, rightMap, nil
 	}
 
-	cols = make([]prql.Column, 0, len(leftCols)+len(rightCols))
+	cols = make([]ir.Column, 0, len(leftCols)+len(rightCols))
 	leftMap = make([]int, 0, len(leftCols)+len(rightCols))
 	rightMap = make([]int, 0, len(leftCols)+len(rightCols))
 
@@ -120,7 +120,7 @@ func alignSetOpSchemas(
 			continue
 		}
 		ri := findColumnIndexFold(rightCols, lc.Name)
-		var rc prql.Column
+		var rc ir.Column
 		hasR := ri >= 0
 		if hasR {
 			rc = rightCols[ri]
@@ -146,7 +146,7 @@ func alignSetOpSchemas(
 
 func lowerSetOp(
 	left LogicalNode,
-	s *prql.SetOp,
+	s *ir.SetOp,
 	opts OptimizeOptions,
 	st lowerState,
 ) (LogicalNode, error) {
@@ -195,7 +195,7 @@ func foldSetOp(n *LogicalSetOp, opts OptimizeOptions) (LogicalNode, error) {
 	return &cp, nil
 }
 
-func branchMatchesSetOpSchema(branchCols, outCols []prql.Column, colMap []int) bool {
+func branchMatchesSetOpSchema(branchCols, outCols []ir.Column, colMap []int) bool {
 	if len(branchCols) != len(outCols) || len(colMap) != len(outCols) {
 		return false
 	}
@@ -211,18 +211,18 @@ func branchMatchesSetOpSchema(branchCols, outCols []prql.Column, colMap []int) b
 	return true
 }
 
-func buildBranchProjectionExprs(branchCols, outCols []prql.Column, colMap []int) (exprs []prql.Expr, names []string) {
-	exprs = make([]prql.Expr, len(outCols))
+func buildBranchProjectionExprs(branchCols, outCols []ir.Column, colMap []int) (exprs []ir.Expr, names []string) {
+	exprs = make([]ir.Expr, len(outCols))
 	names = make([]string, len(outCols))
 	for i, oc := range outCols {
 		names[i] = oc.Name
 		bIdx := colMap[i]
 		if bIdx < 0 || bIdx >= len(branchCols) {
-			exprs[i] = &prql.Literal{Type: prql.TypeNull, Value: nil}
+			exprs[i] = &ir.Literal{Type: ir.TypeNull, Value: nil}
 			continue
 		}
 		bc := branchCols[bIdx]
-		ref := &prql.ColumnRef{
+		ref := &ir.ColumnRef{
 			Index:    bIdx,
 			Name:     bc.Name,
 			Segments: slices.Clone(bc.Segments),
@@ -230,11 +230,11 @@ func buildBranchProjectionExprs(branchCols, outCols []prql.Column, colMap []int)
 			TypeName: bc.TypeName,
 			EnumID:   bc.EnumID,
 		}
-		if oc.Type == prql.TypeFloat && bc.Type == prql.TypeInt {
-			exprs[i] = &prql.Call{
+		if oc.Type == ir.TypeFloat && bc.Type == ir.TypeInt {
+			exprs[i] = &ir.Call{
 				Func: "std.as",
-				Args: []prql.CallArg{{Value: ref}},
-				Type: prql.TypeFloat,
+				Args: []ir.CallArg{{Value: ref}},
+				Type: ir.TypeFloat,
 			}
 			continue
 		}
@@ -243,7 +243,7 @@ func buildBranchProjectionExprs(branchCols, outCols []prql.Column, colMap []int)
 	return exprs, names
 }
 
-func projectLogicalSetOpBranch(branch LogicalNode, colMap []int, outCols []prql.Column) LogicalNode {
+func projectLogicalSetOpBranch(branch LogicalNode, colMap []int, outCols []ir.Column) LogicalNode {
 	if branchMatchesSetOpSchema(branch.Schema(), outCols, colMap) {
 		return branch
 	}
@@ -256,7 +256,7 @@ func projectLogicalSetOpBranch(branch LogicalNode, colMap []int, outCols []prql.
 	}
 }
 
-func projectPhysicalSetOpBranch(branch PhysicalNode, colMap []int, outCols []prql.Column) PhysicalNode {
+func projectPhysicalSetOpBranch(branch PhysicalNode, colMap []int, outCols []ir.Column) PhysicalNode {
 	if branchMatchesSetOpSchema(branch.Schema(), outCols, colMap) {
 		return branch
 	}
@@ -309,9 +309,9 @@ func propagateEmptySetOp(n *LogicalSetOp) LogicalNode {
 	return &cp
 }
 
-func pushFilterIntoSetOp(pred prql.Expr, s *LogicalSetOp) LogicalNode {
+func pushFilterIntoSetOp(pred ir.Expr, s *LogicalSetOp) LogicalNode {
 	conjuncts := splitConjuncts(pred)
-	var leftPush, rightPush, stay []prql.Expr
+	var leftPush, rightPush, stay []ir.Expr
 
 	for _, c := range conjuncts {
 		lExpr, lOK := rewriteFilterForSetOpBranch(c, s.Columns, s.LeftMap, s.Left.Schema())
@@ -363,8 +363,8 @@ func pushFilterIntoSetOp(pred prql.Expr, s *LogicalSetOp) LogicalNode {
 	}
 }
 
-func applyPushedSetOpFilter(branch LogicalNode, conjuncts []prql.Expr) LogicalNode {
-	var kept []prql.Expr
+func applyPushedSetOpFilter(branch LogicalNode, conjuncts []ir.Expr) LogicalNode {
+	var kept []ir.Expr
 	for _, c := range conjuncts {
 		fc, err := foldExpr(c, nil, 0)
 		if err != nil {
@@ -399,18 +399,18 @@ func applyPushedSetOpFilter(branch LogicalNode, conjuncts []prql.Expr) LogicalNo
 	return pushFilterDown(joinConjuncts(kept), branch)
 }
 
-func isSafeWidenedIntComparison(conj prql.Expr, targetOutCol int) bool {
-	if isNull, ok := conj.(*prql.IsNull); ok {
-		if ref, ok := isNull.Expr.(*prql.ColumnRef); ok && ref.Index == targetOutCol {
+func isSafeWidenedIntComparison(conj ir.Expr, targetOutCol int) bool {
+	if isNull, ok := conj.(*ir.IsNull); ok {
+		if ref, ok := isNull.Expr.(*ir.ColumnRef); ok && ref.Index == targetOutCol {
 			return true
 		}
 	}
 	var op token.Type
-	var lhs, rhs prql.Expr
+	var lhs, rhs ir.Expr
 	switch ex := conj.(type) {
-	case *prql.Binary:
+	case *ir.Binary:
 		op, lhs, rhs = ex.Op, ex.Left, ex.Right
-	case *prql.Call:
+	case *ir.Call:
 		if tok, ok := stdBinaryOpMap[ex.Func]; ok && len(ex.Args) == 2 {
 			op, lhs, rhs = tok, ex.Args[0].Value, ex.Args[1].Value
 		}
@@ -420,10 +420,10 @@ func isSafeWidenedIntComparison(conj prql.Expr, targetOutCol int) bool {
 	default:
 		return false
 	}
-	var other prql.Expr
-	if ref, ok := lhs.(*prql.ColumnRef); ok && ref.Index == targetOutCol && len(ref.Path) == 0 {
+	var other ir.Expr
+	if ref, ok := lhs.(*ir.ColumnRef); ok && ref.Index == targetOutCol && len(ref.Path) == 0 {
 		other = rhs
-	} else if ref, ok := rhs.(*prql.ColumnRef); ok && ref.Index == targetOutCol && len(ref.Path) == 0 {
+	} else if ref, ok := rhs.(*ir.ColumnRef); ok && ref.Index == targetOutCol && len(ref.Path) == 0 {
 		other = lhs
 	} else {
 		return false
@@ -448,19 +448,19 @@ func isSafeWidenedIntComparison(conj prql.Expr, targetOutCol int) bool {
 }
 
 func rewriteFilterForSetOpBranch(
-	c prql.Expr,
-	outCols []prql.Column,
+	c ir.Expr,
+	outCols []ir.Column,
 	colMap []int,
-	branchCols []prql.Column,
-) (prql.Expr, bool) {
+	branchCols []ir.Column,
+) (ir.Expr, bool) {
 	if c == nil {
 		return nil, true
 	}
 
 	// Guard widened int -> float columns against 2^53 rounding / int64 overflow divergence.
 	widenedBlocked := false
-	walkExpr(c, func(node prql.Expr) bool {
-		ref, ok := node.(*prql.ColumnRef)
+	walkExpr(c, func(node ir.Expr) bool {
+		ref, ok := node.(*ir.ColumnRef)
 		if !ok {
 			return true
 		}
@@ -470,8 +470,8 @@ func rewriteFilterForSetOpBranch(
 		}
 		bIdx := colMap[ref.Index]
 		if bIdx >= 0 && bIdx < len(branchCols) &&
-			outCols[ref.Index].Type == prql.TypeFloat &&
-			branchCols[bIdx].Type == prql.TypeInt {
+			outCols[ref.Index].Type == ir.TypeFloat &&
+			branchCols[bIdx].Type == ir.TypeInt {
 			if !isSafeWidenedIntComparison(c, ref.Index) {
 				widenedBlocked = true
 				return false
@@ -483,13 +483,13 @@ func rewriteFilterForSetOpBranch(
 		return nil, false
 	}
 
-	var rewrite func(prql.Expr) (prql.Expr, bool)
-	rewrite = func(e prql.Expr) (prql.Expr, bool) {
+	var rewrite func(ir.Expr) (ir.Expr, bool)
+	rewrite = func(e ir.Expr) (ir.Expr, bool) {
 		if e == nil {
 			return nil, true
 		}
 		switch ex := e.(type) {
-		case *prql.ColumnRef:
+		case *ir.ColumnRef:
 			if ex.Index < 0 || ex.Index >= len(colMap) {
 				return nil, false
 			}
@@ -498,7 +498,7 @@ func rewriteFilterForSetOpBranch(
 				if len(ex.Path) > 0 {
 					return nil, false
 				}
-				return &prql.Literal{Type: prql.TypeNull, Value: nil}, true
+				return &ir.Literal{Type: ir.TypeNull, Value: nil}, true
 			}
 			if bIdx >= len(branchCols) {
 				return nil, false
@@ -512,13 +512,13 @@ func rewriteFilterForSetOpBranch(
 			cp.TypeName = bc.TypeName
 			cp.EnumID = bc.EnumID
 			return &cp, true
-		case *prql.RowRef, *prql.ExcludedRef:
+		case *ir.RowRef, *ir.ExcludedRef:
 			return nil, false
-		case *prql.Literal, *prql.BlobLit, *prql.EnumRef, *prql.Param:
+		case *ir.Literal, *ir.BlobLit, *ir.EnumRef, *ir.Param:
 			return e, true
 		default:
 			okAll := true
-			out, _ := mapExprChildren(e, func(ch prql.Expr) (prql.Expr, error) {
+			out, _ := mapExprChildren(e, func(ch ir.Expr) (ir.Expr, error) {
 				r, ok := rewrite(ch)
 				if !ok {
 					okAll = false
@@ -619,7 +619,7 @@ func pruneSetOpNode(n *PhysicalSetOp, needed []bool) (PhysicalNode, []int) {
 	outMap := make([]int, numOut)
 	newLeftMap := make([]int, 0, numOut)
 	newRightMap := make([]int, 0, numOut)
-	newCols := make([]prql.Column, 0, numOut)
+	newCols := make([]ir.Column, 0, numOut)
 
 	for i := range numOut {
 		if !outNeed[i] {

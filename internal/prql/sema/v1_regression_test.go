@@ -6,9 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 type errorSchemaProvider struct {
@@ -27,7 +26,7 @@ func (e *errorSchemaProvider) Schema(name string) ([]ir.Column, error) {
 func TestRegressionExponentialMacroDAGBounded(t *testing.T) {
 	prov := richV1Provider()
 	env := NewEnv()
-	decl, err := parser.ParseStatement(`let d = x -> x + x`)
+	decl, err := syntax.ParseStatement(`let d = x -> x + x`)
 	if err != nil {
 		t.Fatalf("parse decl: %v", err)
 	}
@@ -45,7 +44,7 @@ func TestRegressionExponentialMacroDAGBounded(t *testing.T) {
 		"from users | derive { y = " + expr + " }",
 		"from users | filter " + expr + " > 0",
 	} {
-		st, err := parser.ParseStatement(q)
+		st, err := syntax.ParseStatement(q)
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
@@ -71,7 +70,7 @@ func TestRegressionCompositeWindowAndAggregateTyping(t *testing.T) {
 		`from users | derive { bad = (id ~ "1" || count > 0) }`,
 		`from users | aggregate { bad = ((min id) ~ "1") }`,
 	} {
-		st, err := parser.ParsePipeline(bad)
+		st, err := syntax.ParsePipeline(bad)
 		if err != nil {
 			t.Fatalf("parse %q: %v", bad, err)
 		}
@@ -148,7 +147,7 @@ func TestRegressionDMLTypeIdentityAndCompositeConflict(t *testing.T) {
 		`from users | filter id == 1 | update { role = 42 }`,
 		`from users | filter id == 1 | update { role = ticketstate.open }`,
 	} {
-		st, err := parser.ParseStatement(bad)
+		st, err := syntax.ParseStatement(bad)
 		if err != nil {
 			t.Fatalf("parse %q: %v", bad, err)
 		}
@@ -158,7 +157,7 @@ func TestRegressionDMLTypeIdentityAndCompositeConflict(t *testing.T) {
 	}
 
 	// Composite field in on conflict do update + enum literal & Param propagation.
-	insSt, err := parser.ParseStatement(
+	insSt, err := syntax.ParseStatement(
 		`insert users [ { id = 1, role = $1 } ] on conflict id do update { addr.city = excluded.addr.city, role = "admin" }`,
 	)
 	if err != nil {
@@ -177,7 +176,7 @@ func TestRegressionDMLTypeIdentityAndCompositeConflict(t *testing.T) {
 		t.Errorf("do update enum literal = %T, want *ir.EnumRef", ins.Conflict.Assignments[1].Value)
 	}
 
-	updSt, err := parser.ParseStatement(`from users | filter id == 1 | update { role = "member", backup_role = $1 }`)
+	updSt, err := syntax.ParseStatement(`from users | filter id == 1 | update { role = "member", backup_role = $1 }`)
 	if err != nil {
 		t.Fatalf("parse update: %v", err)
 	}
@@ -206,7 +205,7 @@ func TestRegressionCreateIndexValidation(t *testing.T) {
 		`create index on users { email } include { missing_col }`,
 		`create text index on docs { id }`,
 	} {
-		st, err := parser.ParseStatement(bad)
+		st, err := syntax.ParseStatement(bad)
 		if err != nil {
 			t.Fatalf("parse %q: %v", bad, err)
 		}
@@ -218,7 +217,7 @@ func TestRegressionCreateIndexValidation(t *testing.T) {
 	// Non-not-found SchemaProvider error must propagate.
 	ioErr := errors.New("corrupt catalog page")
 	errProv := &errorSchemaProvider{v1Provider: prov, schemaErr: ioErr}
-	st, err := parser.ParseStatement(`create index on users { email }`)
+	st, err := syntax.ParseStatement(`create index on users { email }`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -237,7 +236,7 @@ func TestRegressionExpandUserFuncsAndNestedPipelineRoot(t *testing.T) {
 		`let five = -> 5`,
 		`let greeting = -> name`,
 	} {
-		st, err := parser.ParseStatement(decl)
+		st, err := syntax.ParseStatement(decl)
 		if err != nil {
 			t.Fatalf("parse %q: %v", decl, err)
 		}
@@ -247,7 +246,7 @@ func TestRegressionExpandUserFuncsAndNestedPipelineRoot(t *testing.T) {
 	}
 
 	// Nested pipeline call starting with a user-defined relation function.
-	st, err := parser.ParseStatement(`from (top_users 5 | filter id > 0) | select { id }`)
+	st, err := syntax.ParseStatement(`from (top_users 5 | filter id > 0) | select { id }`)
 	if err != nil {
 		t.Fatalf("parse nested root: %v", err)
 	}
@@ -261,7 +260,7 @@ func TestRegressionExpandUserFuncsAndNestedPipelineRoot(t *testing.T) {
 	}
 
 	// User function inside FieldAccess, Range, FString in a window derive.
-	st2, err := parser.ParseStatement(
+	st2, err := syntax.ParseStatement(
 		`from users | derive { c = (id_fn addr).city, s = f"{greeting}", r = (id_fn 1)..(id_fn 3), tot = sum id }`,
 	)
 	if err != nil {
@@ -361,7 +360,7 @@ func TestRegressionAlterTableAddCheckValidation(t *testing.T) {
 		{`alter table users add age = int check (missing > 0)`, ErrInvalidArgument},
 		{`alter table users add age = int check (age > id)`, nil},
 	} {
-		st, err := parser.ParseStatement(tc.query)
+		st, err := syntax.ParseStatement(tc.query)
 		if err != nil {
 			t.Fatalf("parse %q: %v", tc.query, err)
 		}
@@ -461,7 +460,7 @@ func TestRegressionSegmentsSelectExcludeAndMinors(t *testing.T) {
 
 	// Ensure CreateIndexStmt deduplicated IsText (compile-time check).
 	_ = (&ir.CreateIndexStmt{IsText: true}).IsText
-	_ = (&ast.CreateTableStmt{}).Name
+	_ = (&syntax.CreateTableStmt{}).Name
 }
 
 func TestRegressionCompositeCallsAndContainers(t *testing.T) {
@@ -593,16 +592,16 @@ func TestRegressionEdgeCaseGuards(t *testing.T) {
 		t.Fatalf("bind p: %v", err)
 	}
 	scMask := &scope{provider: prov, env: envMask}
-	fnExpr := &ast.FuncExpr{
-		Params: []ast.FuncParam{{Name: "p"}},
-		Body:   &ast.IdentExpr{Name: "p"},
+	fnExpr := &syntax.FuncExpr{
+		Params: []syntax.FuncParam{{Name: "p"}},
+		Body:   &syntax.IdentExpr{Name: "p"},
 	}
 	expFn, err := scMask.expandUserFuncsAST(fnExpr)
 	if err != nil {
 		t.Fatalf("expand FuncExpr: %v", err)
 	}
-	if gotID, ok := expFn.(*ast.FuncExpr).Body.(*ast.IdentExpr); !ok || gotID.Name != "p" {
-		t.Errorf("masked FuncExpr body = %#v, want parameter IdentExpr \"p\"", expFn.(*ast.FuncExpr).Body)
+	if gotID, ok := expFn.(*syntax.FuncExpr).Body.(*syntax.IdentExpr); !ok || gotID.Name != "p" {
+		t.Errorf("masked FuncExpr body = %#v, want parameter IdentExpr \"p\"", expFn.(*syntax.FuncExpr).Body)
 	}
 
 	// Non-function let scalar DAG expansion is bounded.
@@ -681,18 +680,18 @@ func itoa(n int) string {
 	return string(buf[i:])
 }
 
-func mustParsePipeline(t *testing.T, src string) *ast.PipelineStmt {
+func mustParsePipeline(t *testing.T, src string) *syntax.PipelineStmt {
 	t.Helper()
-	st, err := parser.ParsePipeline(src)
+	st, err := syntax.ParsePipeline(src)
 	if err != nil {
 		t.Fatalf("parse %q: %v", src, err)
 	}
 	return st
 }
 
-func mustParseStmt(t *testing.T, src string) ast.Statement {
+func mustParseStmt(t *testing.T, src string) syntax.Statement {
 	t.Helper()
-	st, err := parser.ParseStatement(src)
+	st, err := syntax.ParseStatement(src)
 	if err != nil {
 		t.Fatalf("parse %q: %v", src, err)
 	}

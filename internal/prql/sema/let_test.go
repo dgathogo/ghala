@@ -5,13 +5,13 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // lowerInEnv parses and lowers one statement against provider and env.
 func lowerInEnv(t *testing.T, env *Env, provider SchemaProvider, query string) ir.Statement {
 	t.Helper()
-	stmt, err := parser.ParseStatement(query)
+	stmt, err := syntax.ParseStatement(query)
 	if err != nil {
 		t.Fatalf("parse %q: %v", query, err)
 	}
@@ -84,7 +84,7 @@ func TestLetRelationalBinding(t *testing.T) {
 func TestLetUnknownReferenceFails(t *testing.T) {
 	// Without a binding, a bare name that is not a column is still an error.
 	env := NewEnv()
-	stmt, err := parser.ParseStatement("from users | filter missing == 1")
+	stmt, err := syntax.ParseStatement("from users | filter missing == 1")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

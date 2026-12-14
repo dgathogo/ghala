@@ -20,12 +20,12 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 func resolveDerivePipeline(t *testing.T, query string) *ir.Pipeline {
 	t.Helper()
-	stmt, err := parser.ParsePipeline(query)
+	stmt, err := syntax.ParsePipeline(query)
 	if err != nil {
 		t.Fatalf("parse %q: %v", query, err)
 	}
@@ -101,7 +101,7 @@ func TestDerive_BareShorthandIsIdentityRebinding(t *testing.T) {
 }
 
 func TestDerive_UnnamedArgWithoutInferableNameErrors(t *testing.T) {
-	stmt, err := parser.ParsePipeline(`from users | derive (id + 1)`)
+	stmt, err := syntax.ParsePipeline(`from users | derive (id + 1)`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

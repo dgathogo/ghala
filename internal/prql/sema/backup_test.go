@@ -4,11 +4,11 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 func TestLowerBackupLiteral(t *testing.T) {
-	stmt, err := parser.ParseStatement(`backup to "snap.ghala"`)
+	stmt, err := syntax.ParseStatement(`backup to "snap.ghala"`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -26,7 +26,7 @@ func TestLowerBackupLiteral(t *testing.T) {
 }
 
 func TestLowerBackupParam(t *testing.T) {
-	stmt, err := parser.ParseStatement(`backup to $1`)
+	stmt, err := syntax.ParseStatement(`backup to $1`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

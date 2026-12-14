@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 func TestSema_SQLismHintsAndPositiveGuards(t *testing.T) {
@@ -29,7 +29,7 @@ func TestSema_SQLismHintsAndPositiveGuards(t *testing.T) {
 	prov := usersProvider()
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			st, err := parser.ParseStatement(tc.query)
+			st, err := syntax.ParseStatement(tc.query)
 			if err != nil {
 				t.Fatalf("ParseStatement(%q): %v", tc.query, err)
 			}
@@ -45,7 +45,7 @@ func TestSema_SQLismHintsAndPositiveGuards(t *testing.T) {
 
 	// Valid derive assignments and string literals containing SQL words must still compile.
 	valid := `from users | derive { x = 1 } | filter name == "where limit order"`
-	st, err := parser.ParseStatement(valid)
+	st, err := syntax.ParseStatement(valid)
 	if err != nil {
 		t.Fatalf("ParseStatement(valid): %v", err)
 	}

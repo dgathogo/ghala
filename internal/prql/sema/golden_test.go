@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // updateGolden rewrites the committed snapshots instead of comparing against
@@ -59,7 +59,7 @@ func TestGoldenIR(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read %s: %v", input, err)
 			}
-			stmts, err := parser.ParseStatements(string(src))
+			stmts, err := syntax.ParseStatements(string(src))
 			if err != nil {
 				t.Fatalf("parse %s: %v", input, err)
 			}

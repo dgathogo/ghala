@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/valcmp"
@@ -42,7 +42,7 @@ var stdBinaryOpMap = map[string]token.Type{
 }
 
 // walkExpr visits e and its children in pre-order; returning false from fn stops the walk early.
-func walkExpr(e prql.Expr, fn func(prql.Expr) bool) bool {
+func walkExpr(e ir.Expr, fn func(ir.Expr) bool) bool {
 	if e == nil {
 		return true
 	}
@@ -50,39 +50,39 @@ func walkExpr(e prql.Expr, fn func(prql.Expr) bool) bool {
 		return false
 	}
 	switch ex := e.(type) {
-	case *prql.Unary:
+	case *ir.Unary:
 		return walkExpr(ex.Expr, fn)
-	case *prql.IsNull:
+	case *ir.IsNull:
 		return walkExpr(ex.Expr, fn)
-	case *prql.Binary:
+	case *ir.Binary:
 		return walkExpr(ex.Left, fn) && walkExpr(ex.Right, fn)
-	case *prql.Call:
+	case *ir.Call:
 		for _, a := range ex.Args {
 			if !walkExpr(a.Value, fn) {
 				return false
 			}
 		}
-	case *prql.FString:
+	case *ir.FString:
 		for _, p := range ex.Parts {
 			if !walkExpr(p.Expr, fn) {
 				return false
 			}
 		}
-	case *prql.Array:
+	case *ir.Array:
 		for _, it := range ex.Items {
 			if !walkExpr(it, fn) {
 				return false
 			}
 		}
-	case *prql.Tuple:
+	case *ir.Tuple:
 		for _, f := range ex.Fields {
 			if !walkExpr(f.Value, fn) {
 				return false
 			}
 		}
-	case *prql.Range:
+	case *ir.Range:
 		return walkExpr(ex.Start, fn) && walkExpr(ex.End, fn)
-	case *prql.Case:
+	case *ir.Case:
 		for _, br := range ex.Branches {
 			if !walkExpr(br.Condition, fn) || !walkExpr(br.Value, fn) {
 				return false
@@ -92,14 +92,14 @@ func walkExpr(e prql.Expr, fn func(prql.Expr) bool) bool {
 	return true
 }
 
-func collectExprColRefs(e prql.Expr, used []bool) {
-	walkExpr(e, func(node prql.Expr) bool {
+func collectExprColRefs(e ir.Expr, used []bool) {
+	walkExpr(e, func(node ir.Expr) bool {
 		switch ex := node.(type) {
-		case *prql.ColumnRef:
+		case *ir.ColumnRef:
 			if ex.Index >= 0 && ex.Index < len(used) {
 				used[ex.Index] = true
 			}
-		case *prql.RowRef:
+		case *ir.RowRef:
 			for i := range ex.Names {
 				idx := ex.Offset + i
 				if idx >= 0 && idx < len(used) {
@@ -111,11 +111,11 @@ func collectExprColRefs(e prql.Expr, used []bool) {
 	})
 }
 
-func exprHasColumnOrParam(e prql.Expr) bool {
+func exprHasColumnOrParam(e ir.Expr) bool {
 	found := false
-	walkExpr(e, func(node prql.Expr) bool {
+	walkExpr(e, func(node ir.Expr) bool {
 		switch node.(type) {
-		case *prql.ColumnRef, *prql.ExcludedRef, *prql.RowRef, *prql.Param:
+		case *ir.ColumnRef, *ir.ExcludedRef, *ir.RowRef, *ir.Param:
 			found = true
 			return false
 		}
@@ -126,9 +126,9 @@ func exprHasColumnOrParam(e prql.Expr) bool {
 
 // mapExprChildren applies fn to every direct child expression of e, returning e
 // unchanged when no child pointer changes.
-func mapExprChildren(e prql.Expr, fn func(prql.Expr) (prql.Expr, error)) (prql.Expr, error) {
+func mapExprChildren(e ir.Expr, fn func(ir.Expr) (ir.Expr, error)) (ir.Expr, error) {
 	switch ex := e.(type) {
-	case *prql.Unary:
+	case *ir.Unary:
 		sub, err := fn(ex.Expr)
 		if err != nil || sub == ex.Expr {
 			return ex, err
@@ -136,7 +136,7 @@ func mapExprChildren(e prql.Expr, fn func(prql.Expr) (prql.Expr, error)) (prql.E
 		cp := *ex
 		cp.Expr = sub
 		return &cp, nil
-	case *prql.IsNull:
+	case *ir.IsNull:
 		sub, err := fn(ex.Expr)
 		if err != nil || sub == ex.Expr {
 			return ex, err
@@ -144,7 +144,7 @@ func mapExprChildren(e prql.Expr, fn func(prql.Expr) (prql.Expr, error)) (prql.E
 		cp := *ex
 		cp.Expr = sub
 		return &cp, nil
-	case *prql.Binary:
+	case *ir.Binary:
 		l, err := fn(ex.Left)
 		if err != nil {
 			return nil, err
@@ -159,9 +159,9 @@ func mapExprChildren(e prql.Expr, fn func(prql.Expr) (prql.Expr, error)) (prql.E
 		cp := *ex
 		cp.Left, cp.Right = l, r
 		return &cp, nil
-	case *prql.Call:
+	case *ir.Call:
 		changed := false
-		args := make([]prql.CallArg, len(ex.Args))
+		args := make([]ir.CallArg, len(ex.Args))
 		for i, a := range ex.Args {
 			v, err := fn(a.Value)
 			if err != nil {
@@ -179,9 +179,9 @@ func mapExprChildren(e prql.Expr, fn func(prql.Expr) (prql.Expr, error)) (prql.E
 		cp := *ex
 		cp.Args = args
 		return &cp, nil
-	case *prql.FString:
+	case *ir.FString:
 		changed := false
-		parts := make([]prql.FStringPart, len(ex.Parts))
+		parts := make([]ir.FStringPart, len(ex.Parts))
 		for i, p := range ex.Parts {
 			v, err := fn(p.Expr)
 			if err != nil {
@@ -199,9 +199,9 @@ func mapExprChildren(e prql.Expr, fn func(prql.Expr) (prql.Expr, error)) (prql.E
 		cp := *ex
 		cp.Parts = parts
 		return &cp, nil
-	case *prql.Array:
+	case *ir.Array:
 		changed := false
-		items := make([]prql.Expr, len(ex.Items))
+		items := make([]ir.Expr, len(ex.Items))
 		for i, it := range ex.Items {
 			v, err := fn(it)
 			if err != nil {
@@ -218,9 +218,9 @@ func mapExprChildren(e prql.Expr, fn func(prql.Expr) (prql.Expr, error)) (prql.E
 		cp := *ex
 		cp.Items = items
 		return &cp, nil
-	case *prql.Tuple:
+	case *ir.Tuple:
 		changed := false
-		fields := make([]prql.TupleField, len(ex.Fields))
+		fields := make([]ir.TupleField, len(ex.Fields))
 		for i, f := range ex.Fields {
 			v, err := fn(f.Value)
 			if err != nil {
@@ -238,7 +238,7 @@ func mapExprChildren(e prql.Expr, fn func(prql.Expr) (prql.Expr, error)) (prql.E
 		cp := *ex
 		cp.Fields = fields
 		return &cp, nil
-	case *prql.Range:
+	case *ir.Range:
 		s, err := fn(ex.Start)
 		if err != nil {
 			return nil, err
@@ -253,9 +253,9 @@ func mapExprChildren(e prql.Expr, fn func(prql.Expr) (prql.Expr, error)) (prql.E
 		cp := *ex
 		cp.Start, cp.End = s, en
 		return &cp, nil
-	case *prql.Case:
+	case *ir.Case:
 		changed := false
-		branches := make([]prql.CaseBranch, len(ex.Branches))
+		branches := make([]ir.CaseBranch, len(ex.Branches))
 		for i, br := range ex.Branches {
 			c, err := fn(br.Condition)
 			if err != nil {
@@ -268,7 +268,7 @@ func mapExprChildren(e prql.Expr, fn func(prql.Expr) (prql.Expr, error)) (prql.E
 			if c != br.Condition || v != br.Value {
 				changed = true
 			}
-			branches[i] = prql.CaseBranch{Condition: c, Value: v}
+			branches[i] = ir.CaseBranch{Condition: c, Value: v}
 		}
 		if !changed {
 			return ex, nil
@@ -281,19 +281,19 @@ func mapExprChildren(e prql.Expr, fn func(prql.Expr) (prql.Expr, error)) (prql.E
 	}
 }
 
-func remapExprCols(e prql.Expr, colMap []int) prql.Expr {
+func remapExprCols(e ir.Expr, colMap []int) ir.Expr {
 	if e == nil {
 		return nil
 	}
 	switch ex := e.(type) {
-	case *prql.ColumnRef:
+	case *ir.ColumnRef:
 		if ex.Index < 0 || ex.Index >= len(colMap) || colMap[ex.Index] < 0 || colMap[ex.Index] == ex.Index {
 			return ex
 		}
 		cp := *ex
 		cp.Index = colMap[ex.Index]
 		return &cp
-	case *prql.RowRef:
+	case *ir.RowRef:
 		if len(ex.Names) == 0 || ex.Offset < 0 || ex.Offset >= len(colMap) {
 			return ex
 		}
@@ -305,7 +305,7 @@ func remapExprCols(e prql.Expr, colMap []int) prql.Expr {
 		cp.Offset = newOff
 		return &cp
 	default:
-		out, _ := mapExprChildren(e, func(ch prql.Expr) (prql.Expr, error) {
+		out, _ := mapExprChildren(e, func(ch ir.Expr) (ir.Expr, error) {
 			return remapExprCols(ch, colMap), nil
 		})
 		return out
@@ -315,16 +315,16 @@ func remapExprCols(e prql.Expr, colMap []int) prql.Expr {
 // rewriteExprThroughProject rewrites e (evaluated over a Project's output) into an
 // expression over Project's input iff every referenced output column maps directly
 // to a pass-through ColumnRef in projExprs.
-func rewriteExprThroughProject(e prql.Expr, projExprs []prql.Expr) (prql.Expr, bool) {
+func rewriteExprThroughProject(e ir.Expr, projExprs []ir.Expr) (ir.Expr, bool) {
 	if e == nil {
 		return nil, true
 	}
 	switch ex := e.(type) {
-	case *prql.ColumnRef:
+	case *ir.ColumnRef:
 		if ex.Index < 0 || ex.Index >= len(projExprs) {
 			return nil, false
 		}
-		target, ok := projExprs[ex.Index].(*prql.ColumnRef)
+		target, ok := projExprs[ex.Index].(*ir.ColumnRef)
 		if !ok {
 			return nil, false
 		}
@@ -337,13 +337,13 @@ func rewriteExprThroughProject(e prql.Expr, projExprs []prql.Expr) (prql.Expr, b
 			cp.Path = combined
 		}
 		return &cp, true
-	case *prql.RowRef, *prql.ExcludedRef:
+	case *ir.RowRef, *ir.ExcludedRef:
 		return nil, false
-	case *prql.Literal, *prql.BlobLit, *prql.EnumRef, *prql.Param:
+	case *ir.Literal, *ir.BlobLit, *ir.EnumRef, *ir.Param:
 		return e, true
 	default:
 		okAll := true
-		out, _ := mapExprChildren(e, func(ch prql.Expr) (prql.Expr, error) {
+		out, _ := mapExprChildren(e, func(ch ir.Expr) (ir.Expr, error) {
 			r, ok := rewriteExprThroughProject(ch, projExprs)
 			if !ok {
 				okAll = false
@@ -358,65 +358,65 @@ func rewriteExprThroughProject(e prql.Expr, projExprs []prql.Expr) (prql.Expr, b
 	}
 }
 
-func splitConjuncts(e prql.Expr) []prql.Expr {
+func splitConjuncts(e ir.Expr) []ir.Expr {
 	if e == nil {
 		return nil
 	}
 	switch ex := e.(type) {
-	case *prql.Binary:
+	case *ir.Binary:
 		if ex.Op == token.TokenAnd {
 			out := splitConjuncts(ex.Left)
 			return append(out, splitConjuncts(ex.Right)...)
 		}
-	case *prql.Call:
+	case *ir.Call:
 		if ex.Func == "std.and" && len(ex.Args) == 2 {
 			out := splitConjuncts(ex.Args[0].Value)
 			return append(out, splitConjuncts(ex.Args[1].Value)...)
 		}
 	}
-	return []prql.Expr{e}
+	return []ir.Expr{e}
 }
 
-func splitDisjuncts(e prql.Expr) []prql.Expr {
+func splitDisjuncts(e ir.Expr) []ir.Expr {
 	if e == nil {
 		return nil
 	}
 	switch ex := e.(type) {
-	case *prql.Binary:
+	case *ir.Binary:
 		if ex.Op == token.TokenOr {
 			out := splitDisjuncts(ex.Left)
 			return append(out, splitDisjuncts(ex.Right)...)
 		}
-	case *prql.Call:
+	case *ir.Call:
 		if ex.Func == "std.or" && len(ex.Args) == 2 {
 			out := splitDisjuncts(ex.Args[0].Value)
 			return append(out, splitDisjuncts(ex.Args[1].Value)...)
 		}
 	}
-	return []prql.Expr{e}
+	return []ir.Expr{e}
 }
 
-func normalizeExprOpNode(e prql.Expr) prql.Expr {
+func normalizeExprOpNode(e ir.Expr) ir.Expr {
 	switch ex := e.(type) {
-	case *prql.Call:
+	case *ir.Call:
 		if tok, ok := stdBinaryOpMap[ex.Func]; ok && len(ex.Args) == 2 {
-			return &prql.Binary{Op: tok, Left: ex.Args[0].Value, Right: ex.Args[1].Value, Type: ex.Type}
+			return &ir.Binary{Op: tok, Left: ex.Args[0].Value, Right: ex.Args[1].Value, Type: ex.Type}
 		}
 		if ex.Func == "std.neg" && len(ex.Args) == 1 {
-			return &prql.Unary{Op: token.TokenMinus, Expr: ex.Args[0].Value, Type: ex.Type}
+			return &ir.Unary{Op: token.TokenMinus, Expr: ex.Args[0].Value, Type: ex.Type}
 		}
 		if ex.Func == "std.not" && len(ex.Args) == 1 {
-			return &prql.Unary{Op: token.TokenNot, Expr: ex.Args[0].Value, Type: ex.Type}
+			return &ir.Unary{Op: token.TokenNot, Expr: ex.Args[0].Value, Type: ex.Type}
 		}
 	}
 	return e
 }
 
-func exprEqual(a, b prql.Expr) bool {
+func exprEqual(a, b ir.Expr) bool {
 	return exprEqualDepth(a, b, 0)
 }
 
-func exprEqualDepth(a, b prql.Expr, depth int) bool {
+func exprEqualDepth(a, b ir.Expr, depth int) bool {
 	if depth > maxExprWalkDepth {
 		return false
 	}
@@ -427,11 +427,11 @@ func exprEqualDepth(a, b prql.Expr, depth int) bool {
 	b = normalizeExprOpNode(b)
 
 	switch ax := a.(type) {
-	case *prql.ColumnRef:
-		bx, ok := b.(*prql.ColumnRef)
+	case *ir.ColumnRef:
+		bx, ok := b.(*ir.ColumnRef)
 		return ok && ax.Index == bx.Index && slices.Equal(ax.Path, bx.Path)
-	case *prql.Literal:
-		bx, ok := b.(*prql.Literal)
+	case *ir.Literal:
+		bx, ok := b.(*ir.Literal)
 		if !ok {
 			return false
 		}
@@ -448,14 +448,14 @@ func exprEqualDepth(a, b prql.Expr, depth int) bool {
 		}
 		c, err := valcmp.CompareOrder(av, bv, valcmp.OrderOptions{})
 		return err == nil && c == 0
-	case *prql.BlobLit:
-		bx, ok := b.(*prql.BlobLit)
+	case *ir.BlobLit:
+		bx, ok := b.(*ir.BlobLit)
 		return ok && slices.Equal(ax.Data, bx.Data)
-	case *prql.EnumRef:
-		bx, ok := b.(*prql.EnumRef)
+	case *ir.EnumRef:
+		bx, ok := b.(*ir.EnumRef)
 		return ok && ax.EnumID == bx.EnumID && ax.Value == bx.Value
-	case *prql.Param:
-		bx, ok := b.(*prql.Param)
+	case *ir.Param:
+		bx, ok := b.(*ir.Param)
 		if !ok {
 			return false
 		}
@@ -463,19 +463,19 @@ func exprEqualDepth(a, b prql.Expr, depth int) bool {
 			return ax.Index == bx.Index
 		}
 		return ax.Name == bx.Name
-	case *prql.Unary:
-		bx, ok := b.(*prql.Unary)
+	case *ir.Unary:
+		bx, ok := b.(*ir.Unary)
 		return ok && ax.Op == bx.Op && exprEqualDepth(ax.Expr, bx.Expr, depth+1)
-	case *prql.IsNull:
-		bx, ok := b.(*prql.IsNull)
+	case *ir.IsNull:
+		bx, ok := b.(*ir.IsNull)
 		return ok && ax.Not == bx.Not && exprEqualDepth(ax.Expr, bx.Expr, depth+1)
-	case *prql.Binary:
-		bx, ok := b.(*prql.Binary)
+	case *ir.Binary:
+		bx, ok := b.(*ir.Binary)
 		return ok && ax.Op == bx.Op &&
 			exprEqualDepth(ax.Left, bx.Left, depth+1) &&
 			exprEqualDepth(ax.Right, bx.Right, depth+1)
-	case *prql.Call:
-		bx, ok := b.(*prql.Call)
+	case *ir.Call:
+		bx, ok := b.(*ir.Call)
 		if !ok || ax.Func != bx.Func || len(ax.Args) != len(bx.Args) {
 			return false
 		}
@@ -486,8 +486,8 @@ func exprEqualDepth(a, b prql.Expr, depth int) bool {
 			}
 		}
 		return true
-	case *prql.FString:
-		bx, ok := b.(*prql.FString)
+	case *ir.FString:
+		bx, ok := b.(*ir.FString)
 		if !ok || len(ax.Parts) != len(bx.Parts) {
 			return false
 		}
@@ -498,8 +498,8 @@ func exprEqualDepth(a, b prql.Expr, depth int) bool {
 			}
 		}
 		return true
-	case *prql.Array:
-		bx, ok := b.(*prql.Array)
+	case *ir.Array:
+		bx, ok := b.(*ir.Array)
 		if !ok || len(ax.Items) != len(bx.Items) {
 			return false
 		}
@@ -509,8 +509,8 @@ func exprEqualDepth(a, b prql.Expr, depth int) bool {
 			}
 		}
 		return true
-	case *prql.Tuple:
-		bx, ok := b.(*prql.Tuple)
+	case *ir.Tuple:
+		bx, ok := b.(*ir.Tuple)
 		if !ok || len(ax.Fields) != len(bx.Fields) {
 			return false
 		}
@@ -521,11 +521,11 @@ func exprEqualDepth(a, b prql.Expr, depth int) bool {
 			}
 		}
 		return true
-	case *prql.Range:
-		bx, ok := b.(*prql.Range)
+	case *ir.Range:
+		bx, ok := b.(*ir.Range)
 		return ok && exprEqualDepth(ax.Start, bx.Start, depth+1) && exprEqualDepth(ax.End, bx.End, depth+1)
-	case *prql.Case:
-		bx, ok := b.(*prql.Case)
+	case *ir.Case:
+		bx, ok := b.(*ir.Case)
 		if !ok || len(ax.Branches) != len(bx.Branches) {
 			return false
 		}
@@ -541,23 +541,23 @@ func exprEqualDepth(a, b prql.Expr, depth int) bool {
 	}
 }
 
-func joinConjuncts(preds []prql.Expr) prql.Expr {
+func joinConjuncts(preds []ir.Expr) ir.Expr {
 	if len(preds) == 0 {
 		return nil
 	}
 	acc := preds[0]
 	for _, p := range preds[1:] {
-		acc = &prql.Binary{
+		acc = &ir.Binary{
 			Op:    token.TokenAnd,
 			Left:  acc,
 			Right: p,
-			Type:  prql.TypeBool,
+			Type:  ir.TypeBool,
 		}
 	}
 	return acc
 }
 
-func foldExpr(e prql.Expr, folder ConstantFolder, depth int) (prql.Expr, error) {
+func foldExpr(e ir.Expr, folder ConstantFolder, depth int) (ir.Expr, error) {
 	if e == nil || depth > maxExprWalkDepth {
 		return e, nil
 	}
@@ -570,7 +570,7 @@ func foldExpr(e prql.Expr, folder ConstantFolder, depth int) (prql.Expr, error) 
 		}
 	}
 
-	mapped, err := mapExprChildren(e, func(ch prql.Expr) (prql.Expr, error) {
+	mapped, err := mapExprChildren(e, func(ch ir.Expr) (ir.Expr, error) {
 		return foldExpr(ch, folder, depth+1)
 	})
 	if err != nil {
@@ -578,21 +578,21 @@ func foldExpr(e prql.Expr, folder ConstantFolder, depth int) (prql.Expr, error) 
 	}
 
 	switch ex := mapped.(type) {
-	case *prql.IsNull:
-		if lit, ok := ex.Expr.(*prql.Literal); ok {
-			isNull := lit.Type == prql.TypeNull || lit.Value == nil
+	case *ir.IsNull:
+		if lit, ok := ex.Expr.(*ir.Literal); ok {
+			isNull := lit.Type == ir.TypeNull || lit.Value == nil
 			if ex.Not {
-				return &prql.Literal{Value: !isNull, Type: prql.TypeBool}, nil
+				return &ir.Literal{Value: !isNull, Type: ir.TypeBool}, nil
 			}
-			return &prql.Literal{Value: isNull, Type: prql.TypeBool}, nil
+			return &ir.Literal{Value: isNull, Type: ir.TypeBool}, nil
 		}
-		if _, ok := ex.Expr.(*prql.BlobLit); ok {
-			return &prql.Literal{Value: ex.Not, Type: prql.TypeBool}, nil
+		if _, ok := ex.Expr.(*ir.BlobLit); ok {
+			return &ir.Literal{Value: ex.Not, Type: ir.TypeBool}, nil
 		}
-		if _, ok := ex.Expr.(*prql.EnumRef); ok {
-			return &prql.Literal{Value: ex.Not, Type: prql.TypeBool}, nil
+		if _, ok := ex.Expr.(*ir.EnumRef); ok {
+			return &ir.Literal{Value: ex.Not, Type: ir.TypeBool}, nil
 		}
-	case *prql.Binary:
+	case *ir.Binary:
 		switch ex.Op {
 		case token.TokenAnd:
 			if simplified, ok := simplifyAndExpr(ex.Left, ex.Right); ok {
@@ -607,11 +607,11 @@ func foldExpr(e prql.Expr, folder ConstantFolder, depth int) (prql.Expr, error) 
 	return mapped, nil
 }
 
-func simplifyAndExpr(l, r prql.Expr) (prql.Expr, bool) {
+func simplifyAndExpr(l, r ir.Expr) (ir.Expr, bool) {
 	lb, lKnown, lNull := evalBoolConst(l)
 	rb, rKnown, rNull := evalBoolConst(r)
 	if lKnown && !lb {
-		return &prql.Literal{Value: false, Type: prql.TypeBool}, true
+		return &ir.Literal{Value: false, Type: ir.TypeBool}, true
 	}
 	if lKnown && lb {
 		return r, true
@@ -620,19 +620,19 @@ func simplifyAndExpr(l, r prql.Expr) (prql.Expr, bool) {
 		return l, true
 	}
 	if rKnown && !rb && (lKnown || lNull) {
-		return &prql.Literal{Value: false, Type: prql.TypeBool}, true
+		return &ir.Literal{Value: false, Type: ir.TypeBool}, true
 	}
 	if lNull && rNull {
-		return &prql.Literal{Value: nil, Type: prql.TypeNull}, true
+		return &ir.Literal{Value: nil, Type: ir.TypeNull}, true
 	}
 	return nil, false
 }
 
-func simplifyOrExpr(l, r prql.Expr) (prql.Expr, bool) {
+func simplifyOrExpr(l, r ir.Expr) (ir.Expr, bool) {
 	lb, lKnown, lNull := evalBoolConst(l)
 	rb, rKnown, _ := evalBoolConst(r)
 	if lKnown && lb {
-		return &prql.Literal{Value: true, Type: prql.TypeBool}, true
+		return &ir.Literal{Value: true, Type: ir.TypeBool}, true
 	}
 	if lKnown && !lb {
 		return r, true
@@ -641,23 +641,23 @@ func simplifyOrExpr(l, r prql.Expr) (prql.Expr, bool) {
 		return l, true
 	}
 	if rKnown && rb && (lKnown || lNull) {
-		return &prql.Literal{Value: true, Type: prql.TypeBool}, true
+		return &ir.Literal{Value: true, Type: ir.TypeBool}, true
 	}
 	return nil, false
 }
 
-func evalBoolConst(e prql.Expr) (val, isBool, isNull bool) {
+func evalBoolConst(e ir.Expr) (val, isBool, isNull bool) {
 	switch ex := e.(type) {
-	case *prql.Literal:
-		if ex.Type == prql.TypeNull || ex.Value == nil {
+	case *ir.Literal:
+		if ex.Type == ir.TypeNull || ex.Value == nil {
 			return false, false, true
 		}
-		if ex.Type == prql.TypeBool {
+		if ex.Type == ir.TypeBool {
 			if b, ok := ex.Value.(bool); ok {
 				return b, true, false
 			}
 		}
-	case *prql.Unary:
+	case *ir.Unary:
 		if ex.Op == token.TokenNot {
 			subVal, subBool, subNull := evalBoolConst(ex.Expr)
 			if subNull {
@@ -671,55 +671,55 @@ func evalBoolConst(e prql.Expr) (val, isBool, isNull bool) {
 	return false, false, false
 }
 
-func recordValueToExpr(v record.Value, orig prql.Expr) (prql.Expr, bool) {
+func recordValueToExpr(v record.Value, orig ir.Expr) (ir.Expr, bool) {
 	if v.IsNull() {
-		return &prql.Literal{Type: prql.TypeNull, Value: nil}, true
+		return &ir.Literal{Type: ir.TypeNull, Value: nil}, true
 	}
 	switch v.Type() {
 	case record.TypeBool:
-		return &prql.Literal{Type: prql.TypeBool, Value: v.Bool()}, true
+		return &ir.Literal{Type: ir.TypeBool, Value: v.Bool()}, true
 	case record.TypeInt:
-		return &prql.Literal{Type: prql.TypeInt, Value: v.Int64()}, true
+		return &ir.Literal{Type: ir.TypeInt, Value: v.Int64()}, true
 	case record.TypeFloat:
 		f := v.Float64()
 		if math.IsNaN(f) || math.IsInf(f, 0) {
 			return nil, false
 		}
-		return &prql.Literal{Type: prql.TypeFloat, Value: f}, true
+		return &ir.Literal{Type: ir.TypeFloat, Value: f}, true
 	case record.TypeText:
-		return &prql.Literal{Type: prql.TypeText, Value: v.Text()}, true
+		return &ir.Literal{Type: ir.TypeText, Value: v.Text()}, true
 	case record.TypeBlob:
 		data := v.Bytes()
-		return &prql.BlobLit{
+		return &ir.BlobLit{
 			Data: slices.Clone(data),
 			Hex:  hex.EncodeToString(data),
-			Type: prql.TypeBlob,
+			Type: ir.TypeBlob,
 		}, true
 	case record.TypeDate:
 		t := time.Unix(int64(v.DateDays())*secondsPerDay, 0).UTC()
 		if t.Year() < 0 || t.Year() > 9999 {
 			return nil, false
 		}
-		return &prql.Literal{Type: prql.TypeDate, Value: t.Format(dateOnlyLayout)}, true
+		return &ir.Literal{Type: ir.TypeDate, Value: t.Format(dateOnlyLayout)}, true
 	case record.TypeTime:
 		s := time.Unix(0, v.TimeNanos()).UTC().Format("15:04:05.999999999")
-		return &prql.Literal{Type: prql.TypeTime, Value: s}, true
+		return &ir.Literal{Type: ir.TypeTime, Value: s}, true
 	case record.TypeTimestamp:
 		sec, nsec := v.Timestamp()
 		t := time.Unix(sec, int64(nsec)).UTC()
 		if t.Year() < 0 || t.Year() > 9999 {
 			return nil, false
 		}
-		return &prql.Literal{
-			Type:  prql.TypeTimestamp,
+		return &ir.Literal{
+			Type:  ir.TypeTimestamp,
 			Value: t.Format(time.RFC3339Nano),
 		}, true
 	case record.TypeUUID:
 		u := v.UUID()
 		s := fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
-		return &prql.Literal{Type: prql.TypeUUID, Value: s}, true
+		return &ir.Literal{Type: ir.TypeUUID, Value: s}, true
 	case record.TypeEnum:
-		if er, ok := orig.(*prql.EnumRef); ok && er.Value == v.Enum() {
+		if er, ok := orig.(*ir.EnumRef); ok && er.Value == v.Enum() {
 			cp := *er
 			return &cp, true
 		}
@@ -729,22 +729,22 @@ func recordValueToExpr(v record.Value, orig prql.Expr) (prql.Expr, bool) {
 	}
 }
 
-func exprToRecordValue(e prql.Expr, folder ConstantFolder) (record.Value, bool, error) {
+func exprToRecordValue(e ir.Expr, folder ConstantFolder) (record.Value, bool, error) {
 	if e == nil {
 		return record.Value{}, false, nil
 	}
 	switch ex := e.(type) {
-	case *prql.Literal:
+	case *ir.Literal:
 		val, err := literalToRecordValue(ex)
 		if err != nil {
 			return record.Value{}, false, err
 		}
 		return val, true, nil
-	case *prql.BlobLit:
+	case *ir.BlobLit:
 		return record.BlobValue(ex.Data), true, nil
-	case *prql.EnumRef:
+	case *ir.EnumRef:
 		return record.EnumValue(ex.Value), true, nil
-	case *prql.Unary:
+	case *ir.Unary:
 		if ex.Op == token.TokenPlus || ex.Op == token.TokenMinus {
 			sub, ok, err := exprToRecordValue(ex.Expr, folder)
 			if err != nil || !ok {
@@ -776,22 +776,22 @@ func exprToRecordValue(e prql.Expr, folder ConstantFolder) (record.Value, bool, 
 	return record.Value{}, false, nil
 }
 
-func literalToRecordValue(lit *prql.Literal) (record.Value, error) {
-	if lit.Type == prql.TypeNull || lit.Value == nil {
+func literalToRecordValue(lit *ir.Literal) (record.Value, error) {
+	if lit.Type == ir.TypeNull || lit.Value == nil {
 		return record.NullValue(), nil
 	}
 	switch lit.Type {
-	case prql.TypeBool:
+	case ir.TypeBool:
 		b, ok := lit.Value.(bool)
 		if !ok {
 			return record.Value{}, fmt.Errorf("%w: invalid bool literal %T", ErrInvalidPlan, lit.Value)
 		}
 		return record.BoolValue(b), nil
-	case prql.TypeInt:
+	case ir.TypeInt:
 		return intLiteralToRecordValue(lit.Value)
-	case prql.TypeFloat:
+	case ir.TypeFloat:
 		return floatLiteralToRecordValue(lit.Value)
-	case prql.TypeText:
+	case ir.TypeText:
 		s, ok := lit.Value.(string)
 		if !ok {
 			return record.Value{}, fmt.Errorf("%w: invalid text literal %T", ErrInvalidPlan, lit.Value)
@@ -800,14 +800,14 @@ func literalToRecordValue(lit *prql.Literal) (record.Value, error) {
 			return record.Value{}, record.ErrInvalidUTF8
 		}
 		return record.TextValue(s), nil
-	case prql.TypeBlob:
+	case ir.TypeBlob:
 		switch v := lit.Value.(type) {
 		case []byte:
 			return record.BlobValue(v), nil
 		case string:
 			return record.BlobValue([]byte(v)), nil
 		}
-	case prql.TypeDate:
+	case ir.TypeDate:
 		switch v := lit.Value.(type) {
 		case string:
 			return parseDateLiteral(v)
@@ -819,32 +819,32 @@ func literalToRecordValue(lit *prql.Literal) (record.Value, error) {
 			}
 			return record.DateValue(int32(v)), nil
 		}
-	case prql.TypeTime:
+	case ir.TypeTime:
 		switch v := lit.Value.(type) {
 		case string:
 			return parseTimeLiteral(v)
 		case int64:
 			return record.TimeValue(v)
 		}
-	case prql.TypeTimestamp:
+	case ir.TypeTimestamp:
 		if s, ok := lit.Value.(string); ok {
 			return parseTimestampLiteral(s)
 		}
-	case prql.TypeUUID:
+	case ir.TypeUUID:
 		switch v := lit.Value.(type) {
 		case string:
 			return parseUUIDLiteral(v)
 		case [16]byte:
 			return record.UUIDValue(v), nil
 		}
-	case prql.TypeJSON:
+	case ir.TypeJSON:
 		switch v := lit.Value.(type) {
 		case string:
 			return record.JSONTextValue([]byte(v))
 		case []byte:
 			return record.JSONTextValue(v)
 		}
-	case prql.TypeEnum:
+	case ir.TypeEnum:
 		switch v := lit.Value.(type) {
 		case int16:
 			return record.EnumValue(v), nil
@@ -854,7 +854,7 @@ func literalToRecordValue(lit *prql.Literal) (record.Value, error) {
 			}
 			return record.EnumValue(int16(v)), nil
 		}
-	case prql.TypeUnknown:
+	case ir.TypeUnknown:
 		return dynamicLiteralToRecordValue(lit.Value)
 	}
 	return record.Value{}, fmt.Errorf("%w: unsupported literal type %s", ErrInvalidPlan, lit.Type)
@@ -951,31 +951,31 @@ func parseUUIDLiteral(s string) (record.Value, error) {
 	return v, nil
 }
 
-func prqlTypeToRecordType(t prql.Type) (record.Type, bool) {
+func prqlTypeToRecordType(t ir.Type) (record.Type, bool) {
 	switch t {
-	case prql.TypeBool:
+	case ir.TypeBool:
 		return record.TypeBool, true
-	case prql.TypeInt:
+	case ir.TypeInt:
 		return record.TypeInt, true
-	case prql.TypeFloat:
+	case ir.TypeFloat:
 		return record.TypeFloat, true
-	case prql.TypeText:
+	case ir.TypeText:
 		return record.TypeText, true
-	case prql.TypeBlob:
+	case ir.TypeBlob:
 		return record.TypeBlob, true
-	case prql.TypeDate:
+	case ir.TypeDate:
 		return record.TypeDate, true
-	case prql.TypeTime:
+	case ir.TypeTime:
 		return record.TypeTime, true
-	case prql.TypeTimestamp:
+	case ir.TypeTimestamp:
 		return record.TypeTimestamp, true
-	case prql.TypeUUID:
+	case ir.TypeUUID:
 		return record.TypeUUID, true
-	case prql.TypeEnum:
+	case ir.TypeEnum:
 		return record.TypeEnum, true
-	case prql.TypeJSON:
+	case ir.TypeJSON:
 		return record.TypeJSON, true
-	case prql.TypeComposite, prql.TypeTuple:
+	case ir.TypeComposite, ir.TypeTuple:
 		return record.TypeStruct, true
 	default:
 		return record.TypeNull, false
@@ -983,15 +983,15 @@ func prqlTypeToRecordType(t prql.Type) (record.Type, bool) {
 }
 
 func exprTypeIdentity(
-	e prql.Expr,
-	schema []prql.Column,
-) (typ prql.Type, typeName string, enumID int, fields []prql.Column) {
+	e ir.Expr,
+	schema []ir.Column,
+) (typ ir.Type, typeName string, enumID int, fields []ir.Column) {
 	switch ex := e.(type) {
-	case *prql.ColumnRef:
+	case *ir.ColumnRef:
 		if ex.Index >= 0 && ex.Index < len(schema) {
 			col := schema[ex.Index]
 			for _, fieldID := range ex.Path {
-				var found *prql.Column
+				var found *ir.Column
 				for i := range col.Fields {
 					if col.Fields[i].FieldID == fieldID {
 						found = &col.Fields[i]
@@ -1006,58 +1006,58 @@ func exprTypeIdentity(
 			return col.Type, col.TypeName, col.EnumID, cloneColumns(col.Fields)
 		}
 		return ex.Type, ex.TypeName, ex.EnumID, nil
-	case *prql.Literal:
+	case *ir.Literal:
 		return ex.Type, "", 0, nil
-	case *prql.BlobLit:
-		return prql.TypeBlob, "", 0, nil
-	case *prql.EnumRef:
-		return prql.TypeEnum, ex.TypeName, ex.EnumID, nil
-	case *prql.Param:
+	case *ir.BlobLit:
+		return ir.TypeBlob, "", 0, nil
+	case *ir.EnumRef:
+		return ir.TypeEnum, ex.TypeName, ex.EnumID, nil
+	case *ir.Param:
 		return ex.Type, ex.TypeName, ex.EnumID, nil
-	case *prql.Unary:
+	case *ir.Unary:
 		return ex.Type, "", 0, nil
-	case *prql.Binary:
+	case *ir.Binary:
 		if ex.Op == token.TokenSlash || ex.Op == token.TokenPow {
-			return prql.TypeFloat, "", 0, nil
+			return ir.TypeFloat, "", 0, nil
 		}
 		return ex.Type, "", 0, nil
-	case *prql.IsNull:
-		return prql.TypeBool, "", 0, nil
-	case *prql.Call:
+	case *ir.IsNull:
+		return ir.TypeBool, "", 0, nil
+	case *ir.Call:
 		switch ex.Func {
 		case "std.min", "std.max":
 			if len(ex.Args) == 1 {
 				return exprTypeIdentity(ex.Args[0].Value, schema)
 			}
 		case "std.concat_array":
-			if ex.Type == prql.TypeUnknown {
-				return prql.TypeJSON, "", 0, nil
+			if ex.Type == ir.TypeUnknown {
+				return ir.TypeJSON, "", 0, nil
 			}
 		}
 		return ex.Type, "", 0, nil
-	case *prql.FString:
-		return prql.TypeText, "", 0, nil
-	case *prql.Array:
-		return prql.TypeArray, "", 0, nil
-	case *prql.Tuple:
-		return prql.TypeTuple, "", 0, nil
-	case *prql.Range:
-		return prql.TypeRange, "", 0, nil
-	case *prql.RowRef:
+	case *ir.FString:
+		return ir.TypeText, "", 0, nil
+	case *ir.Array:
+		return ir.TypeArray, "", 0, nil
+	case *ir.Tuple:
+		return ir.TypeTuple, "", 0, nil
+	case *ir.Range:
+		return ir.TypeRange, "", 0, nil
+	case *ir.RowRef:
 		return ex.Type, "", 0, nil
-	case *prql.Case:
+	case *ir.Case:
 		return ex.Type, "", 0, nil
 	default:
-		return prql.TypeUnknown, "", 0, nil
+		return ir.TypeUnknown, "", 0, nil
 	}
 }
 
-func columnForExpr(e prql.Expr, name string, segs []string, schema []prql.Column) prql.Column {
+func columnForExpr(e ir.Expr, name string, segs []string, schema []ir.Column) ir.Column {
 	typ, typeName, enumID, fields := exprTypeIdentity(e, schema)
 	if len(segs) == 0 && name != "" {
 		segs = []string{name}
 	}
-	return prql.Column{
+	return ir.Column{
 		Name:     name,
 		Segments: slices.Clone(segs),
 		Type:     typ,
@@ -1067,7 +1067,7 @@ func columnForExpr(e prql.Expr, name string, segs []string, schema []prql.Column
 	}
 }
 
-func foldIntBound(e prql.Expr, folder ConstantFolder) (val int64, isConst, isNull bool, err error) {
+func foldIntBound(e ir.Expr, folder ConstantFolder) (val int64, isConst, isNull bool, err error) {
 	if e == nil {
 		return 0, false, false, nil
 	}
@@ -1102,23 +1102,23 @@ func formatIntBoundDebug(v record.Value) string {
 	}
 }
 
-func isPureErrorFreeExpr(e prql.Expr) bool {
+func isPureErrorFreeExpr(e ir.Expr) bool {
 	if e == nil {
 		return true
 	}
 	switch ex := e.(type) {
-	case *prql.Literal, *prql.BlobLit, *prql.EnumRef, *prql.ColumnRef, *prql.RowRef:
+	case *ir.Literal, *ir.BlobLit, *ir.EnumRef, *ir.ColumnRef, *ir.RowRef:
 		return true
-	case *prql.IsNull:
+	case *ir.IsNull:
 		return isPureErrorFreeExpr(ex.Expr)
-	case *prql.Unary:
+	case *ir.Unary:
 		switch ex.Op {
 		case token.TokenNot, token.TokenPlus:
 			return isPureErrorFreeExpr(ex.Expr)
 		default:
 			return false
 		}
-	case *prql.Binary:
+	case *ir.Binary:
 		switch ex.Op {
 		case token.TokenAnd, token.TokenOr,
 			token.TokenEq, token.TokenNeq,
@@ -1133,8 +1133,8 @@ func isPureErrorFreeExpr(e prql.Expr) bool {
 	}
 }
 
-func allErrorFreeExprs(exprs []prql.Expr) bool {
-	return slices.IndexFunc(exprs, func(e prql.Expr) bool {
+func allErrorFreeExprs(exprs []ir.Expr) bool {
+	return slices.IndexFunc(exprs, func(e ir.Expr) bool {
 		return !isPureErrorFreeExpr(e)
 	}) < 0
 }

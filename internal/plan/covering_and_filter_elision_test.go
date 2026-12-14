@@ -7,7 +7,7 @@ import (
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 )
 
 func buildCoveringAndElisionCatalog(t *testing.T) *catalog.Catalog {
@@ -16,7 +16,7 @@ func buildCoveringAndElisionCatalog(t *testing.T) *catalog.Catalog {
 	if err := b.AddEnum(catalog.EnumDef{
 		ID:   1,
 		Name: "Region",
-		Members: []prql.EnumMember{
+		Members: []ir.EnumMember{
 			{Name: "us", Value: 1},
 			{Name: "eu", Value: 2},
 		},
@@ -29,13 +29,13 @@ func buildCoveringAndElisionCatalog(t *testing.T) *catalog.Catalog {
 		ClusteredPK: false,
 		PKColumns:   []string{"stationuuid"},
 		Columns: []catalog.ColumnDef{
-			{Name: "stationuuid", Type: prql.TypeText, PrimaryKey: true, Nullable: false},
-			{Name: "name", Type: prql.TypeText, Nullable: false},
-			{Name: "country", Type: prql.TypeText, Nullable: true},
-			{Name: "clickcount", Type: prql.TypeInt, Nullable: true},
-			{Name: "votes", Type: prql.TypeInt, Nullable: true},
-			{Name: "score", Type: prql.TypeFloat, Nullable: true},
-			{Name: "region", Type: prql.TypeEnum, TypeName: "Region", EnumID: 1, Nullable: false},
+			{Name: "stationuuid", Type: ir.TypeText, PrimaryKey: true, Nullable: false},
+			{Name: "name", Type: ir.TypeText, Nullable: false},
+			{Name: "country", Type: ir.TypeText, Nullable: true},
+			{Name: "clickcount", Type: ir.TypeInt, Nullable: true},
+			{Name: "votes", Type: ir.TypeInt, Nullable: true},
+			{Name: "score", Type: ir.TypeFloat, Nullable: true},
+			{Name: "region", Type: ir.TypeEnum, TypeName: "Region", EnumID: 1, Nullable: false},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable stations: %v", err)
@@ -85,10 +85,10 @@ func buildCoveringAndElisionCatalog(t *testing.T) *catalog.Catalog {
 			TableName:  "stations",
 			RootPageID: page.ID(9),
 			Keys: []catalog.IndexKeyDef{{
-				Expr: &prql.Call{
+				Expr: &ir.Call{
 					Func: "text.lower",
-					Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Name: "name", Type: prql.TypeText}}},
-					Type: prql.TypeText,
+					Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Name: "name", Type: ir.TypeText}}},
+					Type: ir.TypeText,
 				},
 				ExprText: "text.lower name",
 			}},
@@ -105,10 +105,10 @@ func buildCoveringAndElisionCatalog(t *testing.T) *catalog.Catalog {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "score", Type: prql.TypeInt, Nullable: false},
-			{Name: "val", Type: prql.TypeFloat, Nullable: false},
-			{Name: "label", Type: prql.TypeText, Nullable: false},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "score", Type: ir.TypeInt, Nullable: false},
+			{Name: "val", Type: ir.TypeFloat, Nullable: false},
+			{Name: "label", Type: ir.TypeText, Nullable: false},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable items: %v", err)

@@ -6,7 +6,7 @@ import (
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 )
 
 func buildRangeINLJCatalog(t *testing.T) *catalog.Catalog {
@@ -18,11 +18,11 @@ func buildRangeINLJCatalog(t *testing.T) *catalog.Catalog {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "name", Type: prql.TypeText, Nullable: false},
-			{Name: "clickcount", Type: prql.TypeInt, Nullable: true},
-			{Name: "score", Type: prql.TypeFloat, Nullable: true},
-			{Name: "cat", Type: prql.TypeText, Nullable: true},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "name", Type: ir.TypeText, Nullable: false},
+			{Name: "clickcount", Type: ir.TypeInt, Nullable: true},
+			{Name: "score", Type: ir.TypeFloat, Nullable: true},
+			{Name: "cat", Type: ir.TypeText, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable stations: %v", err)
@@ -58,11 +58,11 @@ func buildRangeINLJCatalog(t *testing.T) *catalog.Catalog {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "lo", Type: prql.TypeInt, Nullable: true},
-			{Name: "hi", Type: prql.TypeInt, Nullable: true},
-			{Name: "flo", Type: prql.TypeFloat, Nullable: true},
-			{Name: "cat", Type: prql.TypeText, Nullable: true},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "lo", Type: ir.TypeInt, Nullable: true},
+			{Name: "hi", Type: ir.TypeInt, Nullable: true},
+			{Name: "flo", Type: ir.TypeFloat, Nullable: true},
+			{Name: "cat", Type: ir.TypeText, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable bounds: %v", err)

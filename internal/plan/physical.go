@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"ghala.dev/internal/catalog"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -15,7 +15,7 @@ const RowKeyColumn uint16 = math.MaxUint16
 
 // ConstantFolder evaluates pure deterministic scalar expressions at plan time.
 type ConstantFolder interface {
-	FoldConst(expr prql.Expr) (record.Value, bool, error)
+	FoldConst(expr ir.Expr) (record.Value, bool, error)
 }
 
 // TableStats holds lightweight physical size estimates for a base table.
@@ -39,7 +39,7 @@ type OptimizeOptions struct {
 // PhysicalPlan is the optimized executable physical plan and output metadata.
 type PhysicalPlan struct {
 	Root      PhysicalNode
-	Schema    []prql.Column
+	Schema    []ir.Column
 	IsExplain bool
 	IsAnalyze bool
 }
@@ -61,7 +61,7 @@ func (p *PhysicalPlan) String() string {
 
 // PhysicalNode is an operator node in the executable physical query plan.
 type PhysicalNode interface {
-	Schema() []prql.Column
+	Schema() []ir.Column
 	Children() []PhysicalNode
 	Explain() string
 	physicalNode()
@@ -71,7 +71,7 @@ type PhysicalNode interface {
 // When Expr is non-nil, the bound is parameterized and evaluated on Rebind.
 type BoundEndpoint struct {
 	Value     record.Value
-	Expr      prql.Expr
+	Expr      ir.Expr
 	Inclusive bool
 	IsSet     bool
 }
@@ -90,7 +90,7 @@ type ColumnRange struct {
 type PhysicalTableScan struct {
 	Table         *catalog.TableDef
 	Alias         string
-	Columns       []prql.Column
+	Columns       []ir.Column
 	ProjectedCols []uint16
 	RowKeyRange   *ColumnRange
 	Reverse       bool
@@ -98,7 +98,7 @@ type PhysicalTableScan struct {
 	BatchSizeHint int
 }
 
-func (n *PhysicalTableScan) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalTableScan) Schema() []ir.Column      { return n.Columns }
 func (n *PhysicalTableScan) Children() []PhysicalNode { return nil }
 func (*PhysicalTableScan) physicalNode()              {}
 func (n *PhysicalTableScan) Explain() string {
@@ -119,7 +119,7 @@ type PhysicalIndexScan struct {
 	Table         *catalog.TableDef
 	Index         *catalog.IndexDef
 	Alias         string
-	Columns       []prql.Column
+	Columns       []ir.Column
 	ProjectedCols []uint16
 	KeyBounds     []ColumnRange
 	Reverse       bool
@@ -129,7 +129,7 @@ type PhysicalIndexScan struct {
 	BatchSizeHint int
 }
 
-func (n *PhysicalIndexScan) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalIndexScan) Schema() []ir.Column      { return n.Columns }
 func (n *PhysicalIndexScan) Children() []PhysicalNode { return nil }
 func (*PhysicalIndexScan) physicalNode()              {}
 func (n *PhysicalIndexScan) Explain() string {
@@ -166,11 +166,11 @@ type PhysicalIndexUnion struct {
 	Table         *catalog.TableDef
 	Alias         string
 	Branches      []PhysicalNode
-	Columns       []prql.Column
+	Columns       []ir.Column
 	ProjectedCols []uint16
 }
 
-func (n *PhysicalIndexUnion) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalIndexUnion) Schema() []ir.Column      { return n.Columns }
 func (n *PhysicalIndexUnion) Children() []PhysicalNode { return n.Branches }
 func (*PhysicalIndexUnion) physicalNode()              {}
 func (n *PhysicalIndexUnion) Explain() string {
@@ -181,11 +181,11 @@ func (n *PhysicalIndexUnion) Explain() string {
 type PhysicalVirtualScan struct {
 	VirtualTable  *catalog.VirtualTableDef
 	Alias         string
-	Columns       []prql.Column
+	Columns       []ir.Column
 	ProjectedCols []uint16
 }
 
-func (n *PhysicalVirtualScan) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalVirtualScan) Schema() []ir.Column      { return n.Columns }
 func (n *PhysicalVirtualScan) Children() []PhysicalNode { return nil }
 func (*PhysicalVirtualScan) physicalNode()              {}
 func (n *PhysicalVirtualScan) Explain() string {
@@ -198,12 +198,12 @@ func (n *PhysicalVirtualScan) Explain() string {
 
 // PhysicalValues emits rows from an inline relation literal.
 type PhysicalValues struct {
-	Columns       []prql.Column
-	Rows          [][]prql.Expr
+	Columns       []ir.Column
+	Rows          [][]ir.Expr
 	ProjectedCols []uint16
 }
 
-func (n *PhysicalValues) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalValues) Schema() []ir.Column      { return n.Columns }
 func (n *PhysicalValues) Children() []PhysicalNode { return nil }
 func (*PhysicalValues) physicalNode()              {}
 func (n *PhysicalValues) Explain() string {
@@ -213,10 +213,10 @@ func (n *PhysicalValues) Explain() string {
 // PhysicalFilter filters rows from Input using residual Predicate.
 type PhysicalFilter struct {
 	Input     PhysicalNode
-	Predicate prql.Expr
+	Predicate ir.Expr
 }
 
-func (n *PhysicalFilter) Schema() []prql.Column    { return n.Input.Schema() }
+func (n *PhysicalFilter) Schema() []ir.Column      { return n.Input.Schema() }
 func (n *PhysicalFilter) Children() []PhysicalNode { return []PhysicalNode{n.Input} }
 func (*PhysicalFilter) physicalNode()              {}
 func (n *PhysicalFilter) Explain() string {
@@ -226,12 +226,12 @@ func (n *PhysicalFilter) Explain() string {
 // PhysicalProject evaluates Exprs over Input to produce Columns.
 type PhysicalProject struct {
 	Input   PhysicalNode
-	Columns []prql.Column
-	Exprs   []prql.Expr
+	Columns []ir.Column
+	Exprs   []ir.Expr
 	Names   []string
 }
 
-func (n *PhysicalProject) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalProject) Schema() []ir.Column      { return n.Columns }
 func (n *PhysicalProject) Children() []PhysicalNode { return []PhysicalNode{n.Input} }
 func (*PhysicalProject) physicalNode()              {}
 func (n *PhysicalProject) Explain() string {
@@ -241,10 +241,10 @@ func (n *PhysicalProject) Explain() string {
 // PhysicalSort sorts Input rows by OrderBy.
 type PhysicalSort struct {
 	Input   PhysicalNode
-	OrderBy []prql.SortField
+	OrderBy []ir.SortField
 }
 
-func (n *PhysicalSort) Schema() []prql.Column    { return n.Input.Schema() }
+func (n *PhysicalSort) Schema() []ir.Column      { return n.Input.Schema() }
 func (n *PhysicalSort) Children() []PhysicalNode { return []PhysicalNode{n.Input} }
 func (*PhysicalSort) physicalNode()              {}
 func (n *PhysicalSort) Explain() string {
@@ -254,12 +254,12 @@ func (n *PhysicalSort) Explain() string {
 // PhysicalTopN maintains a bounded heap of Offset+Limit rows ordered by OrderBy.
 type PhysicalTopN struct {
 	Input   PhysicalNode
-	OrderBy []prql.SortField
+	OrderBy []ir.SortField
 	Offset  int64
 	Limit   int64
 }
 
-func (n *PhysicalTopN) Schema() []prql.Column    { return n.Input.Schema() }
+func (n *PhysicalTopN) Schema() []ir.Column      { return n.Input.Schema() }
 func (n *PhysicalTopN) Children() []PhysicalNode { return []PhysicalNode{n.Input} }
 func (*PhysicalTopN) physicalNode()              {}
 func (n *PhysicalTopN) Explain() string {
@@ -272,11 +272,11 @@ type PhysicalLimit struct {
 	Offset    int64
 	Limit     int64
 	HasLimit  bool
-	StartExpr prql.Expr
-	EndExpr   prql.Expr
+	StartExpr ir.Expr
+	EndExpr   ir.Expr
 }
 
-func (n *PhysicalLimit) Schema() []prql.Column    { return n.Input.Schema() }
+func (n *PhysicalLimit) Schema() []ir.Column      { return n.Input.Schema() }
 func (n *PhysicalLimit) Children() []PhysicalNode { return []PhysicalNode{n.Input} }
 func (*PhysicalLimit) physicalNode()              {}
 func (n *PhysicalLimit) Explain() string {
@@ -285,10 +285,10 @@ func (n *PhysicalLimit) Explain() string {
 
 // PhysicalEmpty emits zero rows with Columns schema.
 type PhysicalEmpty struct {
-	Columns []prql.Column
+	Columns []ir.Column
 }
 
-func (n *PhysicalEmpty) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalEmpty) Schema() []ir.Column      { return n.Columns }
 func (n *PhysicalEmpty) Children() []PhysicalNode { return nil }
 func (*PhysicalEmpty) physicalNode()              {}
 func (n *PhysicalEmpty) Explain() string {
@@ -297,8 +297,8 @@ func (n *PhysicalEmpty) Explain() string {
 
 // JoinKeyPair represents one equijoin equality predicate LeftExpr == RightExpr.
 type JoinKeyPair struct {
-	LeftExpr    prql.Expr
-	RightExpr   prql.Expr
+	LeftExpr    ir.Expr
+	RightExpr   ir.Expr
 	LeftEnumID  int
 	RightEnumID int
 }
@@ -309,12 +309,12 @@ type PhysicalHashJoin struct {
 	Right     PhysicalNode
 	Side      string
 	EquiKeys  []JoinKeyPair
-	Residual  prql.Expr
+	Residual  ir.Expr
 	BuildLeft bool
-	Columns   []prql.Column
+	Columns   []ir.Column
 }
 
-func (n *PhysicalHashJoin) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalHashJoin) Schema() []ir.Column      { return n.Columns }
 func (n *PhysicalHashJoin) Children() []PhysicalNode { return []PhysicalNode{n.Left, n.Right} }
 func (*PhysicalHashJoin) physicalNode()              {}
 func (n *PhysicalHashJoin) Explain() string {
@@ -336,14 +336,14 @@ type PhysicalIndexNestedLoopJoin struct {
 	Left        PhysicalNode
 	Right       PhysicalNode
 	Side        string
-	LookupKeys  []prql.Expr
+	LookupKeys  []ir.Expr
 	ParamOffset int
 	RightIndex  *catalog.IndexDef
-	Residual    prql.Expr
-	Columns     []prql.Column
+	Residual    ir.Expr
+	Columns     []ir.Column
 }
 
-func (n *PhysicalIndexNestedLoopJoin) Schema() []prql.Column { return n.Columns }
+func (n *PhysicalIndexNestedLoopJoin) Schema() []ir.Column { return n.Columns }
 func (n *PhysicalIndexNestedLoopJoin) Children() []PhysicalNode {
 	return []PhysicalNode{n.Left, n.Right}
 }
@@ -371,11 +371,11 @@ type PhysicalNestedLoopJoin struct {
 	Left     PhysicalNode
 	Right    PhysicalNode
 	Side     string
-	Residual prql.Expr
-	Columns  []prql.Column
+	Residual ir.Expr
+	Columns  []ir.Column
 }
 
-func (n *PhysicalNestedLoopJoin) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalNestedLoopJoin) Schema() []ir.Column      { return n.Columns }
 func (n *PhysicalNestedLoopJoin) Children() []PhysicalNode { return []PhysicalNode{n.Left, n.Right} }
 func (*PhysicalNestedLoopJoin) physicalNode()              {}
 func (n *PhysicalNestedLoopJoin) Explain() string {
@@ -390,11 +390,11 @@ func (n *PhysicalNestedLoopJoin) Explain() string {
 type PhysicalSimpleAggregate struct {
 	Input      PhysicalNode
 	Aggs       []AggregateCall
-	PostExprs  []prql.Expr
-	OutputCols []prql.Column
+	PostExprs  []ir.Expr
+	OutputCols []ir.Column
 }
 
-func (n *PhysicalSimpleAggregate) Schema() []prql.Column    { return n.OutputCols }
+func (n *PhysicalSimpleAggregate) Schema() []ir.Column      { return n.OutputCols }
 func (n *PhysicalSimpleAggregate) Children() []PhysicalNode { return []PhysicalNode{n.Input} }
 func (*PhysicalSimpleAggregate) physicalNode()              {}
 func (n *PhysicalSimpleAggregate) Explain() string {
@@ -404,13 +404,13 @@ func (n *PhysicalSimpleAggregate) Explain() string {
 // PhysicalHashAggregate executes WorkMem-bounded grouped hash aggregation over Input.
 type PhysicalHashAggregate struct {
 	Input      PhysicalNode
-	GroupKeys  []prql.Assignment
+	GroupKeys  []ir.Assignment
 	Aggs       []AggregateCall
-	PostExprs  []prql.Expr
-	OutputCols []prql.Column
+	PostExprs  []ir.Expr
+	OutputCols []ir.Column
 }
 
-func (n *PhysicalHashAggregate) Schema() []prql.Column    { return n.OutputCols }
+func (n *PhysicalHashAggregate) Schema() []ir.Column      { return n.OutputCols }
 func (n *PhysicalHashAggregate) Children() []PhysicalNode { return []PhysicalNode{n.Input} }
 func (*PhysicalHashAggregate) physicalNode()              {}
 func (n *PhysicalHashAggregate) Explain() string {
@@ -425,15 +425,15 @@ func (n *PhysicalHashAggregate) Explain() string {
 // PhysicalWindow executes WorkMem-bounded partitioned/framed window computations over Input.
 type PhysicalWindow struct {
 	Input         PhysicalNode
-	PartitionKeys []prql.Assignment
-	OrderBy       []prql.SortField
-	Frame         *prql.WindowFrame
+	PartitionKeys []ir.Assignment
+	OrderBy       []ir.SortField
+	Frame         *ir.WindowFrame
 	Calls         []WindowCall
 	Outputs       []WindowOutput
-	OutputCols    []prql.Column
+	OutputCols    []ir.Column
 }
 
-func (n *PhysicalWindow) Schema() []prql.Column    { return n.OutputCols }
+func (n *PhysicalWindow) Schema() []ir.Column      { return n.OutputCols }
 func (n *PhysicalWindow) Children() []PhysicalNode { return []PhysicalNode{n.Input} }
 func (*PhysicalWindow) physicalNode()              {}
 func (n *PhysicalWindow) Explain() string {
@@ -461,10 +461,10 @@ type PhysicalSetOp struct {
 	Right    PhysicalNode
 	LeftMap  []int
 	RightMap []int
-	Columns  []prql.Column
+	Columns  []ir.Column
 }
 
-func (n *PhysicalSetOp) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalSetOp) Schema() []ir.Column      { return n.Columns }
 func (n *PhysicalSetOp) Children() []PhysicalNode { return []PhysicalNode{n.Left, n.Right} }
 func (*PhysicalSetOp) physicalNode()              {}
 func (n *PhysicalSetOp) Explain() string {
@@ -483,12 +483,12 @@ func (n *PhysicalSetOp) Explain() string {
 	return fmt.Sprintf("%s(cols=[%s])", name, joinColNames(n.Columns))
 }
 
-func formatWindowFrame(f *prql.WindowFrame) string {
+func formatWindowFrame(f *ir.WindowFrame) string {
 	if f == nil {
 		return ""
 	}
 	kind := "rows"
-	if f.Kind == prql.FrameRange {
+	if f.Kind == ir.FrameRange {
 		kind = "range"
 	}
 	startStr := ""
@@ -522,7 +522,7 @@ func formatWindowCalls(calls []WindowCall) string {
 	return strings.Join(parts, ", ")
 }
 
-func formatGroupKeys(keys []prql.Assignment) string {
+func formatGroupKeys(keys []ir.Assignment) string {
 	if len(keys) == 0 {
 		return ""
 	}
@@ -591,7 +591,7 @@ func indexNameOrEmpty(idx *catalog.IndexDef) string {
 	return idx.Name
 }
 
-func joinColNames(cols []prql.Column) string {
+func joinColNames(cols []ir.Column) string {
 	if len(cols) == 0 {
 		return ""
 	}
@@ -602,18 +602,18 @@ func joinColNames(cols []prql.Column) string {
 	return strings.Join(names, ", ")
 }
 
-func formatExprSafe(e prql.Expr) string {
+func formatExprSafe(e ir.Expr) string {
 	if e == nil {
 		return "<nil>"
 	}
-	s, err := prql.FormatExpr(e)
+	s, err := ir.FormatExpr(e)
 	if err != nil {
 		return fmt.Sprintf("%T", e)
 	}
 	return s
 }
 
-func formatSortFields(fields []prql.SortField) string {
+func formatSortFields(fields []ir.SortField) string {
 	parts := make([]string, len(fields))
 	for i, f := range fields {
 		dir := "ASC"

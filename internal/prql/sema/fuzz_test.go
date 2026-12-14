@@ -4,7 +4,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // FuzzResolveExpr asserts ResolveExpr either returns an expression or an error
@@ -39,7 +39,7 @@ func FuzzResolveExpr(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		expr, err := parser.ParseExpr(string(data))
+		expr, err := syntax.ParseExpr(string(data))
 		if err != nil {
 			return
 		}
@@ -93,7 +93,7 @@ func FuzzResolve(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		stmt, err := parser.ParsePipeline(string(data))
+		stmt, err := syntax.ParsePipeline(string(data))
 		if err != nil {
 			return
 		}

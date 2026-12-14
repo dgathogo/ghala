@@ -9,7 +9,7 @@ import (
 	"unsafe"
 
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/valcmp"
 )
@@ -31,7 +31,7 @@ type compiledSetOp struct {
 	outSchema  []ColumnType
 	isDynamic  []bool
 	enumIDs    []int
-	prqlCols   []prql.Column
+	prqlCols   []ir.Column
 	explainStr string
 }
 
@@ -58,7 +58,7 @@ func compileSetOpNode(n *plan.PhysicalSetOp) (*compiledSetOp, error) {
 	enumIDs := make([]int, len(n.Columns))
 	for i, c := range n.Columns {
 		enumIDs[i] = c.EnumID
-		if c.Type == prql.TypeNull || c.Type == prql.TypeUnknown {
+		if c.Type == ir.TypeNull || c.Type == ir.TypeUnknown {
 			isDynamic[i] = true
 		}
 	}
@@ -78,8 +78,8 @@ func compileSetOpNode(n *plan.PhysicalSetOp) (*compiledSetOp, error) {
 	}, nil
 }
 
-func (c *compiledSetOp) schema() []ColumnType      { return c.outSchema }
-func (c *compiledSetOp) prqlSchema() []prql.Column { return c.prqlCols }
+func (c *compiledSetOp) schema() []ColumnType    { return c.outSchema }
+func (c *compiledSetOp) prqlSchema() []ir.Column { return c.prqlCols }
 
 func (c *compiledSetOp) instantiate(env *execEnv, params Params) (Operator, error) {
 	leftOp, err := c.left.instantiate(env, params)

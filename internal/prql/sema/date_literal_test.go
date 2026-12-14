@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // Contract: the @ literal's form determines its type at compile time.
@@ -32,7 +32,7 @@ func TestDateLiteralClassification(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			e, err := parser.ParseExpr(tc.expr)
+			e, err := syntax.ParseExpr(tc.expr)
 			if err != nil {
 				t.Fatalf("parse %q: %v", tc.expr, err)
 			}
@@ -64,7 +64,7 @@ func TestDateLiteralClassificationRejectsGarbage(t *testing.T) {
 	// outside the on-disk range (±23:59), so it is rejected here to match the
 	// backend's encodable-offset bound.
 	for _, bad := range []string{"@2026-13-99", "@2026-99-99T99:99:99Z", "@2026-09-15T12:00:00+24:00"} {
-		e, err := parser.ParseExpr(bad)
+		e, err := syntax.ParseExpr(bad)
 		if err != nil {
 			t.Fatalf("parse %q: %v", bad, err)
 		}
@@ -83,7 +83,7 @@ func TestDateLiteralClassification_ZonelessInstantRejected(t *testing.T) {
 	cols := usersProvider()["users"]
 
 	for _, zoneless := range []string{"@2026-09-15T12:00:00", "@2026-09-15T12:00:00.5"} {
-		e, err := parser.ParseExpr(zoneless)
+		e, err := syntax.ParseExpr(zoneless)
 		if err != nil {
 			t.Fatalf("parse %q: %v", zoneless, err)
 		}

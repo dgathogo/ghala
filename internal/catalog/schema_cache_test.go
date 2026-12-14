@@ -5,7 +5,7 @@ import (
 	"sync"
 	"testing"
 
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 )
 
 func TestCatalogSchemaCacheAndIsolation(t *testing.T) {
@@ -14,8 +14,8 @@ func TestCatalogSchemaCacheAndIsolation(t *testing.T) {
 		Name:       "items",
 		RootPageID: 3,
 		Columns: []ColumnDef{
-			{ColumnID: 1, Name: "id", Type: prql.TypeInt, PrimaryKey: true},
-			{ColumnID: 2, Name: "name", Type: prql.TypeText},
+			{ColumnID: 1, Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+			{ColumnID: 2, Name: "name", Type: ir.TypeText},
 		},
 		PKColumns: []string{"id"},
 	}
@@ -38,7 +38,7 @@ func TestCatalogSchemaCacheAndIsolation(t *testing.T) {
 		wg.Go(func() {
 			for range 50 {
 				cols, err := cat.Schema("ITEMS")
-				if err != nil || !slices.EqualFunc(cols, cols0, func(a, b prql.Column) bool {
+				if err != nil || !slices.EqualFunc(cols, cols0, func(a, b ir.Column) bool {
 					return a.Name == b.Name && a.Type == b.Type
 				}) {
 					t.Errorf("concurrent Schema mismatch: err=%v cols=%+v", err, cols)
@@ -62,7 +62,7 @@ func TestCatalogSchemaCacheAndIsolation(t *testing.T) {
 	// Fresh snapshot reflects schema changes independently.
 	b2 := NewBuilder(2, 4)
 	tbl2 := tbl
-	tbl2.Columns = append(slices.Clone(tbl.Columns), ColumnDef{ColumnID: 3, Name: "qty", Type: prql.TypeInt})
+	tbl2.Columns = append(slices.Clone(tbl.Columns), ColumnDef{ColumnID: 3, Name: "qty", Type: ir.TypeInt})
 	if err := b2.AddTable(tbl2); err != nil {
 		t.Fatalf("AddTable 2: %v", err)
 	}

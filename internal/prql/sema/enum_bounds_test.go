@@ -6,18 +6,18 @@ import (
 	"math"
 	"testing"
 
-	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // enumWithMembers constructs an enum AST node with n members using valid int16 values.
-func enumWithMembers(n int) *ast.CreateEnumStmt {
-	members := make([]ast.EnumMember, n)
+func enumWithMembers(n int) *syntax.CreateEnumStmt {
+	members := make([]syntax.EnumMember, n)
 	for i := range members {
 		val := min(int64(math.MinInt16)+int64(i), math.MaxInt16)
-		members[i] = ast.EnumMember{Name: fmt.Sprintf("m%d", i), Value: val}
+		members[i] = syntax.EnumMember{Name: fmt.Sprintf("m%d", i), Value: val}
 	}
-	return &ast.CreateEnumStmt{Name: "Status", Members: members}
+	return &syntax.CreateEnumStmt{Name: "Status", Members: members}
 }
 
 // TestLowerEnumMemberLimit confirms that an enum declaration with up to 65,536

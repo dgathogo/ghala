@@ -10,7 +10,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/valcmp"
 )
@@ -696,7 +696,7 @@ func scanTableMatchingCol(
 	return len(keys) > 0, keys, release, nil
 }
 
-func coerceKeyLookupValue(val record.Value, targetType prql.Type) (record.Value, bool) {
+func coerceKeyLookupValue(val record.Value, targetType ir.Type) (record.Value, bool) {
 	if val.IsNull() {
 		return record.Value{}, false
 	}

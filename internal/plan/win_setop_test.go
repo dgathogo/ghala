@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 )
 
@@ -112,7 +112,7 @@ func TestPlanWindow_PartitionKeyPushdownAndShortCircuit(t *testing.T) {
 	if !ok {
 		t.Fatalf("short-circuit root = %T, want *plan.PhysicalFilter:\n%s", physSC.Root, physSC.Explain())
 	}
-	if _, ok := topSC.Predicate.(*prql.Binary); !ok {
+	if _, ok := topSC.Predicate.(*ir.Binary); !ok {
 		t.Fatalf("expected residual Binary AND above window, got %T", topSC.Predicate)
 	}
 	winSC := hasWindowNode(physSC.Root)
@@ -222,39 +222,39 @@ func TestPlanSetOp_SchemaAlignmentAndByName(t *testing.T) {
 	cat := buildAggTestCatalog(t)
 
 	// int + float widening, null + text reconciliation.
-	pWiden := &prql.Pipeline{
-		Relation: &prql.Relation{
-			Columns: []prql.Column{
-				{Name: "a", Type: prql.TypeInt},
-				{Name: "b", Type: prql.TypeNull},
+	pWiden := &ir.Pipeline{
+		Relation: &ir.Relation{
+			Columns: []ir.Column{
+				{Name: "a", Type: ir.TypeInt},
+				{Name: "b", Type: ir.TypeNull},
 			},
-			Rows: [][]prql.Expr{
-				{&prql.Literal{Value: int64(1), Type: prql.TypeInt}, &prql.Literal{Value: nil, Type: prql.TypeNull}},
+			Rows: [][]ir.Expr{
+				{&ir.Literal{Value: int64(1), Type: ir.TypeInt}, &ir.Literal{Value: nil, Type: ir.TypeNull}},
 			},
 		},
-		Columns: []prql.Column{
-			{Name: "a", Type: prql.TypeInt},
-			{Name: "b", Type: prql.TypeNull},
+		Columns: []ir.Column{
+			{Name: "a", Type: ir.TypeInt},
+			{Name: "b", Type: ir.TypeNull},
 		},
-		Transforms: []prql.Transform{
-			&prql.SetOp{
+		Transforms: []ir.Transform{
+			&ir.SetOp{
 				Kind: "append",
-				Relation: &prql.Pipeline{
-					Relation: &prql.Relation{
-						Columns: []prql.Column{
-							{Name: "a", Type: prql.TypeFloat},
-							{Name: "b", Type: prql.TypeText},
+				Relation: &ir.Pipeline{
+					Relation: &ir.Relation{
+						Columns: []ir.Column{
+							{Name: "a", Type: ir.TypeFloat},
+							{Name: "b", Type: ir.TypeText},
 						},
-						Rows: [][]prql.Expr{
+						Rows: [][]ir.Expr{
 							{
-								&prql.Literal{Value: 2.5, Type: prql.TypeFloat},
-								&prql.Literal{Value: "ok", Type: prql.TypeText},
+								&ir.Literal{Value: 2.5, Type: ir.TypeFloat},
+								&ir.Literal{Value: "ok", Type: ir.TypeText},
 							},
 						},
 					},
-					Columns: []prql.Column{
-						{Name: "a", Type: prql.TypeFloat},
-						{Name: "b", Type: prql.TypeText},
+					Columns: []ir.Column{
+						{Name: "a", Type: ir.TypeFloat},
+						{Name: "b", Type: ir.TypeText},
 					},
 				},
 			},
@@ -264,7 +264,7 @@ func TestPlanSetOp_SchemaAlignmentAndByName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OptimizeQuery widen: %v", err)
 	}
-	if len(phys.Schema) != 2 || phys.Schema[0].Type != prql.TypeFloat || phys.Schema[1].Type != prql.TypeText {
+	if len(phys.Schema) != 2 || phys.Schema[0].Type != ir.TypeFloat || phys.Schema[1].Type != ir.TypeText {
 		t.Fatalf("widened schema = %+v, want [float, text]", phys.Schema)
 	}
 
@@ -281,19 +281,19 @@ func TestPlanSetOp_SchemaAlignmentAndByName(t *testing.T) {
 	}
 
 	// Column count mismatch returns ErrInvalidPlan.
-	pCountMismatch := &prql.Pipeline{
-		Relation: &prql.Relation{
-			Columns: []prql.Column{{Name: "id", Type: prql.TypeInt}},
+	pCountMismatch := &ir.Pipeline{
+		Relation: &ir.Relation{
+			Columns: []ir.Column{{Name: "id", Type: ir.TypeInt}},
 		},
-		Columns: []prql.Column{{Name: "id", Type: prql.TypeInt}},
-		Transforms: []prql.Transform{
-			&prql.SetOp{
+		Columns: []ir.Column{{Name: "id", Type: ir.TypeInt}},
+		Transforms: []ir.Transform{
+			&ir.SetOp{
 				Kind: "remove",
-				Relation: &prql.Pipeline{
-					Relation: &prql.Relation{
-						Columns: []prql.Column{{Name: "id", Type: prql.TypeInt}, {Name: "age", Type: prql.TypeInt}},
+				Relation: &ir.Pipeline{
+					Relation: &ir.Relation{
+						Columns: []ir.Column{{Name: "id", Type: ir.TypeInt}, {Name: "age", Type: ir.TypeInt}},
 					},
-					Columns: []prql.Column{{Name: "id", Type: prql.TypeInt}, {Name: "age", Type: prql.TypeInt}},
+					Columns: []ir.Column{{Name: "id", Type: ir.TypeInt}, {Name: "age", Type: ir.TypeInt}},
 				},
 			},
 		},
@@ -481,29 +481,29 @@ func TestPlanSetOp_FilterPushdown(t *testing.T) {
 
 	// Widened int + float filter pushdown: safe small comparison pushes into both branches,
 	// while arithmetic / >= 2^53 stays above SetOp.
-	pWidenFilter := &prql.Pipeline{
-		Relation: &prql.Relation{
-			Columns: []prql.Column{{Name: "x", Type: prql.TypeInt}},
-			Rows:    [][]prql.Expr{{&prql.Literal{Value: int64(10), Type: prql.TypeInt}}},
+	pWidenFilter := &ir.Pipeline{
+		Relation: &ir.Relation{
+			Columns: []ir.Column{{Name: "x", Type: ir.TypeInt}},
+			Rows:    [][]ir.Expr{{&ir.Literal{Value: int64(10), Type: ir.TypeInt}}},
 		},
-		Columns: []prql.Column{{Name: "x", Type: prql.TypeInt}},
-		Transforms: []prql.Transform{
-			&prql.SetOp{
+		Columns: []ir.Column{{Name: "x", Type: ir.TypeInt}},
+		Transforms: []ir.Transform{
+			&ir.SetOp{
 				Kind: "append",
-				Relation: &prql.Pipeline{
-					Relation: &prql.Relation{
-						Columns: []prql.Column{{Name: "x", Type: prql.TypeFloat}},
-						Rows:    [][]prql.Expr{{&prql.Literal{Value: 10.5, Type: prql.TypeFloat}}},
+				Relation: &ir.Pipeline{
+					Relation: &ir.Relation{
+						Columns: []ir.Column{{Name: "x", Type: ir.TypeFloat}},
+						Rows:    [][]ir.Expr{{&ir.Literal{Value: 10.5, Type: ir.TypeFloat}}},
 					},
-					Columns: []prql.Column{{Name: "x", Type: prql.TypeFloat}},
+					Columns: []ir.Column{{Name: "x", Type: ir.TypeFloat}},
 				},
 			},
-			&prql.Filter{
-				Predicate: &prql.Binary{
+			&ir.Filter{
+				Predicate: &ir.Binary{
 					Op:    token.TokenGt,
-					Left:  &prql.ColumnRef{Index: 0, Name: "x", Type: prql.TypeFloat},
-					Right: &prql.Literal{Value: 5.5, Type: prql.TypeFloat},
-					Type:  prql.TypeBool,
+					Left:  &ir.ColumnRef{Index: 0, Name: "x", Type: ir.TypeFloat},
+					Right: &ir.Literal{Value: 5.5, Type: ir.TypeFloat},
+					Type:  ir.TypeBool,
 				},
 			},
 		},

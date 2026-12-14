@@ -18,6 +18,7 @@ import (
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/stmt"
 )
@@ -664,14 +665,14 @@ func (e *Engine) runStatelessScript(
 		if err != nil {
 			return nil, ExecResult{}, NormalizeQueryError(err, query)
 		}
-		if _, isLet := lowered.(*prql.LetStmt); isLet {
+		if _, isLet := lowered.(*ir.LetStmt); isLet {
 			hasLets = true
 			idx++
 			continue
 		}
 		if idx == len(parsed)-1 {
 			switch s := lowered.(type) {
-			case *prql.PipelineStmt:
+			case *ir.PipelineStmt:
 				rtx, err := e.pager.BeginRead()
 				if err != nil {
 					return nil, ExecResult{}, NormalizeError(err)
@@ -690,7 +691,7 @@ func (e *Engine) runStatelessScript(
 							return nil, ExecResult{}, NormalizeQueryError(err, query)
 						}
 					}
-					s = lowered.(*prql.PipelineStmt)
+					s = lowered.(*ir.PipelineStmt)
 				}
 				allowCache := !hasLets && !s.Pipeline.Explain
 				rows, err := e.executePipelineStmt(
@@ -704,7 +705,7 @@ func (e *Engine) runStatelessScript(
 				}
 				return rows, ExecResult{}, nil
 
-			case *prql.InsertStmt, *prql.UpdateStmt, *prql.DeleteStmt:
+			case *ir.InsertStmt, *ir.UpdateStmt, *ir.DeleteStmt:
 				if e.readOnly {
 					return nil, ExecResult{}, ErrReadOnly
 				}
@@ -759,9 +760,9 @@ func (e *Engine) runStatelessScript(
 					return outRows, outRes, nil
 				}
 
-			case *prql.BeginStmt, *prql.ReleaseStmt:
+			case *ir.BeginStmt, *ir.ReleaseStmt:
 				return nil, ExecResult{}, ErrTxState
-			case *prql.VacuumStmt:
+			case *ir.VacuumStmt:
 				if e.readOnly {
 					return nil, ExecResult{}, ErrReadOnly
 				}
@@ -772,7 +773,7 @@ func (e *Engine) runStatelessScript(
 					return nil, ExecResult{}, err
 				}
 				return nil, ExecResult{}, nil
-			case *prql.AdminStmt:
+			case *ir.AdminStmt:
 				return e.runStatelessAdmin(ctx, query, s, pa)
 			}
 		}
@@ -828,13 +829,13 @@ func (e *Engine) runStatelessScript(
 		probe, err := compiler.Lower(parsed[idx], e.catMgr.Latest())
 		if err == nil {
 			switch s := probe.(type) {
-			case *prql.LetStmt:
+			case *ir.LetStmt:
 				idx++
 				continue
-			case *prql.BeginStmt, *prql.ReleaseStmt:
+			case *ir.BeginStmt, *ir.ReleaseStmt:
 				closeLastRows()
 				return nil, ExecResult{}, ErrTxState
-			case *prql.VacuumStmt:
+			case *ir.VacuumStmt:
 				closeLastRows()
 				if err := validateNoVacuumArgs(pa, len(parsed) > 1); err != nil {
 					return nil, ExecResult{}, err
@@ -844,7 +845,7 @@ func (e *Engine) runStatelessScript(
 				}
 				idx++
 				continue
-			case *prql.AdminStmt:
+			case *ir.AdminStmt:
 				closeLastRows()
 				spec := collectStmtParams(s)
 				if len(parsed) > 1 && pa.isNamed {
@@ -891,18 +892,18 @@ func (e *Engine) runStatelessScript(
 					return NormalizeQueryError(lerr, query)
 				}
 				switch s := lowered.(type) {
-				case *prql.LetStmt:
+				case *ir.LetStmt:
 					continue
-				case *prql.BeginStmt, *prql.ReleaseStmt:
+				case *ir.BeginStmt, *ir.ReleaseStmt:
 					if prevRows != nil {
 						_ = prevRows.Close()
 					}
 					return ErrTxState
-				case *prql.VacuumStmt:
+				case *ir.VacuumStmt:
 					segEnd = k
 					segRows = prevRows
 					return nil
-				case *prql.AdminStmt:
+				case *ir.AdminStmt:
 					switch s.Kind {
 					case "commit", "rollback", "savepoint", "rollback_to":
 						if prevRows != nil {
@@ -977,8 +978,8 @@ func probeReadOnlyScript(
 			return -1, false
 		}
 		switch lowered.(type) {
-		case *prql.LetStmt:
-		case *prql.PipelineStmt:
+		case *ir.LetStmt:
+		case *ir.PipelineStmt:
 			lastPipeIdx = i
 		default:
 			return -1, false
@@ -1030,9 +1031,9 @@ func (e *Engine) tryRunReadOnlyScript(
 			return true, nil, baseCompiler, baseHasLets, NormalizeQueryError(lerr, query)
 		}
 		switch s := lowered.(type) {
-		case *prql.LetStmt:
+		case *ir.LetStmt:
 			hasLets = true
-		case *prql.PipelineStmt:
+		case *ir.PipelineStmt:
 			spec := collectStmtParams(s)
 			if allowUnusedNamed && pa.isNamed {
 				markUsedNamed(spec, usedNamed)
@@ -1074,7 +1075,7 @@ func (e *Engine) tryRunReadOnlyScript(
 func (e *Engine) runStatelessAdmin(
 	ctx context.Context,
 	_ string,
-	s *prql.AdminStmt,
+	s *ir.AdminStmt,
 	pa parsedArgs,
 ) (*Rows, ExecResult, error) {
 	switch s.Kind {
@@ -1151,7 +1152,7 @@ func makeTableStatsProvider(ctx context.Context, r pager.PageReader) plan.TableS
 func (e *Engine) executePipelineStmt(
 	ctx context.Context,
 	query string,
-	p *prql.Pipeline,
+	p *ir.Pipeline,
 	pa parsedArgs,
 	txReader pager.PageReader,
 	cat *catalog.Catalog,
@@ -1160,7 +1161,7 @@ func (e *Engine) executePipelineStmt(
 	materialize bool,
 	allowCache bool,
 ) (*Rows, error) {
-	spec := collectStmtParams(&prql.PipelineStmt{Pipeline: p})
+	spec := collectStmtParams(&ir.PipelineStmt{Pipeline: p})
 	var compileReg *trace.Region
 	if trace.IsEnabled() {
 		compileReg = trace.StartRegion(ctx, "ghala.query_compile")
@@ -1326,7 +1327,7 @@ func (e *Engine) executeCompiledPipeline(
 func (e *Engine) execLoweredInWriteTx(
 	ctx context.Context,
 	query string,
-	lowered prql.Statement,
+	lowered ir.Statement,
 	pa parsedArgs,
 	rw pager.PageReadWriter,
 	wcat *catalog.WriteCatalog,
@@ -1337,7 +1338,7 @@ func (e *Engine) execLoweredInWriteTx(
 	usedNamed map[string]bool,
 ) (*Rows, ExecResult, error) {
 	switch s := lowered.(type) {
-	case *prql.PipelineStmt:
+	case *ir.PipelineStmt:
 		spec := collectStmtParams(s)
 		stmtPA := pa
 		if allowUnusedNamed && pa.isNamed {
@@ -1355,7 +1356,7 @@ func (e *Engine) execLoweredInWriteTx(
 		}
 		return rows, ExecResult{}, nil
 
-	case *prql.InsertStmt, *prql.UpdateStmt, *prql.DeleteStmt:
+	case *ir.InsertStmt, *ir.UpdateStmt, *ir.DeleteStmt:
 		spec := collectStmtParams(s)
 		if allowUnusedNamed && pa.isNamed {
 			markUsedNamed(spec, usedNamed)
@@ -1384,9 +1385,9 @@ func (e *Engine) execLoweredInWriteTx(
 		}
 		return e.wrapDMLResult(ctx, sctx, op, res, s, needRows, materialize)
 
-	case *prql.CreateTypeStmt, *prql.CreateEnumStmt, *prql.CreateTableStmt,
-		*prql.ImportTableStmt, *prql.CreateViewStmt, *prql.DropViewStmt,
-		*prql.CreateIndexStmt, *prql.DropStmt, *prql.AlterTableStmt:
+	case *ir.CreateTypeStmt, *ir.CreateEnumStmt, *ir.CreateTableStmt,
+		*ir.ImportTableStmt, *ir.CreateViewStmt, *ir.DropViewStmt,
+		*ir.CreateIndexStmt, *ir.DropStmt, *ir.AlterTableStmt:
 		if _, err := bindStmtParams(stmtParamSpec{}, pa, allowUnusedNamed); err != nil {
 			return nil, ExecResult{}, err
 		}
@@ -1428,7 +1429,7 @@ func (e *Engine) wrapDMLResult(
 	sctx *stmt.StmtContext,
 	op exec.Operator,
 	res stmt.ExecResult,
-	s prql.Statement,
+	s ir.Statement,
 	needRows bool,
 	materialize bool,
 ) (*Rows, ExecResult, error) {
@@ -1520,20 +1521,20 @@ func filterNamedArgs(spec stmtParamSpec, pa parsedArgs, allowUnused bool) parsed
 	return parsedArgs{isNamed: true, named: sub}
 }
 
-func returningAssignments(s prql.Statement) []prql.Assignment {
+func returningAssignments(s ir.Statement) []ir.Assignment {
 	switch v := s.(type) {
-	case *prql.InsertStmt:
+	case *ir.InsertStmt:
 		return v.Returning
-	case *prql.UpdateStmt:
+	case *ir.UpdateStmt:
 		return v.Returning
-	case *prql.DeleteStmt:
+	case *ir.DeleteStmt:
 		return v.Returning
 	default:
 		return nil
 	}
 }
 
-func columnNamesFromPRQL(cols []prql.Column, count int) []string {
+func columnNamesFromPRQL(cols []ir.Column, count int) []string {
 	n := max(len(cols), count)
 	names := make([]string, n)
 	for i := range n {
@@ -1546,10 +1547,10 @@ func columnNamesFromPRQL(cols []prql.Column, count int) []string {
 	return names
 }
 
-func columnNamesFromAssignments(assigns []prql.Assignment, count int) ([]string, []prql.Column) {
+func columnNamesFromAssignments(assigns []ir.Assignment, count int) ([]string, []ir.Column) {
 	n := max(len(assigns), count)
 	names := make([]string, n)
-	cols := make([]prql.Column, n)
+	cols := make([]ir.Column, n)
 	for i := range n {
 		var name string
 		var segs []string
@@ -1564,7 +1565,7 @@ func columnNamesFromAssignments(assigns []prql.Assignment, count int) ([]string,
 			name = "col_" + strconv.Itoa(i)
 		}
 		names[i] = name
-		cols[i] = prql.Column{Name: name, Segments: segs}
+		cols[i] = ir.Column{Name: name, Segments: segs}
 	}
 	return names, cols
 }
@@ -1734,9 +1735,9 @@ func (tx *ReadTx) execStatements(
 			return nil, NormalizeQueryError(err, query)
 		}
 		switch s := lowered.(type) {
-		case *prql.LetStmt:
+		case *ir.LetStmt:
 			hasLets = true
-		case *prql.PipelineStmt:
+		case *ir.PipelineStmt:
 			if lastRows != nil {
 				_ = lastRows.Close()
 				lastRows = nil
@@ -1762,12 +1763,12 @@ func (tx *ReadTx) execStatements(
 			}
 			tx.activeRows = append(tx.activeRows, rows)
 			lastRows = rows
-		case *prql.BeginStmt, *prql.ReleaseStmt, *prql.VacuumStmt:
+		case *ir.BeginStmt, *ir.ReleaseStmt, *ir.VacuumStmt:
 			if lastRows != nil {
 				_ = lastRows.Close()
 			}
 			return nil, ErrTxState
-		case *prql.AdminStmt:
+		case *ir.AdminStmt:
 			if lastRows != nil {
 				_ = lastRows.Close()
 			}
@@ -2122,14 +2123,14 @@ func (tx *WriteTx) execStatements(
 			return nil, ExecResult{}, NormalizeQueryError(err, query)
 		}
 		switch s := lowered.(type) {
-		case *prql.LetStmt:
+		case *ir.LetStmt:
 			continue
-		case *prql.BeginStmt:
+		case *ir.BeginStmt:
 			if lastRows != nil {
 				_ = lastRows.Close()
 			}
 			return nil, ExecResult{}, ErrTxState
-		case *prql.ReleaseStmt:
+		case *ir.ReleaseStmt:
 			if err := tx.ReleaseSavepoint(s.Name); err != nil {
 				if lastRows != nil {
 					_ = lastRows.Close()
@@ -2137,12 +2138,12 @@ func (tx *WriteTx) execStatements(
 				return nil, ExecResult{}, err
 			}
 			continue
-		case *prql.VacuumStmt:
+		case *ir.VacuumStmt:
 			if lastRows != nil {
 				_ = lastRows.Close()
 			}
 			return nil, ExecResult{}, ErrTxState
-		case *prql.AdminStmt:
+		case *ir.AdminStmt:
 			switch s.Kind {
 			case "savepoint":
 				if err := tx.Savepoint(ctx, s.Name); err != nil {

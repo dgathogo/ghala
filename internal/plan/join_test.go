@@ -8,7 +8,7 @@ import (
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 )
 
@@ -21,11 +21,11 @@ func buildJoinTestCatalog(t *testing.T) *catalog.Catalog {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "name", Type: prql.TypeText, Nullable: false},
-			{Name: "bio", Type: prql.TypeText, Nullable: true},
-			{Name: "org_id", Type: prql.TypeInt, Nullable: false},
-			{Name: "age", Type: prql.TypeInt, Nullable: true},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "name", Type: ir.TypeText, Nullable: false},
+			{Name: "bio", Type: ir.TypeText, Nullable: true},
+			{Name: "org_id", Type: ir.TypeInt, Nullable: false},
+			{Name: "age", Type: ir.TypeInt, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable users: %v", err)
@@ -46,11 +46,11 @@ func buildJoinTestCatalog(t *testing.T) *catalog.Catalog {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "user_id", Type: prql.TypeInt, Nullable: false},
-			{Name: "amount", Type: prql.TypeFloat, Nullable: false},
-			{Name: "note", Type: prql.TypeText, Nullable: true},
-			{Name: "active", Type: prql.TypeBool, Nullable: false},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "user_id", Type: ir.TypeInt, Nullable: false},
+			{Name: "amount", Type: ir.TypeFloat, Nullable: false},
+			{Name: "note", Type: ir.TypeText, Nullable: true},
+			{Name: "active", Type: ir.TypeBool, Nullable: false},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable orders: %v", err)
@@ -71,8 +71,8 @@ func buildJoinTestCatalog(t *testing.T) *catalog.Catalog {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "title", Type: prql.TypeText, Nullable: false},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "title", Type: ir.TypeText, Nullable: false},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable orgs: %v", err)
@@ -83,9 +83,9 @@ func buildJoinTestCatalog(t *testing.T) *catalog.Catalog {
 		RootPageID:  page.ID(7),
 		ClusteredPK: false,
 		Columns: []catalog.ColumnDef{
-			{Name: "tag", Type: prql.TypeText, Nullable: false},
-			{Name: "user_id", Type: prql.TypeInt, Nullable: true},
-			{Name: "payload", Type: prql.TypeBlob, Nullable: true},
+			{Name: "tag", Type: ir.TypeText, Nullable: false},
+			{Name: "user_id", Type: ir.TypeInt, Nullable: true},
+			{Name: "payload", Type: ir.TypeBlob, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable logs: %v", err)
@@ -469,70 +469,70 @@ func TestPlanJoin_CoalesceNullRejectionAndEmptyFullJoin(t *testing.T) {
 	// logs schema: tag(5), user_id(6), payload(7)
 	uCols, _ := cat.Schema("users")
 	lCols, _ := cat.Schema("logs")
-	stdCoalescePreds := []prql.Expr{
-		&prql.Call{
+	stdCoalescePreds := []ir.Expr{
+		&ir.Call{
 			Func: "std.coalesce",
-			Type: prql.TypeBool,
-			Args: []prql.CallArg{
+			Type: ir.TypeBool,
+			Args: []ir.CallArg{
 				{
-					Value: &prql.Binary{
+					Value: &ir.Binary{
 						Op: token.TokenAnd,
-						Left: &prql.Binary{
+						Left: &ir.Binary{
 							Op:    token.TokenEq,
-							Left:  &prql.ColumnRef{Index: 5, Name: "logs.tag", Type: prql.TypeText},
-							Right: &prql.Literal{Value: "ok", Type: prql.TypeText},
-							Type:  prql.TypeBool,
+							Left:  &ir.ColumnRef{Index: 5, Name: "logs.tag", Type: ir.TypeText},
+							Right: &ir.Literal{Value: "ok", Type: ir.TypeText},
+							Type:  ir.TypeBool,
 						},
-						Right: &prql.Binary{
+						Right: &ir.Binary{
 							Op:    token.TokenEq,
-							Left:  &prql.ColumnRef{Index: 0, Name: "users.id", Type: prql.TypeInt},
-							Right: &prql.Literal{Value: int64(1), Type: prql.TypeInt},
-							Type:  prql.TypeBool,
+							Left:  &ir.ColumnRef{Index: 0, Name: "users.id", Type: ir.TypeInt},
+							Right: &ir.Literal{Value: int64(1), Type: ir.TypeInt},
+							Type:  ir.TypeBool,
 						},
-						Type: prql.TypeBool,
+						Type: ir.TypeBool,
 					},
 				},
-				{Value: &prql.Literal{Value: true, Type: prql.TypeBool}},
+				{Value: &ir.Literal{Value: true, Type: ir.TypeBool}},
 			},
 		},
-		&prql.Call{
+		&ir.Call{
 			Func: "std.coalesce",
-			Type: prql.TypeBool,
-			Args: []prql.CallArg{
+			Type: ir.TypeBool,
+			Args: []ir.CallArg{
 				{
-					Value: &prql.Call{
+					Value: &ir.Call{
 						Func: "std.in",
-						Type: prql.TypeBool,
-						Args: []prql.CallArg{
-							{Value: &prql.Array{Items: []prql.Expr{
-								&prql.Literal{Value: "a", Type: prql.TypeText},
-								&prql.Literal{Value: "b", Type: prql.TypeText},
+						Type: ir.TypeBool,
+						Args: []ir.CallArg{
+							{Value: &ir.Array{Items: []ir.Expr{
+								&ir.Literal{Value: "a", Type: ir.TypeText},
+								&ir.Literal{Value: "b", Type: ir.TypeText},
 							}}},
-							{Value: &prql.ColumnRef{Index: 5, Name: "logs.tag", Type: prql.TypeText}},
+							{Value: &ir.ColumnRef{Index: 5, Name: "logs.tag", Type: ir.TypeText}},
 						},
 					},
 				},
-				{Value: &prql.Literal{Value: true, Type: prql.TypeBool}},
+				{Value: &ir.Literal{Value: true, Type: ir.TypeBool}},
 			},
 		},
 	}
 	for i, pred := range stdCoalescePreds {
-		pipeLeft := &prql.Pipeline{
+		pipeLeft := &ir.Pipeline{
 			Source:  "users",
 			Columns: uCols,
-			Transforms: []prql.Transform{
-				&prql.Join{
+			Transforms: []ir.Transform{
+				&ir.Join{
 					Table: "logs",
-					Side:  prql.JoinLeft,
-					On: &prql.Binary{
+					Side:  ir.JoinLeft,
+					On: &ir.Binary{
 						Op:    token.TokenEq,
-						Left:  &prql.ColumnRef{Index: 0, Name: "users.id", Type: prql.TypeInt},
-						Right: &prql.ColumnRef{Index: 6, Name: "logs.user_id", Type: prql.TypeInt},
-						Type:  prql.TypeBool,
+						Left:  &ir.ColumnRef{Index: 0, Name: "users.id", Type: ir.TypeInt},
+						Right: &ir.ColumnRef{Index: 6, Name: "logs.user_id", Type: ir.TypeInt},
+						Type:  ir.TypeBool,
 					},
 					Columns: lCols,
 				},
-				&prql.Filter{Predicate: pred},
+				&ir.Filter{Predicate: pred},
 			},
 		}
 		pLeft, err := plan.OptimizeQuery(pipeLeft, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
@@ -543,18 +543,18 @@ func TestPlanJoin_CoalesceNullRejectionAndEmptyFullJoin(t *testing.T) {
 			t.Fatalf("std.coalesce left #%d MUST stay side=left, got:\n%s", i, pLeft.Explain())
 		}
 
-		pipeNotAnti := &prql.Pipeline{
+		pipeNotAnti := &ir.Pipeline{
 			Source:  "users",
 			Columns: uCols,
-			Transforms: []prql.Transform{
-				&prql.Join{
+			Transforms: []ir.Transform{
+				&ir.Join{
 					Table:   "logs",
-					Side:    prql.JoinLeft,
+					Side:    ir.JoinLeft,
 					On:      pred,
 					Columns: lCols,
 				},
-				&prql.Filter{Predicate: &prql.IsNull{
-					Expr: &prql.ColumnRef{Index: 6, Name: "logs.user_id", Type: prql.TypeInt},
+				&ir.Filter{Predicate: &ir.IsNull{
+					Expr: &ir.ColumnRef{Index: 6, Name: "logs.user_id", Type: ir.TypeInt},
 				}},
 			},
 		}

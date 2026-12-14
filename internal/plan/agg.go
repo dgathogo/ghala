@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"slices"
 
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 )
 
 func isValidAggFunc(fn string) (arityMin, arityMax int, ok bool) {
@@ -27,7 +27,7 @@ func isRowCountAgg(agg AggregateCall) bool {
 	if len(agg.Args) == 0 {
 		return true
 	}
-	_, isRow := agg.Args[0].Value.(*prql.RowRef)
+	_, isRow := agg.Args[0].Value.(*ir.RowRef)
 	return isRow
 }
 
@@ -36,7 +36,7 @@ func cloneAggregateCall(a AggregateCall) AggregateCall {
 	cp.Segments = slices.Clone(a.Segments)
 	cp.Fields = cloneColumns(a.Fields)
 	if len(a.Args) > 0 {
-		cp.Args = make([]prql.CallArg, len(a.Args))
+		cp.Args = make([]ir.CallArg, len(a.Args))
 		copy(cp.Args, a.Args)
 	}
 	return cp
@@ -53,13 +53,13 @@ func cloneAggregateCalls(aggs []AggregateCall) []AggregateCall {
 	return out
 }
 
-func cloneAssignments(assigns []prql.Assignment) []prql.Assignment {
+func cloneAssignments(assigns []ir.Assignment) []ir.Assignment {
 	if len(assigns) == 0 {
 		return nil
 	}
-	out := make([]prql.Assignment, len(assigns))
+	out := make([]ir.Assignment, len(assigns))
 	for i, a := range assigns {
-		out[i] = prql.Assignment{
+		out[i] = ir.Assignment{
 			Name:     a.Name,
 			Segments: slices.Clone(a.Segments),
 			Value:    a.Value,
@@ -70,8 +70,8 @@ func cloneAssignments(assigns []prql.Assignment) []prql.Assignment {
 
 func lowerAggregate(
 	input LogicalNode,
-	keys []prql.Assignment,
-	agg *prql.Aggregate,
+	keys []ir.Assignment,
+	agg *ir.Aggregate,
 	grouped bool,
 ) (*LogicalAggregate, error) {
 	if grouped && len(keys) == 0 {
@@ -82,8 +82,8 @@ func lowerAggregate(
 	}
 
 	inSchema := input.Schema()
-	keyAssigns := make([]prql.Assignment, len(keys))
-	intermCols := make([]prql.Column, 0, len(keys)+len(agg.Assignments))
+	keyAssigns := make([]ir.Assignment, len(keys))
+	intermCols := make([]ir.Column, 0, len(keys)+len(agg.Assignments))
 
 	for i, k := range keys {
 		if k.Value == nil {
@@ -93,7 +93,7 @@ func lowerAggregate(
 		if len(segs) == 0 && k.Name != "" {
 			segs = []string{k.Name}
 		}
-		keyAssigns[i] = prql.Assignment{
+		keyAssigns[i] = ir.Assignment{
 			Name:     k.Name,
 			Segments: slices.Clone(segs),
 			Value:    k.Value,
@@ -103,7 +103,7 @@ func lowerAggregate(
 
 	aggs := make([]AggregateCall, len(agg.Assignments))
 	for i, a := range agg.Assignments {
-		call, ok := a.Value.(*prql.Call)
+		call, ok := a.Value.(*ir.Call)
 		if !ok {
 			return nil, fmt.Errorf(
 				"%w: aggregate assignment %q must be a call, got %T",
@@ -146,9 +146,9 @@ func lowerAggregate(
 		intermCols = append(intermCols, col)
 	}
 
-	postExprs := make([]prql.Expr, len(intermCols))
+	postExprs := make([]ir.Expr, len(intermCols))
 	for i, c := range intermCols {
-		postExprs[i] = &prql.ColumnRef{
+		postExprs[i] = &ir.ColumnRef{
 			Index:    i,
 			Name:     c.Name,
 			Segments: slices.Clone(c.Segments),
@@ -173,7 +173,7 @@ func isIdentityAggPostExprs(agg *LogicalAggregate) bool {
 		return false
 	}
 	for i, e := range agg.PostExprs {
-		ref, ok := e.(*prql.ColumnRef)
+		ref, ok := e.(*ir.ColumnRef)
 		if !ok || len(ref.Path) > 0 || ref.Index != i {
 			return false
 		}
@@ -181,7 +181,7 @@ func isIdentityAggPostExprs(agg *LogicalAggregate) bool {
 	return true
 }
 
-func fuseSelectIntoAggregate(agg *LogicalAggregate, sel *prql.Select) (*LogicalAggregate, bool, error) {
+func fuseSelectIntoAggregate(agg *LogicalAggregate, sel *ir.Select) (*LogicalAggregate, bool, error) {
 	if !isIdentityAggPostExprs(agg) {
 		return nil, false, nil
 	}
@@ -190,11 +190,11 @@ func fuseSelectIntoAggregate(agg *LogicalAggregate, sel *prql.Select) (*LogicalA
 	}
 	intermSchema := agg.Schema()
 	numInterm := len(intermSchema)
-	outCols := make([]prql.Column, len(sel.Fields))
+	outCols := make([]ir.Column, len(sel.Fields))
 	for i, f := range sel.Fields {
 		var validErr error
-		walkExpr(f, func(node prql.Expr) bool {
-			if ref, ok := node.(*prql.ColumnRef); ok {
+		walkExpr(f, func(node ir.Expr) bool {
+			if ref, ok := node.(*ir.ColumnRef); ok {
 				if ref.Index < 0 || ref.Index >= numInterm {
 					validErr = fmt.Errorf("%w: aggregate post-expression column index %d out of bounds [0..%d)",
 						ErrInvalidPlan, ref.Index, numInterm)
@@ -232,13 +232,13 @@ func foldAggregate(n *LogicalAggregate, opts OptimizeOptions) (LogicalNode, erro
 		return &LogicalEmpty{Columns: cloneColumns(n.OutputCols)}, nil
 	}
 
-	newKeys := make([]prql.Assignment, len(n.GroupKeys))
+	newKeys := make([]ir.Assignment, len(n.GroupKeys))
 	for i, k := range n.GroupKeys {
 		fk, err := foldExpr(k.Value, opts.Folder, 0)
 		if err != nil {
 			return nil, err
 		}
-		newKeys[i] = prql.Assignment{
+		newKeys[i] = ir.Assignment{
 			Name:     k.Name,
 			Segments: slices.Clone(k.Segments),
 			Value:    fk,
@@ -258,7 +258,7 @@ func foldAggregate(n *LogicalAggregate, opts OptimizeOptions) (LogicalNode, erro
 		newAggs[i] = cp
 	}
 
-	newPost := make([]prql.Expr, len(n.PostExprs))
+	newPost := make([]ir.Expr, len(n.PostExprs))
 	for i, e := range n.PostExprs {
 		fe, err := foldExpr(e, opts.Folder, 0)
 		if err != nil {
@@ -276,9 +276,9 @@ func foldAggregate(n *LogicalAggregate, opts OptimizeOptions) (LogicalNode, erro
 	return &cp, nil
 }
 
-func pushFilterIntoAggregate(pred prql.Expr, agg *LogicalAggregate) LogicalNode {
+func pushFilterIntoAggregate(pred ir.Expr, agg *LogicalAggregate) LogicalNode {
 	conjuncts := splitConjuncts(pred)
-	var pushable, stay []prql.Expr
+	var pushable, stay []ir.Expr
 	for _, c := range conjuncts {
 		if rewritten, ok := rewriteFilterForAggregate(c, agg); ok {
 			if len(stay) == 0 || (isPureErrorFreeExpr(c) && isPureErrorFreeExpr(rewritten)) {
@@ -303,20 +303,20 @@ func pushFilterIntoAggregate(pred prql.Expr, agg *LogicalAggregate) LogicalNode 
 	}
 }
 
-func rewriteFilterForAggregate(c prql.Expr, agg *LogicalAggregate) (prql.Expr, bool) {
+func rewriteFilterForAggregate(c ir.Expr, agg *LogicalAggregate) (ir.Expr, bool) {
 	if c == nil || len(agg.GroupKeys) == 0 {
 		return nil, false
 	}
 	numKeys := len(agg.GroupKeys)
 
 	// Step 1: expand output ColumnRefs through PostExprs into (GroupKeys ++ Aggs) space.
-	var expandPost func(prql.Expr) (prql.Expr, bool)
-	expandPost = func(e prql.Expr) (prql.Expr, bool) {
+	var expandPost func(ir.Expr) (ir.Expr, bool)
+	expandPost = func(e ir.Expr) (ir.Expr, bool) {
 		if e == nil {
 			return nil, true
 		}
 		switch ex := e.(type) {
-		case *prql.ColumnRef:
+		case *ir.ColumnRef:
 			if ex.Index < 0 || ex.Index >= len(agg.OutputCols) {
 				return nil, false
 			}
@@ -328,7 +328,7 @@ func rewriteFilterForAggregate(c prql.Expr, agg *LogicalAggregate) (prql.Expr, b
 			}
 			post := agg.PostExprs[ex.Index]
 			if len(ex.Path) > 0 {
-				target, ok := post.(*prql.ColumnRef)
+				target, ok := post.(*ir.ColumnRef)
 				if !ok {
 					return nil, false
 				}
@@ -341,13 +341,13 @@ func rewriteFilterForAggregate(c prql.Expr, agg *LogicalAggregate) (prql.Expr, b
 				return &cp, true
 			}
 			return post, true
-		case *prql.RowRef, *prql.ExcludedRef:
+		case *ir.RowRef, *ir.ExcludedRef:
 			return nil, false
-		case *prql.Literal, *prql.BlobLit, *prql.EnumRef, *prql.Param:
+		case *ir.Literal, *ir.BlobLit, *ir.EnumRef, *ir.Param:
 			return e, true
 		default:
 			okAll := true
-			out, _ := mapExprChildren(e, func(ch prql.Expr) (prql.Expr, error) {
+			out, _ := mapExprChildren(e, func(ch ir.Expr) (ir.Expr, error) {
 				r, ok := expandPost(ch)
 				if !ok {
 					okAll = false
@@ -370,15 +370,15 @@ func rewriteFilterForAggregate(c prql.Expr, agg *LogicalAggregate) (prql.Expr, b
 	// Step 2: ensure mid references at least one group key and zero aggregate slots.
 	usesGroupKey := false
 	valid := true
-	walkExpr(mid, func(node prql.Expr) bool {
+	walkExpr(mid, func(node ir.Expr) bool {
 		switch ex := node.(type) {
-		case *prql.ColumnRef:
+		case *ir.ColumnRef:
 			if ex.Index < 0 || ex.Index >= numKeys {
 				valid = false
 				return false
 			}
 			usesGroupKey = true
-		case *prql.RowRef, *prql.ExcludedRef:
+		case *ir.RowRef, *ir.ExcludedRef:
 			valid = false
 			return false
 		}
@@ -389,13 +389,13 @@ func rewriteFilterForAggregate(c prql.Expr, agg *LogicalAggregate) (prql.Expr, b
 	}
 
 	// Step 3: expand group key ColumnRefs into agg.Child schema space.
-	var expandKeys func(prql.Expr) (prql.Expr, bool)
-	expandKeys = func(e prql.Expr) (prql.Expr, bool) {
+	var expandKeys func(ir.Expr) (ir.Expr, bool)
+	expandKeys = func(e ir.Expr) (ir.Expr, bool) {
 		if e == nil {
 			return nil, true
 		}
 		switch ex := e.(type) {
-		case *prql.ColumnRef:
+		case *ir.ColumnRef:
 			if ex.Index < 0 || ex.Index >= numKeys {
 				return nil, false
 			}
@@ -404,7 +404,7 @@ func rewriteFilterForAggregate(c prql.Expr, agg *LogicalAggregate) (prql.Expr, b
 				return nil, false
 			}
 			if len(ex.Path) > 0 {
-				target, ok := keyVal.(*prql.ColumnRef)
+				target, ok := keyVal.(*ir.ColumnRef)
 				if !ok {
 					return nil, false
 				}
@@ -417,11 +417,11 @@ func rewriteFilterForAggregate(c prql.Expr, agg *LogicalAggregate) (prql.Expr, b
 				return &cp, true
 			}
 			return keyVal, true
-		case *prql.Literal, *prql.BlobLit, *prql.EnumRef, *prql.Param:
+		case *ir.Literal, *ir.BlobLit, *ir.EnumRef, *ir.Param:
 			return e, true
 		default:
 			okAll := true
-			out, _ := mapExprChildren(e, func(ch prql.Expr) (prql.Expr, error) {
+			out, _ := mapExprChildren(e, func(ch ir.Expr) (ir.Expr, error) {
 				r, ok := expandKeys(ch)
 				if !ok {
 					okAll = false
@@ -466,17 +466,17 @@ func planAggregateNode(n *LogicalAggregate, pctx physCtx) (PhysicalNode, error) 
 
 func pruneAggregateNode(
 	input PhysicalNode,
-	groupKeys []prql.Assignment,
+	groupKeys []ir.Assignment,
 	aggs []AggregateCall,
-	postExprs []prql.Expr,
-	outputCols []prql.Column,
+	postExprs []ir.Expr,
+	outputCols []ir.Column,
 	needed []bool,
 ) (
 	newIn PhysicalNode,
-	newKeys []prql.Assignment,
+	newKeys []ir.Assignment,
 	newAggs []AggregateCall,
-	newPost []prql.Expr,
-	newCols []prql.Column,
+	newPost []ir.Expr,
+	newCols []ir.Column,
 	outMap []int,
 ) {
 	inCols := len(input.Schema())
@@ -516,9 +516,9 @@ func pruneAggregateNode(
 
 	newIn, childMap := pruneAndReindex(input, childNeed)
 
-	newKeys = make([]prql.Assignment, len(groupKeys))
+	newKeys = make([]ir.Assignment, len(groupKeys))
 	for i, gk := range groupKeys {
-		newKeys[i] = prql.Assignment{
+		newKeys[i] = ir.Assignment{
 			Name:     gk.Name,
 			Segments: slices.Clone(gk.Segments),
 			Value:    remapExprCols(gk.Value, childMap),
@@ -558,7 +558,7 @@ func pruneAggregateNode(
 		if i < len(postExprs) {
 			newPost = append(newPost, remapExprCols(postExprs[i], intermMap))
 		} else {
-			newPost = append(newPost, &prql.ColumnRef{
+			newPost = append(newPost, &ir.ColumnRef{
 				Index:    intermMap[i],
 				Name:     outputCols[i].Name,
 				Segments: slices.Clone(outputCols[i].Segments),

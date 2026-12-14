@@ -12,47 +12,48 @@ import (
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
 type stmtFolder struct{}
 
-func (stmtFolder) FoldConst(expr prql.Expr) (record.Value, bool, error) {
+func (stmtFolder) FoldConst(expr ir.Expr) (record.Value, bool, error) {
 	return exec.FoldConstant(expr)
 }
 
-func tablePRQLColumns(cat *catalog.Catalog, tbl *catalog.TableDef) []prql.Column {
+func tablePRQLColumns(cat *catalog.Catalog, tbl *catalog.TableDef) []ir.Column {
 	if cols, err := cat.Schema(tbl.Name); err == nil {
 		return cols
 	}
 	return nil
 }
 
-func prqlTypeToRecordType(t prql.Type) (record.Type, bool) {
+func prqlTypeToRecordType(t ir.Type) (record.Type, bool) {
 	switch t {
-	case prql.TypeBool:
+	case ir.TypeBool:
 		return record.TypeBool, true
-	case prql.TypeInt:
+	case ir.TypeInt:
 		return record.TypeInt, true
-	case prql.TypeFloat:
+	case ir.TypeFloat:
 		return record.TypeFloat, true
-	case prql.TypeText:
+	case ir.TypeText:
 		return record.TypeText, true
-	case prql.TypeBlob:
+	case ir.TypeBlob:
 		return record.TypeBlob, true
-	case prql.TypeDate:
+	case ir.TypeDate:
 		return record.TypeDate, true
-	case prql.TypeTime:
+	case ir.TypeTime:
 		return record.TypeTime, true
-	case prql.TypeTimestamp:
+	case ir.TypeTimestamp:
 		return record.TypeTimestamp, true
-	case prql.TypeUUID:
+	case ir.TypeUUID:
 		return record.TypeUUID, true
-	case prql.TypeEnum:
+	case ir.TypeEnum:
 		return record.TypeEnum, true
-	case prql.TypeJSON:
+	case ir.TypeJSON:
 		return record.TypeJSON, true
-	case prql.TypeComposite:
+	case ir.TypeComposite:
 		return record.TypeStruct, true
 	default:
 		return 0, false
@@ -62,8 +63,8 @@ func prqlTypeToRecordType(t prql.Type) (record.Type, bool) {
 func evalAssignExpr(
 	st *execState,
 	cat *catalog.Catalog,
-	expr prql.Expr,
-	targetType prql.Type,
+	expr ir.Expr,
+	targetType ir.Type,
 	targetTypeName string,
 	targetNullable bool,
 	ectx *exec.EvalContext,
@@ -74,15 +75,15 @@ func evalAssignExpr(
 func evalAssignExprWithEval(
 	st *execState,
 	cat *catalog.Catalog,
-	expr prql.Expr,
+	expr ir.Expr,
 	preEval *exec.ExprEvaluator,
-	targetType prql.Type,
+	targetType ir.Type,
 	targetTypeName string,
 	targetNullable bool,
 	ectx *exec.EvalContext,
 ) (record.Value, error) {
-	if targetType == prql.TypeComposite {
-		if tup, ok := expr.(*prql.Tuple); ok {
+	if targetType == ir.TypeComposite {
+		if tup, ok := expr.(*ir.Tuple); ok {
 			return evalTupleForComposite(st, cat, tup, targetTypeName, ectx)
 		}
 	}
@@ -91,13 +92,13 @@ func evalAssignExprWithEval(
 		err error
 	)
 	switch ex := expr.(type) {
-	case *prql.Param:
+	case *ir.Param:
 		var params exec.Params
 		if ectx != nil {
 			params = ectx.Params
 		}
 		val, err = exec.EvalParam(ex, params)
-	case *prql.Literal:
+	case *ir.Literal:
 		val, err = exec.EvalLiteral(ex)
 	default:
 		if preEval != nil {
@@ -115,7 +116,7 @@ func evalAssignExprWithEval(
 func evalTupleForComposite(
 	st *execState,
 	cat *catalog.Catalog,
-	tup *prql.Tuple,
+	tup *ir.Tuple,
 	compName string,
 	ectx *exec.EvalContext,
 ) (record.Value, error) {
@@ -180,7 +181,7 @@ func evalTupleForComposite(
 func coerceAndValidateValue(
 	cat *catalog.Catalog,
 	val record.Value,
-	targetType prql.Type,
+	targetType ir.Type,
 	targetTypeName string,
 	nullable bool,
 ) (record.Value, error) {
@@ -411,7 +412,7 @@ func applyAssignmentToRow(
 	row []record.Value,
 	segs []string,
 	fallbackName string,
-	expr prql.Expr,
+	expr ir.Expr,
 	rawVal *record.Value,
 	ectx *exec.EvalContext,
 ) error {
@@ -429,7 +430,7 @@ func applyResolvedAssignmentToRow(
 	row []record.Value,
 	colIdx int,
 	fieldPath []string,
-	expr prql.Expr,
+	expr ir.Expr,
 	preEval *exec.ExprEvaluator,
 	rawVal *record.Value,
 	ectx *exec.EvalContext,
@@ -452,7 +453,7 @@ func applyResolvedAssignmentToRow(
 		return nil
 	}
 
-	if col.Type != prql.TypeComposite {
+	if col.Type != ir.TypeComposite {
 		return fmt.Errorf("%w: column %s.%s is not composite", record.ErrTypeMismatch, tbl.Name, col.Name)
 	}
 	baseVal := row[colIdx]
@@ -478,7 +479,7 @@ func setCompositePath(
 	curVal record.Value,
 	compName string,
 	path []string,
-	expr prql.Expr,
+	expr ir.Expr,
 	rawVal *record.Value,
 	ectx *exec.EvalContext,
 ) (record.Value, error) {
@@ -524,7 +525,7 @@ func setCompositePath(
 		fields[fieldIdx] = fv
 		return record.StructValue(fields), nil
 	}
-	if cf.Type != prql.TypeComposite {
+	if cf.Type != ir.TypeComposite {
 		return record.Value{}, fmt.Errorf(
 			"%w: field %s.%s is not composite",
 			record.ErrTypeMismatch,
@@ -545,7 +546,7 @@ func detoastSliceIfReferenced(
 	rw pager.PageReadWriter,
 	schema *record.Schema,
 	vals []record.Value,
-	exprs []prql.Expr,
+	exprs []ir.Expr,
 	maxValBytes uint32,
 ) ([]record.Value, error) {
 	hasAnyToast := false
@@ -578,48 +579,48 @@ func detoastSliceIfReferenced(
 	return out, nil
 }
 
-func collectReferencedCols(expr prql.Expr, needed []bool, needAll *bool) {
+func collectReferencedCols(expr ir.Expr, needed []bool, needAll *bool) {
 	if expr == nil || *needAll {
 		return
 	}
 	switch ex := expr.(type) {
-	case *prql.Literal, *prql.BlobLit, *prql.EnumRef, *prql.Param:
+	case *ir.Literal, *ir.BlobLit, *ir.EnumRef, *ir.Param:
 		return
-	case *prql.ColumnRef:
+	case *ir.ColumnRef:
 		if ex.Index >= 0 && ex.Index < len(needed) {
 			needed[ex.Index] = true
 		} else {
 			*needAll = true
 		}
-	case *prql.ExcludedRef, *prql.RowRef:
+	case *ir.ExcludedRef, *ir.RowRef:
 		*needAll = true
-	case *prql.Unary:
+	case *ir.Unary:
 		collectReferencedCols(ex.Expr, needed, needAll)
-	case *prql.IsNull:
+	case *ir.IsNull:
 		collectReferencedCols(ex.Expr, needed, needAll)
-	case *prql.Binary:
+	case *ir.Binary:
 		collectReferencedCols(ex.Left, needed, needAll)
 		collectReferencedCols(ex.Right, needed, needAll)
-	case *prql.Call:
+	case *ir.Call:
 		for _, a := range ex.Args {
 			collectReferencedCols(a.Value, needed, needAll)
 		}
-	case *prql.FString:
+	case *ir.FString:
 		for _, p := range ex.Parts {
 			collectReferencedCols(p.Expr, needed, needAll)
 		}
-	case *prql.Array:
+	case *ir.Array:
 		for _, it := range ex.Items {
 			collectReferencedCols(it, needed, needAll)
 		}
-	case *prql.Tuple:
+	case *ir.Tuple:
 		for _, f := range ex.Fields {
 			collectReferencedCols(f.Value, needed, needAll)
 		}
-	case *prql.Range:
+	case *ir.Range:
 		collectReferencedCols(ex.Start, needed, needAll)
 		collectReferencedCols(ex.End, needed, needAll)
-	case *prql.Case:
+	case *ir.Case:
 		for _, br := range ex.Branches {
 			collectReferencedCols(br.Condition, needed, needAll)
 			collectReferencedCols(br.Value, needed, needAll)
@@ -647,7 +648,7 @@ func extractIndexKeyAndInclude(
 	st *execState,
 	cat *catalog.Catalog,
 	tbl *catalog.TableDef,
-	tablePRQL []prql.Column,
+	tablePRQL []ir.Column,
 	idx *catalog.IndexDef,
 	vals []record.Value,
 ) (keyBytes []byte, hasNull bool, includeBytes []byte, err error) {
@@ -658,7 +659,7 @@ func extractIndexKeyAndIncludeInto(
 	st *execState,
 	cat *catalog.Catalog,
 	tbl *catalog.TableDef,
-	tablePRQL []prql.Column,
+	tablePRQL []ir.Column,
 	idx *catalog.IndexDef,
 	vals []record.Value,
 	keyDst []byte,
@@ -682,7 +683,7 @@ func extractIndexKeyAndIncludeInto(
 		if detoastedRow != nil {
 			return detoastedRow, nil
 		}
-		exprs := make([]prql.Expr, 0, len(idx.Keys))
+		exprs := make([]ir.Expr, 0, len(idx.Keys))
 		for _, k := range idx.Keys {
 			if k.Expr != nil {
 				exprs = append(exprs, k.Expr)
@@ -891,9 +892,9 @@ func freeReplacedToastPointers(
 
 type returningBuilder struct {
 	st        *execState
-	assigns   []prql.Assignment
+	assigns   []ir.Assignment
 	evals     []*exec.ExprEvaluator
-	inPRQL    []prql.Column
+	inPRQL    []ir.Column
 	outSchema []exec.ColumnType
 	isDynamic []bool
 	rows      [][]record.Value
@@ -902,8 +903,8 @@ type returningBuilder struct {
 
 func newReturningBuilder(
 	st *execState,
-	assigns []prql.Assignment,
-	inPRQL []prql.Column,
+	assigns []ir.Assignment,
+	inPRQL []ir.Column,
 ) (*returningBuilder, error) {
 	if len(assigns) == 0 {
 		return nil, nil
@@ -1121,7 +1122,7 @@ func (o *returningOp) Rebind(params exec.Params) error {
 	return nil
 }
 
-func columnTypesFromPRQL(cat *catalog.Catalog, cols []prql.Column) []exec.ColumnType {
+func columnTypesFromPRQL(cat *catalog.Catalog, cols []ir.Column) []exec.ColumnType {
 	out := make([]exec.ColumnType, len(cols))
 	for i, c := range cols {
 		out[i] = prqlColToExecType(cat, c)
@@ -1129,7 +1130,7 @@ func columnTypesFromPRQL(cat *catalog.Catalog, cols []prql.Column) []exec.Column
 	return out
 }
 
-func prqlColToExecType(cat *catalog.Catalog, c prql.Column) exec.ColumnType {
+func prqlColToExecType(cat *catalog.Catalog, c ir.Column) exec.ColumnType {
 	rt, ok := prqlTypeToRecordType(c.Type)
 	if !ok {
 		return exec.ColumnType{Type: record.TypeBool, Nullable: true}

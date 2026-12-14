@@ -6,13 +6,13 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // TestLowerInsert_Normalization confirms that insert statements are normalized
 // to a deterministic column order with missing fields populated as nil.
 func TestLowerInsert_Normalization(t *testing.T) {
-	stmt, err := parser.ParseStatement(`insert users [ { name = "Alice", id = 1 }, { id = 2 } ]`)
+	stmt, err := syntax.ParseStatement(`insert users [ { name = "Alice", id = 1 }, { id = 2 } ]`)
 	if err != nil {
 		t.Fatalf("parse insert: %v", err)
 	}
@@ -92,7 +92,7 @@ func TestLowerInsert_CompositeValidation(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			stmt, err := parser.ParseStatement(tt.query)
+			stmt, err := syntax.ParseStatement(tt.query)
 			if err != nil {
 				t.Fatalf("parse error: %v", err)
 			}
@@ -142,7 +142,7 @@ func TestLowerInsert_OnConflict(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			stmt, err := parser.ParseStatement(tt.query)
+			stmt, err := syntax.ParseStatement(tt.query)
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
@@ -204,7 +204,7 @@ func TestLowerInsert_OnConflictDoUpdate(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			stmt, err := parser.ParseStatement(tt.query)
+			stmt, err := syntax.ParseStatement(tt.query)
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
@@ -260,7 +260,7 @@ func TestLowerInsert_OnConflictDoUpdateWhere(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			stmt, err := parser.ParseStatement(tt.query)
+			stmt, err := syntax.ParseStatement(tt.query)
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
@@ -315,7 +315,7 @@ func TestLowerInsert_OnConflictUniqueTarget(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			stmt, err := parser.ParseStatement(tt.query)
+			stmt, err := syntax.ParseStatement(tt.query)
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
@@ -335,7 +335,7 @@ func TestLowerInsert_OnConflictUniqueTarget(t *testing.T) {
 
 // TestLowerInsert_UnknownTable confirms that inserting into an unknown table returns an error.
 func TestLowerInsert_UnknownTable(t *testing.T) {
-	stmt, err := parser.ParseStatement(`insert non_existent_table [ { id = 1 } ]`)
+	stmt, err := syntax.ParseStatement(`insert non_existent_table [ { id = 1 } ]`)
 	if err != nil {
 		t.Fatalf("parse error: %v", err)
 	}

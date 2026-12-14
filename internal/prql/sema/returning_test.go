@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // TestLowerReturning covers lowering the `returning` projection on insert,
@@ -46,7 +46,7 @@ func TestLowerReturning(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			stmt, err := parser.ParseStatement(tt.query)
+			stmt, err := syntax.ParseStatement(tt.query)
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}

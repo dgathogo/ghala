@@ -7,7 +7,7 @@ import (
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 )
 
 type compiledInsert struct {
@@ -29,7 +29,7 @@ type compiledUpdate struct {
 	spoolPlan       *exec.CompiledPlan
 	pointLookup     *dmlPointLookup
 	assignTargets   []insertTargetMapping
-	assignExprs     []prql.Expr
+	assignExprs     []ir.Expr
 	assignEvals     []*exec.ExprEvaluator
 	affectedIndexes []bool
 }
@@ -45,14 +45,14 @@ type compiledDelete struct {
 // CompiledDML is an immutable precompiled DML execution template bound to a SchemaEpoch.
 type CompiledDML struct {
 	schemaEpoch uint64
-	stmt        prql.Statement
+	stmt        ir.Statement
 	insert      *compiledInsert
 	update      *compiledUpdate
 	del         *compiledDelete
 }
 
 // Stmt returns the underlying lowered PRQL DML statement.
-func (c *CompiledDML) Stmt() prql.Statement {
+func (c *CompiledDML) Stmt() ir.Statement {
 	if c == nil {
 		return nil
 	}
@@ -68,20 +68,20 @@ func (c *CompiledDML) SchemaEpoch() uint64 {
 }
 
 func compileOptionalExprEval(
-	expr prql.Expr,
-	targetType prql.Type,
-	schema []prql.Column,
+	expr ir.Expr,
+	targetType ir.Type,
+	schema []ir.Column,
 ) (*exec.ExprEvaluator, error) {
 	if expr == nil {
 		return nil, nil
 	}
-	if targetType == prql.TypeComposite {
-		if _, ok := expr.(*prql.Tuple); ok {
+	if targetType == ir.TypeComposite {
+		if _, ok := expr.(*ir.Tuple); ok {
 			return nil, nil
 		}
 	}
 	switch expr.(type) {
-	case *prql.Param, *prql.Literal:
+	case *ir.Param, *ir.Literal:
 		return nil, nil
 	}
 	return exec.NewExprEvaluator(expr, nil, schema)
@@ -89,17 +89,17 @@ func compileOptionalExprEval(
 
 func compileSpoolPlan(
 	cat *catalog.Catalog,
-	p *prql.Pipeline,
+	p *ir.Pipeline,
 	keepPipelineRow bool,
 ) (*exec.CompiledPlan, error) {
 	complexOps := pipelineHasComplexOps(p)
 	runPipeline := p
 	includeRK := !complexOps
 	if !complexOps && !keepPipelineRow {
-		runPipeline = &prql.Pipeline{
+		runPipeline = &ir.Pipeline{
 			Subquery: p,
-			Transforms: []prql.Transform{
-				&prql.Select{},
+			Transforms: []ir.Transform{
+				&ir.Select{},
 			},
 		}
 	}
@@ -115,7 +115,7 @@ func compileSpoolPlan(
 }
 
 // CompileDML pre-resolves table mappings, target pipelines, and row evaluators for a DML statement.
-func CompileDML(cat *catalog.Catalog, st prql.Statement) (*CompiledDML, error) {
+func CompileDML(cat *catalog.Catalog, st ir.Statement) (*CompiledDML, error) {
 	if cat == nil || st == nil {
 		return nil, ErrInvalidArgument
 	}
@@ -124,19 +124,19 @@ func CompileDML(cat *catalog.Catalog, st prql.Statement) (*CompiledDML, error) {
 		stmt:        st,
 	}
 	switch s := st.(type) {
-	case *prql.InsertStmt:
+	case *ir.InsertStmt:
 		ci, err := compileInsertDML(cat, s)
 		if err != nil {
 			return nil, err
 		}
 		out.insert = ci
-	case *prql.UpdateStmt:
+	case *ir.UpdateStmt:
 		cu, err := compileUpdateDML(cat, s)
 		if err != nil {
 			return nil, err
 		}
 		out.update = cu
-	case *prql.DeleteStmt:
+	case *ir.DeleteStmt:
 		cd, err := compileDeleteDML(cat, s)
 		if err != nil {
 			return nil, err
@@ -148,7 +148,7 @@ func CompileDML(cat *catalog.Catalog, st prql.Statement) (*CompiledDML, error) {
 	return out, nil
 }
 
-func compileInsertDML(cat *catalog.Catalog, s *prql.InsertStmt) (*compiledInsert, error) {
+func compileInsertDML(cat *catalog.Catalog, s *ir.InsertStmt) (*compiledInsert, error) {
 	tbl, ok := cat.Table(s.Table)
 	if !ok {
 		if _, isView := cat.View(s.Table); isView {
@@ -190,7 +190,7 @@ func compileInsertDML(cat *catalog.Catalog, s *prql.InsertStmt) (*compiledInsert
 			for j, m := range ci.mappings {
 				targetType := tbl.Columns[m.colIdx].Type
 				if len(m.fieldPath) > 0 {
-					targetType = prql.TypeUnknown
+					targetType = ir.TypeUnknown
 				}
 				ev, err := compileOptionalExprEval(exprRow[j], targetType, tablePRQL)
 				if err != nil {
@@ -237,7 +237,7 @@ func compileInsertDML(cat *catalog.Catalog, s *prql.InsertStmt) (*compiledInsert
 				ci.conflictTargets[i] = insertTargetMapping{colIdx: colIdx, fieldPath: path}
 				targetType := tbl.Columns[colIdx].Type
 				if len(path) > 0 {
-					targetType = prql.TypeUnknown
+					targetType = ir.TypeUnknown
 				}
 				ev, err := compileOptionalExprEval(a.Value, targetType, tablePRQL)
 				if err != nil {
@@ -251,7 +251,7 @@ func compileInsertDML(cat *catalog.Catalog, s *prql.InsertStmt) (*compiledInsert
 	return ci, nil
 }
 
-func compileUpdateDML(cat *catalog.Catalog, s *prql.UpdateStmt) (*compiledUpdate, error) {
+func compileUpdateDML(cat *catalog.Catalog, s *ir.UpdateStmt) (*compiledUpdate, error) {
 	tbl, targetAlias, err := resolvePipelineTargetTable(cat, s.Pipeline)
 	if err != nil {
 		return nil, err
@@ -284,7 +284,7 @@ func compileUpdateDML(cat *catalog.Catalog, s *prql.UpdateStmt) (*compiledUpdate
 		spoolPlan:     spoolPlan,
 		pointLookup:   pointLookup,
 		assignTargets: make([]insertTargetMapping, len(s.Assignments)),
-		assignExprs:   make([]prql.Expr, len(s.Assignments)),
+		assignExprs:   make([]ir.Expr, len(s.Assignments)),
 		assignEvals:   make([]*exec.ExprEvaluator, len(s.Assignments)),
 	}
 	for i, a := range s.Assignments {
@@ -296,7 +296,7 @@ func compileUpdateDML(cat *catalog.Catalog, s *prql.UpdateStmt) (*compiledUpdate
 		cu.assignExprs[i] = a.Value
 		targetType := tbl.Columns[colIdx].Type
 		if len(path) > 0 {
-			targetType = prql.TypeUnknown
+			targetType = ir.TypeUnknown
 		}
 		ev, err := compileOptionalExprEval(a.Value, targetType, evalSchema)
 		if err != nil {
@@ -308,7 +308,7 @@ func compileUpdateDML(cat *catalog.Catalog, s *prql.UpdateStmt) (*compiledUpdate
 	return cu, nil
 }
 
-func compileDeleteDML(cat *catalog.Catalog, s *prql.DeleteStmt) (*compiledDelete, error) {
+func compileDeleteDML(cat *catalog.Catalog, s *ir.DeleteStmt) (*compiledDelete, error) {
 	tbl, targetAlias, err := resolvePipelineTargetTable(cat, s.Pipeline)
 	if err != nil {
 		return nil, err
@@ -357,11 +357,11 @@ func ExecuteCompiledDML(
 	}
 	return executeDMLWithFn(ctx, sctx, func(st *execState) (exec.Operator, ExecResult, error) {
 		switch s := cd.stmt.(type) {
-		case *prql.InsertStmt:
+		case *ir.InsertStmt:
 			return executeInsertWithPlan(st, s, cd.insert)
-		case *prql.UpdateStmt:
+		case *ir.UpdateStmt:
 			return executeUpdateWithPlan(st, s, cd.update)
-		case *prql.DeleteStmt:
+		case *ir.DeleteStmt:
 			return executeDeleteWithPlan(st, s, cd.del)
 		default:
 			return nil, ExecResult{}, fmt.Errorf("%w: %T is not a DML statement", ErrInvalidArgument, cd.stmt)

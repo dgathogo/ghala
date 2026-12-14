@@ -7,7 +7,7 @@ import (
 
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 )
 
@@ -248,11 +248,11 @@ from orders | join small (orders.user_id == small.id)`
 	pRowRef := compilePipeline(t, cat, qRowRef)
 	// Inject a synthetic RowRef condition into Join to ensure flattenInnerJoin preserves order.
 	for i, tr := range pRowRef.Transforms {
-		if jt, ok := tr.(*prql.Join); ok {
-			jt.On = &prql.Binary{
+		if jt, ok := tr.(*ir.Join); ok {
+			jt.On = &ir.Binary{
 				Op:    token.TokenEq,
-				Left:  &prql.ColumnRef{Name: "user_id", Index: 1},
-				Right: &prql.RowRef{Which: "this"},
+				Left:  &ir.ColumnRef{Name: "user_id", Index: 1},
+				Right: &ir.RowRef{Which: "this"},
 			}
 			pRowRef.Transforms[i] = jt
 		}

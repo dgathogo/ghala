@@ -11,11 +11,12 @@ import (
 
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/record"
 )
 
-func compilePipelineExpr(t *testing.T, schema []prql.Column, query string) prql.Expr {
+func compilePipelineExpr(t *testing.T, schema []ir.Column, query string) ir.Expr {
 	t.Helper()
 	p, err := prql.CompilePipeline(query, testSchemaProvider{"t": schema})
 	if err != nil {
@@ -25,11 +26,11 @@ func compilePipelineExpr(t *testing.T, schema []prql.Column, query string) prql.
 		t.Fatalf("no transforms in %q", query)
 	}
 	switch tr := p.Transforms[0].(type) {
-	case *prql.Derive:
+	case *ir.Derive:
 		return tr.Assignments[0].Value
-	case *prql.Filter:
+	case *ir.Filter:
 		return tr.Predicate
-	case *prql.Select:
+	case *ir.Select:
 		return tr.Fields[0]
 	default:
 		t.Fatalf("unexpected transform %T", tr)
@@ -37,9 +38,9 @@ func compilePipelineExpr(t *testing.T, schema []prql.Column, query string) prql.
 	}
 }
 
-type testSchemaProvider map[string][]prql.Column
+type testSchemaProvider map[string][]ir.Column
 
-func (p testSchemaProvider) Schema(name string) ([]prql.Column, error) {
+func (p testSchemaProvider) Schema(name string) ([]ir.Column, error) {
 	cols, ok := p[strings.ToLower(name)]
 	if !ok {
 		return nil, errors.New("table not found")
@@ -49,24 +50,24 @@ func (p testSchemaProvider) Schema(name string) ([]prql.Column, error) {
 
 func (testSchemaProvider) UniqueConstraints(string) ([][]string, bool) { return nil, false }
 
-func (testSchemaProvider) Enum(name string) (prql.EnumType, bool) {
+func (testSchemaProvider) Enum(name string) (ir.EnumType, bool) {
 	if strings.EqualFold(name, "Role") {
-		return prql.EnumType{
+		return ir.EnumType{
 			ID: 7,
-			Members: []prql.EnumMember{
+			Members: []ir.EnumMember{
 				{Name: "guest", Value: 0},
 				{Name: "admin", Value: 42},
 			},
 		}, true
 	}
-	return prql.EnumType{}, false
+	return ir.EnumType{}, false
 }
 
-func (testSchemaProvider) Composite(name string) ([]prql.Column, bool) {
+func (testSchemaProvider) Composite(name string) ([]ir.Column, bool) {
 	if strings.EqualFold(name, "Address") {
-		return []prql.Column{
-			{Name: "city", Type: prql.TypeText, FieldID: 1},
-			{Name: "zip", Type: prql.TypeInt, FieldID: 2},
+		return []ir.Column{
+			{Name: "city", Type: ir.TypeText, FieldID: 1},
+			{Name: "zip", Type: ir.TypeInt, FieldID: 2},
 		}, true
 	}
 	return nil, false
@@ -156,83 +157,83 @@ func TestEvalScalar_LiteralsAndAllExprVariants(t *testing.T) {
 
 	cases := []struct {
 		name string
-		expr prql.Expr
+		expr ir.Expr
 		row  exec.RowView
 		prm  exec.Params
 		want record.Value
 	}{
-		{"null", &prql.Literal{Type: prql.TypeNull}, nil, nil, record.NullValue()},
-		{"bool", &prql.Literal{Type: prql.TypeBool, Value: true}, nil, nil, record.BoolValue(true)},
-		{"int", &prql.Literal{Type: prql.TypeInt, Value: int64(-42)}, nil, nil, record.IntValue(-42)},
-		{"float", &prql.Literal{Type: prql.TypeFloat, Value: 3.25}, nil, nil, record.FloatValue(3.25)},
-		{"text", &prql.Literal{Type: prql.TypeText, Value: "ghala"}, nil, nil, record.TextValue("ghala")},
-		{"date", &prql.Literal{Type: prql.TypeDate, Value: "1970-01-03"}, nil, nil, record.DateValue(2)},
-		{"time", &prql.Literal{Type: prql.TypeTime, Value: "12:34:56.123"}, nil, nil, tmWant},
-		{"timestamp", &prql.Literal{Type: prql.TypeTimestamp, Value: "2026-09-15T12:34:56.5+02:00"}, nil, nil, tsWant},
+		{"null", &ir.Literal{Type: ir.TypeNull}, nil, nil, record.NullValue()},
+		{"bool", &ir.Literal{Type: ir.TypeBool, Value: true}, nil, nil, record.BoolValue(true)},
+		{"int", &ir.Literal{Type: ir.TypeInt, Value: int64(-42)}, nil, nil, record.IntValue(-42)},
+		{"float", &ir.Literal{Type: ir.TypeFloat, Value: 3.25}, nil, nil, record.FloatValue(3.25)},
+		{"text", &ir.Literal{Type: ir.TypeText, Value: "ghala"}, nil, nil, record.TextValue("ghala")},
+		{"date", &ir.Literal{Type: ir.TypeDate, Value: "1970-01-03"}, nil, nil, record.DateValue(2)},
+		{"time", &ir.Literal{Type: ir.TypeTime, Value: "12:34:56.123"}, nil, nil, tmWant},
+		{"timestamp", &ir.Literal{Type: ir.TypeTimestamp, Value: "2026-09-15T12:34:56.5+02:00"}, nil, nil, tsWant},
 		{
 			"uuid",
-			&prql.Literal{Type: prql.TypeUUID, Value: "12345678-9abc-def0-1122-334455667788"},
+			&ir.Literal{Type: ir.TypeUUID, Value: "12345678-9abc-def0-1122-334455667788"},
 			nil,
 			nil,
 			record.UUIDValue(uBytes),
 		},
-		{"json", &prql.Literal{Type: prql.TypeJSON, Value: `{"a":1}`}, nil, nil, jsWant},
+		{"json", &ir.Literal{Type: ir.TypeJSON, Value: `{"a":1}`}, nil, nil, jsWant},
 		{
 			"blob",
-			&prql.BlobLit{Data: []byte{0xca, 0xfe}, Hex: "cafe", Type: prql.TypeBlob},
+			&ir.BlobLit{Data: []byte{0xca, 0xfe}, Hex: "cafe", Type: ir.TypeBlob},
 			nil,
 			nil,
 			record.BlobValue([]byte{0xca, 0xfe}),
 		},
 		{
 			"enum",
-			&prql.EnumRef{EnumID: 7, Member: "admin", Value: 42, Type: prql.TypeEnum},
+			&ir.EnumRef{EnumID: 7, Member: "admin", Value: 42, Type: ir.TypeEnum},
 			nil,
 			nil,
 			record.EnumValue(42),
 		},
 		{
 			"param_int",
-			&prql.Param{Index: 1, Type: prql.TypeInt},
+			&ir.Param{Index: 1, Type: ir.TypeInt},
 			nil,
 			exec.Params{record.IntValue(99)},
 			record.IntValue(99),
 		},
 		{
 			"param_date_coerce",
-			&prql.Param{Index: 1, Type: prql.TypeDate},
+			&ir.Param{Index: 1, Type: ir.TypeDate},
 			nil,
 			exec.Params{record.TextValue("1970-01-02")},
 			record.DateValue(1),
 		},
 		{
 			"col_path",
-			&prql.ColumnRef{Index: 0, Path: []int{2}, Type: prql.TypeInt},
+			&ir.ColumnRef{Index: 0, Path: []int{2}, Type: ir.TypeInt},
 			exec.SliceRowView{record.StructValue([]record.Value{record.TextValue("NYC"), record.IntValue(10001)})},
 			nil,
 			record.IntValue(10001),
 		},
 		{
 			"col_null_struct_path",
-			&prql.ColumnRef{Index: 0, Path: []int{1}, Type: prql.TypeText},
+			&ir.ColumnRef{Index: 0, Path: []int{1}, Type: ir.TypeText},
 			exec.SliceRowView{record.NullValue()},
 			nil,
 			record.NullValue(),
 		},
 		{
 			"row_ref",
-			&prql.RowRef{Which: "this", Offset: 1, Names: []string{"b", "c"}, Type: prql.TypeTuple},
+			&ir.RowRef{Which: "this", Offset: 1, Names: []string{"b", "c"}, Type: ir.TypeTuple},
 			exec.SliceRowView{record.IntValue(1), record.IntValue(2), record.TextValue("hi")},
 			nil,
 			record.StructValue([]record.Value{record.IntValue(2), record.TextValue("hi")}),
 		},
 		{
 			"tuple_struct",
-			&prql.Tuple{
-				Type: prql.TypeTuple,
-				Fields: []prql.TupleField{
-					{Name: "x", Value: &prql.Literal{Type: prql.TypeInt, Value: int64(7)}},
-					{Name: "y", Value: &prql.Literal{Type: prql.TypeText, Value: "ok"}},
+			&ir.Tuple{
+				Type: ir.TypeTuple,
+				Fields: []ir.TupleField{
+					{Name: "x", Value: &ir.Literal{Type: ir.TypeInt, Value: int64(7)}},
+					{Name: "y", Value: &ir.Literal{Type: ir.TypeText, Value: "ok"}},
 				},
 			},
 			nil,
@@ -260,7 +261,7 @@ func TestEvalScalar_ExcludedRef(t *testing.T) {
 			record.StructValue([]record.Value{record.TextValue("LA"), record.IntValue(90001)}),
 		},
 	}
-	expr := &prql.ExcludedRef{Index: 1, Path: []int{1}, Type: prql.TypeText}
+	expr := &ir.ExcludedRef{Index: 1, Path: []int{1}, Type: ir.TypeText}
 	got, err := exec.EvalScalar(expr, &exec.EvalContext{Row: row})
 	if err != nil {
 		t.Fatalf("EvalScalar ExcludedRef err: %v", err)
@@ -269,12 +270,12 @@ func TestEvalScalar_ExcludedRef(t *testing.T) {
 }
 
 func TestEvalScalar_OperatorsAnd3VL(t *testing.T) {
-	cols := []prql.Column{
-		{Name: "a", Type: prql.TypeInt},
-		{Name: "b", Type: prql.TypeInt},
-		{Name: "f", Type: prql.TypeFloat},
-		{Name: "s", Type: prql.TypeText},
-		{Name: "flag", Type: prql.TypeBool},
+	cols := []ir.Column{
+		{Name: "a", Type: ir.TypeInt},
+		{Name: "b", Type: ir.TypeInt},
+		{Name: "f", Type: ir.TypeFloat},
+		{Name: "s", Type: ir.TypeText},
+		{Name: "flag", Type: ir.TypeBool},
 	}
 	row := exec.SliceRowView{
 		record.IntValue(10),
@@ -326,10 +327,10 @@ func TestEvalScalar_OperatorsAnd3VL(t *testing.T) {
 	}
 
 	// Unary + on int and float
-	plusExpr := &prql.Unary{
+	plusExpr := &ir.Unary{
 		Op:   token.TokenPlus,
-		Expr: &prql.Literal{Type: prql.TypeInt, Value: int64(7)},
-		Type: prql.TypeInt,
+		Expr: &ir.Literal{Type: ir.TypeInt, Value: int64(7)},
+		Type: ir.TypeInt,
 	}
 	got, err := exec.EvalScalar(plusExpr, nil)
 	if err != nil {
@@ -342,11 +343,11 @@ func TestEvalScalar_ExactMixedComparisonAndOverflowGuards(t *testing.T) {
 	// 2^53 + 1 != float64(2^53)
 	bigInt := int64(1<<53) + 1
 	bigFlt := float64(1 << 53)
-	cmpExpr := &prql.Binary{
+	cmpExpr := &ir.Binary{
 		Op:    token.TokenEq,
-		Left:  &prql.Literal{Type: prql.TypeInt, Value: bigInt},
-		Right: &prql.Literal{Type: prql.TypeFloat, Value: bigFlt},
-		Type:  prql.TypeBool,
+		Left:  &ir.Literal{Type: ir.TypeInt, Value: bigInt},
+		Right: &ir.Literal{Type: ir.TypeFloat, Value: bigFlt},
+		Type:  ir.TypeBool,
 	}
 	got, err := exec.EvalScalar(cmpExpr, nil)
 	if err != nil {
@@ -354,11 +355,11 @@ func TestEvalScalar_ExactMixedComparisonAndOverflowGuards(t *testing.T) {
 	}
 	assertScalarValueEqual(t, got, record.BoolValue(false))
 
-	gtExpr := &prql.Binary{
+	gtExpr := &ir.Binary{
 		Op:    token.TokenGt,
-		Left:  &prql.Literal{Type: prql.TypeInt, Value: bigInt},
-		Right: &prql.Literal{Type: prql.TypeFloat, Value: bigFlt},
-		Type:  prql.TypeBool,
+		Left:  &ir.Literal{Type: ir.TypeInt, Value: bigInt},
+		Right: &ir.Literal{Type: ir.TypeFloat, Value: bigFlt},
+		Type:  ir.TypeBool,
 	}
 	got, err = exec.EvalScalar(gtExpr, nil)
 	if err != nil {
@@ -367,11 +368,11 @@ func TestEvalScalar_ExactMixedComparisonAndOverflowGuards(t *testing.T) {
 	assertScalarValueEqual(t, got, record.BoolValue(true))
 
 	// -0.0 == +0.0 and NaN == NaN
-	negZeroEq := &prql.Binary{
+	negZeroEq := &ir.Binary{
 		Op:    token.TokenEq,
-		Left:  &prql.Literal{Type: prql.TypeFloat, Value: math.Copysign(0, -1)},
-		Right: &prql.Literal{Type: prql.TypeFloat, Value: 0.0},
-		Type:  prql.TypeBool,
+		Left:  &ir.Literal{Type: ir.TypeFloat, Value: math.Copysign(0, -1)},
+		Right: &ir.Literal{Type: ir.TypeFloat, Value: 0.0},
+		Type:  ir.TypeBool,
 	}
 	got, err = exec.EvalScalar(negZeroEq, nil)
 	if err != nil {
@@ -379,11 +380,11 @@ func TestEvalScalar_ExactMixedComparisonAndOverflowGuards(t *testing.T) {
 	}
 	assertScalarValueEqual(t, got, record.BoolValue(true))
 
-	nanEq := &prql.Binary{
+	nanEq := &ir.Binary{
 		Op:    token.TokenEq,
-		Left:  &prql.Literal{Type: prql.TypeFloat, Value: math.NaN()},
-		Right: &prql.Literal{Type: prql.TypeFloat, Value: math.NaN()},
-		Type:  prql.TypeBool,
+		Left:  &ir.Literal{Type: ir.TypeFloat, Value: math.NaN()},
+		Right: &ir.Literal{Type: ir.TypeFloat, Value: math.NaN()},
+		Type:  ir.TypeBool,
 	}
 	got, err = exec.EvalScalar(nanEq, nil)
 	if err != nil {
@@ -394,74 +395,74 @@ func TestEvalScalar_ExactMixedComparisonAndOverflowGuards(t *testing.T) {
 	// Overflow & division-by-zero guards
 	errCases := []struct {
 		name string
-		expr prql.Expr
+		expr ir.Expr
 		want error
 	}{
 		{
 			"div_i_zero",
-			&prql.Binary{
+			&ir.Binary{
 				Op:    token.TokenIntDiv,
-				Left:  &prql.Literal{Type: prql.TypeInt, Value: int64(1)},
-				Right: &prql.Literal{Type: prql.TypeInt, Value: int64(0)},
+				Left:  &ir.Literal{Type: ir.TypeInt, Value: int64(1)},
+				Right: &ir.Literal{Type: ir.TypeInt, Value: int64(0)},
 			},
 			exec.ErrDivisionByZero,
 		},
 		{
 			"div_f_zero",
-			&prql.Binary{
+			&ir.Binary{
 				Op:    token.TokenSlash,
-				Left:  &prql.Literal{Type: prql.TypeInt, Value: int64(1)},
-				Right: &prql.Literal{Type: prql.TypeFloat, Value: 0.0},
+				Left:  &ir.Literal{Type: ir.TypeInt, Value: int64(1)},
+				Right: &ir.Literal{Type: ir.TypeFloat, Value: 0.0},
 			},
 			exec.ErrDivisionByZero,
 		},
 		{
 			"mod_zero",
-			&prql.Binary{
+			&ir.Binary{
 				Op:    token.TokenPercent,
-				Left:  &prql.Literal{Type: prql.TypeInt, Value: int64(1)},
-				Right: &prql.Literal{Type: prql.TypeInt, Value: int64(0)},
+				Left:  &ir.Literal{Type: ir.TypeInt, Value: int64(1)},
+				Right: &ir.Literal{Type: ir.TypeInt, Value: int64(0)},
 			},
 			exec.ErrDivisionByZero,
 		},
 		{
 			"div_min_int64_neg1",
-			&prql.Binary{
+			&ir.Binary{
 				Op:    token.TokenIntDiv,
-				Left:  &prql.Literal{Type: prql.TypeInt, Value: int64(math.MinInt64)},
-				Right: &prql.Literal{Type: prql.TypeInt, Value: int64(-1)},
+				Left:  &ir.Literal{Type: ir.TypeInt, Value: int64(math.MinInt64)},
+				Right: &ir.Literal{Type: ir.TypeInt, Value: int64(-1)},
 			},
 			exec.ErrOverflow,
 		},
 		{
 			"neg_min_int64",
-			&prql.Unary{Op: token.TokenMinus, Expr: &prql.Literal{Type: prql.TypeInt, Value: int64(math.MinInt64)}},
+			&ir.Unary{Op: token.TokenMinus, Expr: &ir.Literal{Type: ir.TypeInt, Value: int64(math.MinInt64)}},
 			exec.ErrOverflow,
 		},
 		{
 			"add_overflow",
-			&prql.Binary{
+			&ir.Binary{
 				Op:    token.TokenPlus,
-				Left:  &prql.Literal{Type: prql.TypeInt, Value: int64(math.MaxInt64)},
-				Right: &prql.Literal{Type: prql.TypeInt, Value: int64(1)},
+				Left:  &ir.Literal{Type: ir.TypeInt, Value: int64(math.MaxInt64)},
+				Right: &ir.Literal{Type: ir.TypeInt, Value: int64(1)},
 			},
 			exec.ErrOverflow,
 		},
 		{
 			"sub_overflow",
-			&prql.Binary{
+			&ir.Binary{
 				Op:    token.TokenMinus,
-				Left:  &prql.Literal{Type: prql.TypeInt, Value: int64(math.MinInt64)},
-				Right: &prql.Literal{Type: prql.TypeInt, Value: int64(1)},
+				Left:  &ir.Literal{Type: ir.TypeInt, Value: int64(math.MinInt64)},
+				Right: &ir.Literal{Type: ir.TypeInt, Value: int64(1)},
 			},
 			exec.ErrOverflow,
 		},
 		{
 			"mul_overflow",
-			&prql.Binary{
+			&ir.Binary{
 				Op:    token.TokenStar,
-				Left:  &prql.Literal{Type: prql.TypeInt, Value: int64(math.MaxInt64)},
-				Right: &prql.Literal{Type: prql.TypeInt, Value: int64(2)},
+				Left:  &ir.Literal{Type: ir.TypeInt, Value: int64(math.MaxInt64)},
+				Right: &ir.Literal{Type: ir.TypeInt, Value: int64(2)},
 			},
 			exec.ErrOverflow,
 		},
@@ -477,12 +478,12 @@ func TestEvalScalar_ExactMixedComparisonAndOverflowGuards(t *testing.T) {
 
 func TestEvalScalar_AllStdlibFunctions(t *testing.T) {
 	fixedNow := time.Date(2026, 9, 15, 14, 30, 45, 500_000_000, time.UTC)
-	cols := []prql.Column{
-		{Name: "i", Type: prql.TypeInt},
-		{Name: "f", Type: prql.TypeFloat},
-		{Name: "s", Type: prql.TypeText},
-		{Name: "ts", Type: prql.TypeTimestamp},
-		{Name: "j", Type: prql.TypeJSON},
+	cols := []ir.Column{
+		{Name: "i", Type: ir.TypeInt},
+		{Name: "f", Type: ir.TypeFloat},
+		{Name: "s", Type: ir.TypeText},
+		{Name: "ts", Type: ir.TypeTimestamp},
+		{Name: "j", Type: ir.TypeJSON},
 	}
 	jsDoc, _ := record.JSONTextValue([]byte(`{"user":{"name":"Alice","scores":[10,20,30]}}`))
 	tsCol, _ := record.TimestampValue(time.Date(2026, 9, 10, 10, 0, 0, 0, time.UTC).Unix(), 0)
@@ -583,18 +584,18 @@ func TestEvalScalar_AllStdlibFunctions(t *testing.T) {
 func TestEvalScalar_StdIn3VLAndStdAsCastsAndDirectCalls(t *testing.T) {
 	// std.in with NULLs:
 	// 1 in [1, null] == true
-	inTrue := &prql.Call{
+	inTrue := &ir.Call{
 		Func: "std.in",
-		Args: []prql.CallArg{
+		Args: []ir.CallArg{
 			{
-				Value: &prql.Array{
-					Items: []prql.Expr{
-						&prql.Literal{Type: prql.TypeInt, Value: int64(2)},
-						&prql.Literal{Type: prql.TypeNull},
+				Value: &ir.Array{
+					Items: []ir.Expr{
+						&ir.Literal{Type: ir.TypeInt, Value: int64(2)},
+						&ir.Literal{Type: ir.TypeNull},
 					},
 				},
 			},
-			{Value: &prql.Literal{Type: prql.TypeInt, Value: int64(2)}},
+			{Value: &ir.Literal{Type: ir.TypeInt, Value: int64(2)}},
 		},
 	}
 	got, err := exec.EvalScalar(inTrue, nil)
@@ -604,18 +605,18 @@ func TestEvalScalar_StdIn3VLAndStdAsCastsAndDirectCalls(t *testing.T) {
 	assertScalarValueEqual(t, got, record.BoolValue(true))
 
 	// 1 in [2, null] == NULL
-	inNull := &prql.Call{
+	inNull := &ir.Call{
 		Func: "std.in",
-		Args: []prql.CallArg{
+		Args: []ir.CallArg{
 			{
-				Value: &prql.Array{
-					Items: []prql.Expr{
-						&prql.Literal{Type: prql.TypeInt, Value: int64(2)},
-						&prql.Literal{Type: prql.TypeNull},
+				Value: &ir.Array{
+					Items: []ir.Expr{
+						&ir.Literal{Type: ir.TypeInt, Value: int64(2)},
+						&ir.Literal{Type: ir.TypeNull},
 					},
 				},
 			},
-			{Value: &prql.Literal{Type: prql.TypeInt, Value: int64(1)}},
+			{Value: &ir.Literal{Type: ir.TypeInt, Value: int64(1)}},
 		},
 	}
 	got, err = exec.EvalScalar(inNull, nil)
@@ -625,11 +626,11 @@ func TestEvalScalar_StdIn3VLAndStdAsCastsAndDirectCalls(t *testing.T) {
 	assertScalarValueEqual(t, got, record.NullValue())
 
 	// null in [] == false
-	inEmpty := &prql.Call{
+	inEmpty := &ir.Call{
 		Func: "std.in",
-		Args: []prql.CallArg{
-			{Value: &prql.Array{Items: nil}},
-			{Value: &prql.Literal{Type: prql.TypeNull}},
+		Args: []ir.CallArg{
+			{Value: &ir.Array{Items: nil}},
+			{Value: &ir.Literal{Type: ir.TypeNull}},
 		},
 	}
 	got, err = exec.EvalScalar(inEmpty, nil)
@@ -642,25 +643,25 @@ func TestEvalScalar_StdIn3VLAndStdAsCastsAndDirectCalls(t *testing.T) {
 	castCases := []struct {
 		name   string
 		toType string
-		val    prql.Expr
+		val    ir.Expr
 		want   record.Value
 	}{
-		{"text_to_int", "int", &prql.Literal{Type: prql.TypeText, Value: " 42 "}, record.IntValue(42)},
-		{"float_to_int", "int", &prql.Literal{Type: prql.TypeFloat, Value: -3.9}, record.IntValue(-3)},
-		{"int_to_float", "float", &prql.Literal{Type: prql.TypeInt, Value: int64(5)}, record.FloatValue(5.0)},
-		{"text_to_bool", "bool", &prql.Literal{Type: prql.TypeText, Value: "TRUE"}, record.BoolValue(true)},
-		{"int_to_text", "text", &prql.Literal{Type: prql.TypeInt, Value: int64(123)}, record.TextValue("123")},
-		{"text_to_date", "date", &prql.Literal{Type: prql.TypeText, Value: "1970-01-02"}, record.DateValue(1)},
-		{"int_to_enum", "enum", &prql.Literal{Type: prql.TypeInt, Value: int64(17)}, record.EnumValue(17)},
-		{"text_to_blob", "blob", &prql.Literal{Type: prql.TypeText, Value: "hi"}, record.BlobValue([]byte("hi"))},
-		{"null_to_int", "int", &prql.Literal{Type: prql.TypeNull}, record.NullValue()},
+		{"text_to_int", "int", &ir.Literal{Type: ir.TypeText, Value: " 42 "}, record.IntValue(42)},
+		{"float_to_int", "int", &ir.Literal{Type: ir.TypeFloat, Value: -3.9}, record.IntValue(-3)},
+		{"int_to_float", "float", &ir.Literal{Type: ir.TypeInt, Value: int64(5)}, record.FloatValue(5.0)},
+		{"text_to_bool", "bool", &ir.Literal{Type: ir.TypeText, Value: "TRUE"}, record.BoolValue(true)},
+		{"int_to_text", "text", &ir.Literal{Type: ir.TypeInt, Value: int64(123)}, record.TextValue("123")},
+		{"text_to_date", "date", &ir.Literal{Type: ir.TypeText, Value: "1970-01-02"}, record.DateValue(1)},
+		{"int_to_enum", "enum", &ir.Literal{Type: ir.TypeInt, Value: int64(17)}, record.EnumValue(17)},
+		{"text_to_blob", "blob", &ir.Literal{Type: ir.TypeText, Value: "hi"}, record.BlobValue([]byte("hi"))},
+		{"null_to_int", "int", &ir.Literal{Type: ir.TypeNull}, record.NullValue()},
 	}
 	for _, tc := range castCases {
 		t.Run(tc.name, func(t *testing.T) {
-			call := &prql.Call{
+			call := &ir.Call{
 				Func: "std.as",
-				Args: []prql.CallArg{
-					{Value: &prql.Literal{Type: prql.TypeText, Value: tc.toType}},
+				Args: []ir.CallArg{
+					{Value: &ir.Literal{Type: ir.TypeText, Value: tc.toType}},
 					{Value: tc.val},
 				},
 			}
@@ -673,11 +674,11 @@ func TestEvalScalar_StdIn3VLAndStdAsCastsAndDirectCalls(t *testing.T) {
 	}
 
 	// Cast overflow error
-	overflowCast := &prql.Call{
+	overflowCast := &ir.Call{
 		Func: "std.as",
-		Args: []prql.CallArg{
-			{Value: &prql.Literal{Type: prql.TypeText, Value: "int"}},
-			{Value: &prql.Literal{Type: prql.TypeFloat, Value: 1e30}},
+		Args: []ir.CallArg{
+			{Value: &ir.Literal{Type: ir.TypeText, Value: "int"}},
+			{Value: &ir.Literal{Type: ir.TypeFloat, Value: 1e30}},
 		},
 	}
 	if _, err := exec.EvalScalar(overflowCast, nil); err == nil {
@@ -687,25 +688,25 @@ func TestEvalScalar_StdIn3VLAndStdAsCastsAndDirectCalls(t *testing.T) {
 	// Direct operator stdlib calls
 	for _, fn := range []struct {
 		name string
-		args []prql.Expr
+		args []ir.Expr
 		want record.Value
 	}{
-		{"std.add", []prql.Expr{&prql.Literal{Type: prql.TypeInt, Value: int64(2)}, &prql.Literal{Type: prql.TypeInt, Value: int64(3)}}, record.IntValue(5)},
-		{"std.sub", []prql.Expr{&prql.Literal{Type: prql.TypeInt, Value: int64(5)}, &prql.Literal{Type: prql.TypeInt, Value: int64(3)}}, record.IntValue(2)},
-		{"std.mul", []prql.Expr{&prql.Literal{Type: prql.TypeInt, Value: int64(4)}, &prql.Literal{Type: prql.TypeInt, Value: int64(3)}}, record.IntValue(12)},
-		{"std.div_i", []prql.Expr{&prql.Literal{Type: prql.TypeInt, Value: int64(7)}, &prql.Literal{Type: prql.TypeInt, Value: int64(2)}}, record.IntValue(3)},
-		{"std.div_f", []prql.Expr{&prql.Literal{Type: prql.TypeInt, Value: int64(7)}, &prql.Literal{Type: prql.TypeInt, Value: int64(2)}}, record.FloatValue(3.5)},
-		{"std.mod", []prql.Expr{&prql.Literal{Type: prql.TypeInt, Value: int64(7)}, &prql.Literal{Type: prql.TypeInt, Value: int64(4)}}, record.IntValue(3)},
-		{"std.neg", []prql.Expr{&prql.Literal{Type: prql.TypeInt, Value: int64(7)}}, record.IntValue(-7)},
-		{"std.not", []prql.Expr{&prql.Literal{Type: prql.TypeBool, Value: true}}, record.BoolValue(false)},
-		{"std.eq", []prql.Expr{&prql.Literal{Type: prql.TypeInt, Value: int64(2)}, &prql.Literal{Type: prql.TypeInt, Value: int64(2)}}, record.BoolValue(true)},
-		{"std.regex_search", []prql.Expr{&prql.Literal{Type: prql.TypeText, Value: "abc123"}, &prql.Literal{Type: prql.TypeText, Value: "[0-9]+"}}, record.BoolValue(true)},
+		{"std.add", []ir.Expr{&ir.Literal{Type: ir.TypeInt, Value: int64(2)}, &ir.Literal{Type: ir.TypeInt, Value: int64(3)}}, record.IntValue(5)},
+		{"std.sub", []ir.Expr{&ir.Literal{Type: ir.TypeInt, Value: int64(5)}, &ir.Literal{Type: ir.TypeInt, Value: int64(3)}}, record.IntValue(2)},
+		{"std.mul", []ir.Expr{&ir.Literal{Type: ir.TypeInt, Value: int64(4)}, &ir.Literal{Type: ir.TypeInt, Value: int64(3)}}, record.IntValue(12)},
+		{"std.div_i", []ir.Expr{&ir.Literal{Type: ir.TypeInt, Value: int64(7)}, &ir.Literal{Type: ir.TypeInt, Value: int64(2)}}, record.IntValue(3)},
+		{"std.div_f", []ir.Expr{&ir.Literal{Type: ir.TypeInt, Value: int64(7)}, &ir.Literal{Type: ir.TypeInt, Value: int64(2)}}, record.FloatValue(3.5)},
+		{"std.mod", []ir.Expr{&ir.Literal{Type: ir.TypeInt, Value: int64(7)}, &ir.Literal{Type: ir.TypeInt, Value: int64(4)}}, record.IntValue(3)},
+		{"std.neg", []ir.Expr{&ir.Literal{Type: ir.TypeInt, Value: int64(7)}}, record.IntValue(-7)},
+		{"std.not", []ir.Expr{&ir.Literal{Type: ir.TypeBool, Value: true}}, record.BoolValue(false)},
+		{"std.eq", []ir.Expr{&ir.Literal{Type: ir.TypeInt, Value: int64(2)}, &ir.Literal{Type: ir.TypeInt, Value: int64(2)}}, record.BoolValue(true)},
+		{"std.regex_search", []ir.Expr{&ir.Literal{Type: ir.TypeText, Value: "abc123"}, &ir.Literal{Type: ir.TypeText, Value: "[0-9]+"}}, record.BoolValue(true)},
 	} {
-		args := make([]prql.CallArg, len(fn.args))
+		args := make([]ir.CallArg, len(fn.args))
 		for i, a := range fn.args {
-			args[i] = prql.CallArg{Value: a}
+			args[i] = ir.CallArg{Value: a}
 		}
-		got, err := exec.EvalScalar(&prql.Call{Func: fn.name, Args: args}, nil)
+		got, err := exec.EvalScalar(&ir.Call{Func: fn.name, Args: args}, nil)
 		if err != nil {
 			t.Fatalf("%s err: %v", fn.name, err)
 		}
@@ -718,9 +719,9 @@ func TestEvalBatchAndFilter_SelectionMaskingAndZeroDivSafety(t *testing.T) {
 		{Type: record.TypeInt, Nullable: true},
 		{Type: record.TypeText, Nullable: true},
 	}
-	cols := []prql.Column{
-		{Name: "x", Type: prql.TypeInt},
-		{Name: "s", Type: prql.TypeText},
+	cols := []ir.Column{
+		{Name: "x", Type: ir.TypeInt},
+		{Name: "s", Type: ir.TypeText},
 	}
 	chunk := mustNewChunk(t, colTypes, 4)
 	defer chunk.Close()
@@ -783,7 +784,7 @@ func TestEvalBatchAndFilter_SelectionMaskingAndZeroDivSafety(t *testing.T) {
 
 func TestEvalBatch_MemoryCapAndCleanupOnError(t *testing.T) {
 	colTypes := []exec.ColumnType{{Type: record.TypeText, Nullable: true}}
-	cols := []prql.Column{{Name: "s", Type: prql.TypeText}}
+	cols := []ir.Column{{Name: "s", Type: ir.TypeText}}
 	chunk := mustNewChunk(t, colTypes, 8)
 	defer chunk.Close()
 	longStr := strings.Repeat("a", 256)
@@ -818,31 +819,31 @@ func TestEvalBatch_MemoryCapAndCleanupOnError(t *testing.T) {
 
 func TestEval_SafetyRegexDepthAndConstantFolder(t *testing.T) {
 	// Invalid regex -> error, never panic
-	badRegex := &prql.Binary{
+	badRegex := &ir.Binary{
 		Op:    token.TokenRegex,
-		Left:  &prql.Literal{Type: prql.TypeText, Value: "abc"},
-		Right: &prql.Literal{Type: prql.TypeText, Value: "["},
-		Type:  prql.TypeBool,
+		Left:  &ir.Literal{Type: ir.TypeText, Value: "abc"},
+		Right: &ir.Literal{Type: ir.TypeText, Value: "["},
+		Type:  ir.TypeBool,
 	}
 	if _, err := exec.EvalScalar(badRegex, nil); !errors.Is(err, exec.ErrInvalidArgument) {
 		t.Fatalf("invalid regex err = %v, want ErrInvalidArgument", err)
 	}
 
 	// Huge regex pattern -> error
-	hugeRegex := &prql.Binary{
+	hugeRegex := &ir.Binary{
 		Op:    token.TokenRegex,
-		Left:  &prql.Literal{Type: prql.TypeText, Value: "abc"},
-		Right: &prql.Literal{Type: prql.TypeText, Value: strings.Repeat("a", exec.MaxRegexPatternBytes+1)},
-		Type:  prql.TypeBool,
+		Left:  &ir.Literal{Type: ir.TypeText, Value: "abc"},
+		Right: &ir.Literal{Type: ir.TypeText, Value: strings.Repeat("a", exec.MaxRegexPatternBytes+1)},
+		Type:  ir.TypeBool,
 	}
 	if _, err := exec.EvalScalar(hugeRegex, nil); !errors.Is(err, exec.ErrInvalidArgument) {
 		t.Fatalf("huge regex err = %v, want ErrInvalidArgument", err)
 	}
 
 	// Deep expression tree > MaxEvalDepth -> ErrEvalDepth
-	var deep prql.Expr = &prql.Literal{Type: prql.TypeInt, Value: int64(1)}
+	var deep ir.Expr = &ir.Literal{Type: ir.TypeInt, Value: int64(1)}
 	for range exec.MaxEvalDepth + 5 {
-		deep = &prql.Unary{Op: token.TokenPlus, Expr: deep, Type: prql.TypeInt}
+		deep = &ir.Unary{Op: token.TokenPlus, Expr: deep, Type: ir.TypeInt}
 	}
 	if _, err := exec.EvalScalar(deep, nil); !errors.Is(err, exec.ErrEvalDepth) {
 		t.Fatalf("deep EvalScalar err = %v, want ErrEvalDepth", err)
@@ -852,10 +853,10 @@ func TestEval_SafetyRegexDepthAndConstantFolder(t *testing.T) {
 	}
 
 	// FoldConstant: pure const vs col/param/date.now
-	pureConst := &prql.Binary{
+	pureConst := &ir.Binary{
 		Op:    token.TokenPlus,
-		Left:  &prql.Literal{Type: prql.TypeInt, Value: int64(10)},
-		Right: &prql.Literal{Type: prql.TypeInt, Value: int64(32)},
+		Left:  &ir.Literal{Type: ir.TypeInt, Value: int64(10)},
+		Right: &ir.Literal{Type: ir.TypeInt, Value: int64(32)},
 	}
 	val, ok, err := exec.FoldConstant(pureConst)
 	if err != nil || !ok {
@@ -863,17 +864,17 @@ func TestEval_SafetyRegexDepthAndConstantFolder(t *testing.T) {
 	}
 	assertScalarValueEqual(t, val, record.IntValue(42))
 
-	for _, nonConst := range []prql.Expr{
-		&prql.ColumnRef{Index: 0, Type: prql.TypeInt},
-		&prql.Param{Index: 1, Type: prql.TypeInt},
-		&prql.Call{Func: "std.date.now", Type: prql.TypeTimestamp},
+	for _, nonConst := range []ir.Expr{
+		&ir.ColumnRef{Index: 0, Type: ir.TypeInt},
+		&ir.Param{Index: 1, Type: ir.TypeInt},
+		&ir.Call{Func: "std.date.now", Type: ir.TypeTimestamp},
 	} {
 		if _, ok, err := exec.FoldConstant(nonConst); ok || err != nil {
 			t.Fatalf("FoldConstant(%T) = (%v, %v), want (false, nil)", nonConst, ok, err)
 		}
 		if _, err := exec.EvalScalar(nonConst, nil); err == nil {
 			// Note: date.now with row == nil works for DEFAULT evaluation, while col/param must error!
-			if _, isCall := nonConst.(*prql.Call); !isCall {
+			if _, isCall := nonConst.(*ir.Call); !isCall {
 				t.Fatalf("EvalScalar(%T, nil) expected error", nonConst)
 			}
 		}
@@ -885,9 +886,9 @@ func TestExprEvaluator_ConcurrentReuseRace(t *testing.T) {
 		{Type: record.TypeInt},
 		{Type: record.TypeText},
 	}
-	cols := []prql.Column{
-		{Name: "id", Type: prql.TypeInt},
-		{Name: "pat", Type: prql.TypeText},
+	cols := []ir.Column{
+		{Name: "id", Type: ir.TypeInt},
+		{Name: "pat", Type: ir.TypeText},
 	}
 	expr := compilePipelineExpr(t, cols, `from t | filter (id > 0 && pat ~= "^item-[0-9]+$")`)
 	ev, err := exec.NewExprEvaluator(expr, colTypes, nil)
@@ -933,19 +934,19 @@ func TestEvalBatch_AllOperatorsCaseTupleFStringAndJSON(t *testing.T) {
 			},
 		},
 	}
-	cols := []prql.Column{
-		{Name: "i", Type: prql.TypeInt},
-		{Name: "f", Type: prql.TypeFloat},
-		{Name: "s", Type: prql.TypeText},
-		{Name: "b", Type: prql.TypeBool},
-		{Name: "j", Type: prql.TypeJSON},
+	cols := []ir.Column{
+		{Name: "i", Type: ir.TypeInt},
+		{Name: "f", Type: ir.TypeFloat},
+		{Name: "s", Type: ir.TypeText},
+		{Name: "b", Type: ir.TypeBool},
+		{Name: "j", Type: ir.TypeJSON},
 		{
 			Name:     "addr",
-			Type:     prql.TypeComposite,
+			Type:     ir.TypeComposite,
 			TypeName: "Address",
-			Fields: []prql.Column{
-				{Name: "city", Type: prql.TypeText, FieldID: 1},
-				{Name: "zip", Type: prql.TypeInt, FieldID: 2},
+			Fields: []ir.Column{
+				{Name: "city", Type: ir.TypeText, FieldID: 1},
+				{Name: "zip", Type: ir.TypeInt, FieldID: 2},
 			},
 		},
 	}
@@ -977,7 +978,7 @@ func TestEvalBatch_AllOperatorsCaseTupleFStringAndJSON(t *testing.T) {
 	mem := exec.NewMemoryAccount(1<<20, nil)
 	ctx := context.Background()
 
-	runBatch := func(expr prql.Expr) *exec.Vector {
+	runBatch := func(expr ir.Expr) *exec.Vector {
 		t.Helper()
 		ev, err := exec.NewExprEvaluator(expr, colTypes, cols)
 		if err != nil {
@@ -1034,7 +1035,7 @@ func TestEvalBatch_AllOperatorsCaseTupleFStringAndJSON(t *testing.T) {
 	)
 	vTuple.Close()
 
-	vRow := runBatch(&prql.RowRef{Which: "this", Offset: 0, Names: []string{"i", "f"}, Type: prql.TypeTuple})
+	vRow := runBatch(&ir.RowRef{Which: "this", Offset: 0, Names: []string{"i", "f"}, Type: ir.TypeTuple})
 	assertScalarValueEqual(
 		t,
 		vRow.GetValue(0),
@@ -1090,16 +1091,16 @@ func TestEval_TemporalFormatsCastsAndEdgeErrors(t *testing.T) {
 	row := exec.SliceRowView{tsVal, tmVal, dtVal, uVal}
 
 	// date.to_text specifiers
-	fmtCall := &prql.Call{
+	fmtCall := &ir.Call{
 		Func: "std.date.to_text",
-		Args: []prql.CallArg{
+		Args: []ir.CallArg{
 			{
-				Value: &prql.Literal{
-					Type:  prql.TypeText,
+				Value: &ir.Literal{
+					Type:  ir.TypeText,
 					Value: "%Y/%y/%m/%-m/%b/%B/%d/%-d/%a/%A/%D/%F/%H/%-H/%I/%p/%M/%S/%f/%R/%T/%r/%t/%n/%%",
 				},
 			},
-			{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeTimestamp}},
+			{Value: &ir.ColumnRef{Index: 0, Type: ir.TypeTimestamp}},
 		},
 	}
 	got, err := exec.EvalScalar(fmtCall, &exec.EvalContext{Row: row})
@@ -1111,22 +1112,22 @@ func TestEval_TemporalFormatsCastsAndEdgeErrors(t *testing.T) {
 
 	// date.trunc all units on timestamp & date
 	for _, unit := range []string{"year", "quarter", "month", "week", "day", "hour", "minute", "second", "millisecond", "microsecond"} {
-		c := &prql.Call{
+		c := &ir.Call{
 			Func: "std.date.trunc",
-			Args: []prql.CallArg{
-				{Value: &prql.Literal{Type: prql.TypeText, Value: unit}},
-				{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeTimestamp}},
+			Args: []ir.CallArg{
+				{Value: &ir.Literal{Type: ir.TypeText, Value: unit}},
+				{Value: &ir.ColumnRef{Index: 0, Type: ir.TypeTimestamp}},
 			},
 		}
 		if _, err := exec.EvalScalar(c, &exec.EvalContext{Row: row}); err != nil {
 			t.Fatalf("date.trunc(%s) err: %v", unit, err)
 		}
 	}
-	dateTrunc := &prql.Call{
+	dateTrunc := &ir.Call{
 		Func: "std.date.trunc",
-		Args: []prql.CallArg{
-			{Value: &prql.Literal{Type: prql.TypeText, Value: "month"}},
-			{Value: &prql.ColumnRef{Index: 2, Type: prql.TypeDate}},
+		Args: []ir.CallArg{
+			{Value: &ir.Literal{Type: ir.TypeText, Value: "month"}},
+			{Value: &ir.ColumnRef{Index: 2, Type: ir.TypeDate}},
 		},
 	}
 	gotDt, err := exec.EvalScalar(dateTrunc, &exec.EvalContext{Row: row})
@@ -1139,12 +1140,12 @@ func TestEval_TemporalFormatsCastsAndEdgeErrors(t *testing.T) {
 
 	// date.diff units on timestamps & time
 	for _, unit := range []string{"year", "quarter", "month", "week", "day", "hour", "minute", "second", "millisecond", "microsecond", "nanosecond"} {
-		c := &prql.Call{
+		c := &ir.Call{
 			Func: "std.date.diff",
-			Args: []prql.CallArg{
-				{Value: &prql.Literal{Type: prql.TypeText, Value: unit}},
-				{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeTimestamp}},
-				{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeTimestamp}},
+			Args: []ir.CallArg{
+				{Value: &ir.Literal{Type: ir.TypeText, Value: unit}},
+				{Value: &ir.ColumnRef{Index: 0, Type: ir.TypeTimestamp}},
+				{Value: &ir.ColumnRef{Index: 0, Type: ir.TypeTimestamp}},
 			},
 		}
 		v, err := exec.EvalScalar(c, &exec.EvalContext{Row: row})
@@ -1155,18 +1156,18 @@ func TestEval_TemporalFormatsCastsAndEdgeErrors(t *testing.T) {
 	}
 
 	// FString formatting across all types (date, time, timestamp, uuid, blob, enum, json, struct)
-	fs := &prql.FString{
-		Type: prql.TypeText,
-		Parts: []prql.FStringPart{
-			{Expr: &prql.ColumnRef{Index: 2, Type: prql.TypeDate}},
+	fs := &ir.FString{
+		Type: ir.TypeText,
+		Parts: []ir.FStringPart{
+			{Expr: &ir.ColumnRef{Index: 2, Type: ir.TypeDate}},
 			{Text: "|"},
-			{Expr: &prql.ColumnRef{Index: 1, Type: prql.TypeTime}},
+			{Expr: &ir.ColumnRef{Index: 1, Type: ir.TypeTime}},
 			{Text: "|"},
-			{Expr: &prql.ColumnRef{Index: 3, Type: prql.TypeUUID}},
+			{Expr: &ir.ColumnRef{Index: 3, Type: ir.TypeUUID}},
 			{Text: "|"},
-			{Expr: &prql.BlobLit{Data: []byte{0x0a, 0xff}, Type: prql.TypeBlob}},
+			{Expr: &ir.BlobLit{Data: []byte{0x0a, 0xff}, Type: ir.TypeBlob}},
 			{Text: "|"},
-			{Expr: &prql.EnumRef{Value: 5, Type: prql.TypeEnum}},
+			{Expr: &ir.EnumRef{Value: 5, Type: ir.TypeEnum}},
 		},
 	}
 	fsGot, err := exec.EvalScalar(fs, &exec.EvalContext{Row: row})
@@ -1180,20 +1181,20 @@ func TestEval_TemporalFormatsCastsAndEdgeErrors(t *testing.T) {
 	// Additional std.as casts (time, timestamp, uuid, json, float->json, blob->uuid)
 	for _, tc := range []struct {
 		to string
-		v  prql.Expr
+		v  ir.Expr
 	}{
-		{"time", &prql.ColumnRef{Index: 0, Type: prql.TypeTimestamp}},
-		{"timestamp", &prql.ColumnRef{Index: 2, Type: prql.TypeDate}},
-		{"uuid", &prql.Literal{Type: prql.TypeText, Value: "01020304-0506-0708-090a-0b0c0d0e0f10"}},
-		{"json", &prql.Literal{Type: prql.TypeText, Value: `{"a":1}`}},
-		{"json", &prql.Literal{Type: prql.TypeInt, Value: int64(42)}},
-		{"blob", &prql.ColumnRef{Index: 3, Type: prql.TypeUUID}},
-		{"text", &prql.ColumnRef{Index: 3, Type: prql.TypeUUID}},
+		{"time", &ir.ColumnRef{Index: 0, Type: ir.TypeTimestamp}},
+		{"timestamp", &ir.ColumnRef{Index: 2, Type: ir.TypeDate}},
+		{"uuid", &ir.Literal{Type: ir.TypeText, Value: "01020304-0506-0708-090a-0b0c0d0e0f10"}},
+		{"json", &ir.Literal{Type: ir.TypeText, Value: `{"a":1}`}},
+		{"json", &ir.Literal{Type: ir.TypeInt, Value: int64(42)}},
+		{"blob", &ir.ColumnRef{Index: 3, Type: ir.TypeUUID}},
+		{"text", &ir.ColumnRef{Index: 3, Type: ir.TypeUUID}},
 	} {
-		c := &prql.Call{
+		c := &ir.Call{
 			Func: "std.as",
-			Args: []prql.CallArg{
-				{Value: &prql.Literal{Type: prql.TypeText, Value: tc.to}},
+			Args: []ir.CallArg{
+				{Value: &ir.Literal{Type: ir.TypeText, Value: tc.to}},
 				{Value: tc.v},
 			},
 		}
@@ -1204,10 +1205,10 @@ func TestEval_TemporalFormatsCastsAndEdgeErrors(t *testing.T) {
 
 	// FoldConstant error propagation
 	if _, ok, err := exec.FoldConstant(
-		&prql.Binary{
+		&ir.Binary{
 			Op:    token.TokenIntDiv,
-			Left:  &prql.Literal{Type: prql.TypeInt, Value: int64(1)},
-			Right: &prql.Literal{Type: prql.TypeInt, Value: int64(0)},
+			Left:  &ir.Literal{Type: ir.TypeInt, Value: int64(1)},
+			Right: &ir.Literal{Type: ir.TypeInt, Value: int64(0)},
 		},
 	); ok ||
 		!errors.Is(err, exec.ErrDivisionByZero) {
@@ -1249,11 +1250,11 @@ func TestEval_CastMatrixAndBatchEdgePaths(t *testing.T) {
 		{"json", record.FloatValue(2.5), jsFlt},
 	}
 	for _, tc := range casts {
-		call := &prql.Call{
+		call := &ir.Call{
 			Func: "std.as",
-			Args: []prql.CallArg{
-				{Value: &prql.Literal{Type: prql.TypeText, Value: tc.to}},
-				{Value: &prql.Param{Index: 1}},
+			Args: []ir.CallArg{
+				{Value: &ir.Literal{Type: ir.TypeText, Value: tc.to}},
+				{Value: &ir.Param{Index: 1}},
 			},
 		}
 		got, err := exec.EvalScalar(call, &exec.EvalContext{Params: exec.Params{tc.val}})
@@ -1287,11 +1288,11 @@ func TestEval_CastMatrixAndBatchEdgePaths(t *testing.T) {
 		{"enum", record.TextValue("x")},
 	}
 	for _, tc := range badCasts {
-		call := &prql.Call{
+		call := &ir.Call{
 			Func: "std.as",
-			Args: []prql.CallArg{
-				{Value: &prql.Literal{Type: prql.TypeText, Value: tc.to}},
-				{Value: &prql.Param{Index: 1}},
+			Args: []ir.CallArg{
+				{Value: &ir.Literal{Type: ir.TypeText, Value: tc.to}},
+				{Value: &ir.Param{Index: 1}},
 			},
 		}
 		if _, err := exec.EvalScalar(call, &exec.EvalContext{Params: exec.Params{tc.val}}); err == nil {
@@ -1315,10 +1316,10 @@ func TestEval_CastMatrixAndBatchEdgePaths(t *testing.T) {
 	ctx := context.Background()
 
 	// Mixed int / float batch arithmetic + OutputType
-	divExpr := &prql.Binary{
+	divExpr := &ir.Binary{
 		Op:    token.TokenSlash,
-		Left:  &prql.ColumnRef{Index: 0, Type: prql.TypeInt},
-		Right: &prql.ColumnRef{Index: 1, Type: prql.TypeFloat},
+		Left:  &ir.ColumnRef{Index: 0, Type: ir.TypeInt},
+		Right: &ir.ColumnRef{Index: 1, Type: ir.TypeFloat},
 	}
 	evDiv, err := exec.NewExprEvaluator(divExpr, colTypes, nil)
 	if err != nil {
@@ -1336,17 +1337,17 @@ func TestEval_CastMatrixAndBatchEdgePaths(t *testing.T) {
 	vDiv.Close()
 
 	// Batch regex & substring match + EvalFilter with Params
-	fltExpr := &prql.Binary{
+	fltExpr := &ir.Binary{
 		Op: token.TokenAnd,
-		Left: &prql.Binary{
+		Left: &ir.Binary{
 			Op:    token.TokenRegex,
-			Left:  &prql.ColumnRef{Index: 2, Type: prql.TypeText},
-			Right: &prql.Literal{Type: prql.TypeText, Value: `-\d+$`},
+			Left:  &ir.ColumnRef{Index: 2, Type: ir.TypeText},
+			Right: &ir.Literal{Type: ir.TypeText, Value: `-\d+$`},
 		},
-		Right: &prql.Binary{
+		Right: &ir.Binary{
 			Op:    token.TokenGt,
-			Left:  &prql.ColumnRef{Index: 0, Type: prql.TypeInt},
-			Right: &prql.Param{Index: 1, Type: prql.TypeInt},
+			Left:  &ir.ColumnRef{Index: 0, Type: ir.TypeInt},
+			Right: &ir.Param{Index: 1, Type: ir.TypeInt},
 		},
 	}
 	evFlt, err := exec.NewExprEvaluator(fltExpr, colTypes, nil)
@@ -1368,12 +1369,12 @@ func TestEval_CastMatrixAndBatchEdgePaths(t *testing.T) {
 	t1, _ := record.TimeValue(3600 * 1e9)
 	t2, _ := record.TimeValue(7265 * 1e9)
 	for _, u := range []string{"hour", "minute", "second", "millisecond", "microsecond", "nanosecond"} {
-		c := &prql.Call{
+		c := &ir.Call{
 			Func: "std.date.diff",
-			Args: []prql.CallArg{
-				{Value: &prql.Literal{Type: prql.TypeText, Value: u}},
-				{Value: &prql.Param{Index: 1}},
-				{Value: &prql.Param{Index: 2}},
+			Args: []ir.CallArg{
+				{Value: &ir.Literal{Type: ir.TypeText, Value: u}},
+				{Value: &ir.Param{Index: 1}},
+				{Value: &ir.Param{Index: 2}},
 			},
 		}
 		if _, err := exec.EvalScalar(c, &exec.EvalContext{Params: exec.Params{t1, t2}}); err != nil {
@@ -1404,10 +1405,10 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 		if err := emptySelChunk.SetSelection(nil); err != nil {
 			t.Fatalf("SetSelection(nil) err: %v", err)
 		}
-		divExpr := &prql.Binary{
+		divExpr := &ir.Binary{
 			Op:    token.TokenIntDiv,
-			Left:  &prql.Literal{Type: prql.TypeInt, Value: int64(10)},
-			Right: &prql.ColumnRef{Index: 0, Type: prql.TypeInt},
+			Left:  &ir.Literal{Type: ir.TypeInt, Value: int64(10)},
+			Right: &ir.ColumnRef{Index: 0, Type: ir.TypeInt},
 		}
 		evDiv, err := exec.NewExprEvaluator(divExpr, colTypes, nil)
 		if err != nil {
@@ -1450,19 +1451,19 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 		_ = heteroChunk.AppendRow([]record.Value{record.IntValue(0), record.TextValue("\x07\x7f")})
 		_ = heteroChunk.AppendRow([]record.Value{record.IntValue(0), record.TextValue("plain")})
 
-		caseHetero := &prql.Case{
-			Branches: []prql.CaseBranch{
+		caseHetero := &ir.Case{
+			Branches: []ir.CaseBranch{
 				{
-					Condition: &prql.Binary{
+					Condition: &ir.Binary{
 						Op:    token.TokenEq,
-						Left:  &prql.ColumnRef{Index: 0, Type: prql.TypeInt},
-						Right: &prql.Literal{Type: prql.TypeInt, Value: int64(1)},
+						Left:  &ir.ColumnRef{Index: 0, Type: ir.TypeInt},
+						Right: &ir.Literal{Type: ir.TypeInt, Value: int64(1)},
 					},
-					Value: &prql.ColumnRef{Index: 0, Type: prql.TypeInt},
+					Value: &ir.ColumnRef{Index: 0, Type: ir.TypeInt},
 				},
 				{
-					Condition: &prql.Literal{Type: prql.TypeBool, Value: true},
-					Value:     &prql.ColumnRef{Index: 1, Type: prql.TypeText},
+					Condition: &ir.Literal{Type: ir.TypeBool, Value: true},
+					Value:     &ir.ColumnRef{Index: 1, Type: ir.TypeText},
 				},
 			},
 		}
@@ -1480,11 +1481,11 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 		}
 		for r := 1; r <= 4; r++ {
 			jsVal := vHetero.GetValue(r)
-			res, gerr := exec.EvalScalar(&prql.Call{
+			res, gerr := exec.EvalScalar(&ir.Call{
 				Func: "std.json.get",
-				Args: []prql.CallArg{
-					{Value: &prql.Literal{Type: prql.TypeText, Value: "$"}},
-					{Value: &prql.Param{Index: 1}},
+				Args: []ir.CallArg{
+					{Value: &ir.Literal{Type: ir.TypeText, Value: "$"}},
+					{Value: &ir.Param{Index: 1}},
 				},
 			}, &exec.EvalContext{Params: exec.Params{jsVal}})
 			if gerr != nil {
@@ -1503,23 +1504,23 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 		_ = heteroChunk.AppendRow([]record.Value{record.IntValue(1), record.TextValue("a")})
 		_ = heteroChunk.AppendRow([]record.Value{record.IntValue(0), record.TextValue("b")})
 
-		diffStructCase := &prql.Case{
-			Branches: []prql.CaseBranch{
+		diffStructCase := &ir.Case{
+			Branches: []ir.CaseBranch{
 				{
-					Condition: &prql.Binary{
+					Condition: &ir.Binary{
 						Op:    token.TokenEq,
-						Left:  &prql.ColumnRef{Index: 0, Type: prql.TypeInt},
-						Right: &prql.Literal{Type: prql.TypeInt, Value: int64(1)},
+						Left:  &ir.ColumnRef{Index: 0, Type: ir.TypeInt},
+						Right: &ir.Literal{Type: ir.TypeInt, Value: int64(1)},
 					},
-					Value: &prql.Tuple{Fields: []prql.TupleField{
-						{Name: "a", Value: &prql.Literal{Type: prql.TypeInt, Value: int64(1)}},
+					Value: &ir.Tuple{Fields: []ir.TupleField{
+						{Name: "a", Value: &ir.Literal{Type: ir.TypeInt, Value: int64(1)}},
 					}},
 				},
 				{
-					Condition: &prql.Literal{Type: prql.TypeBool, Value: true},
-					Value: &prql.Tuple{Fields: []prql.TupleField{
-						{Name: "a", Value: &prql.Literal{Type: prql.TypeInt, Value: int64(2)}},
-						{Name: "b", Value: &prql.Literal{Type: prql.TypeText, Value: "x"}},
+					Condition: &ir.Literal{Type: ir.TypeBool, Value: true},
+					Value: &ir.Tuple{Fields: []ir.TupleField{
+						{Name: "a", Value: &ir.Literal{Type: ir.TypeInt, Value: int64(2)}},
+						{Name: "b", Value: &ir.Literal{Type: ir.TypeText, Value: "x"}},
 					}},
 				},
 			},
@@ -1534,24 +1535,24 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 		}
 		vDiffStruct.Close()
 
-		nullFieldStructCase := &prql.Case{
-			Branches: []prql.CaseBranch{
+		nullFieldStructCase := &ir.Case{
+			Branches: []ir.CaseBranch{
 				{
-					Condition: &prql.Binary{
+					Condition: &ir.Binary{
 						Op:    token.TokenEq,
-						Left:  &prql.ColumnRef{Index: 0, Type: prql.TypeInt},
-						Right: &prql.Literal{Type: prql.TypeInt, Value: int64(1)},
+						Left:  &ir.ColumnRef{Index: 0, Type: ir.TypeInt},
+						Right: &ir.Literal{Type: ir.TypeInt, Value: int64(1)},
 					},
-					Value: &prql.Tuple{Fields: []prql.TupleField{
-						{Name: "a", Value: &prql.Literal{Type: prql.TypeNull}},
-						{Name: "b", Value: &prql.Literal{Type: prql.TypeInt, Value: int64(1)}},
+					Value: &ir.Tuple{Fields: []ir.TupleField{
+						{Name: "a", Value: &ir.Literal{Type: ir.TypeNull}},
+						{Name: "b", Value: &ir.Literal{Type: ir.TypeInt, Value: int64(1)}},
 					}},
 				},
 				{
-					Condition: &prql.Literal{Type: prql.TypeBool, Value: true},
-					Value: &prql.Tuple{Fields: []prql.TupleField{
-						{Name: "a", Value: &prql.Literal{Type: prql.TypeText, Value: "hi"}},
-						{Name: "b", Value: &prql.Literal{Type: prql.TypeFloat, Value: 2.5}},
+					Condition: &ir.Literal{Type: ir.TypeBool, Value: true},
+					Value: &ir.Tuple{Fields: []ir.TupleField{
+						{Name: "a", Value: &ir.Literal{Type: ir.TypeText, Value: "hi"}},
+						{Name: "b", Value: &ir.Literal{Type: ir.TypeFloat, Value: 2.5}},
 					}},
 				},
 			},
@@ -1577,21 +1578,21 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 		}
 		for _, fn := range []struct {
 			name string
-			args []prql.Expr
+			args []ir.Expr
 		}{
-			{"std.text.lower", []prql.Expr{&prql.Param{Index: 1}}},
-			{"std.text.length", []prql.Expr{&prql.Param{Index: 1}}},
-			{"std.text.contains", []prql.Expr{&prql.Literal{Type: prql.TypeText, Value: "a"}, &prql.Param{Index: 1}}},
-			{"std.text.extract", []prql.Expr{&prql.Literal{Type: prql.TypeInt, Value: int64(1)}, &prql.Literal{Type: prql.TypeInt, Value: int64(1)}, &prql.Param{Index: 1}}},
-			{"std.text.replace", []prql.Expr{&prql.Literal{Type: prql.TypeText, Value: "a"}, &prql.Literal{Type: prql.TypeText, Value: "b"}, &prql.Param{Index: 1}}},
-			{"std.json.get", []prql.Expr{&prql.Literal{Type: prql.TypeText, Value: "$.a"}, &prql.Param{Index: 1}}},
+			{"std.text.lower", []ir.Expr{&ir.Param{Index: 1}}},
+			{"std.text.length", []ir.Expr{&ir.Param{Index: 1}}},
+			{"std.text.contains", []ir.Expr{&ir.Literal{Type: ir.TypeText, Value: "a"}, &ir.Param{Index: 1}}},
+			{"std.text.extract", []ir.Expr{&ir.Literal{Type: ir.TypeInt, Value: int64(1)}, &ir.Literal{Type: ir.TypeInt, Value: int64(1)}, &ir.Param{Index: 1}}},
+			{"std.text.replace", []ir.Expr{&ir.Literal{Type: ir.TypeText, Value: "a"}, &ir.Literal{Type: ir.TypeText, Value: "b"}, &ir.Param{Index: 1}}},
+			{"std.json.get", []ir.Expr{&ir.Literal{Type: ir.TypeText, Value: "$.a"}, &ir.Param{Index: 1}}},
 		} {
-			args := make([]prql.CallArg, len(fn.args))
+			args := make([]ir.CallArg, len(fn.args))
 			for i, a := range fn.args {
-				args[i] = prql.CallArg{Value: a}
+				args[i] = ir.CallArg{Value: a}
 			}
 			if _, err := exec.EvalScalar(
-				&prql.Call{Func: fn.name, Args: args},
+				&ir.Call{Func: fn.name, Args: args},
 				&exec.EvalContext{Params: exec.Params{toastVal}},
 			); !errors.Is(
 				err,
@@ -1604,24 +1605,24 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 
 	// 5. Type inference for null ?? int, coalesce(null, int), case [b => null, true => int]
 	t.Run("null_literal_type_inference", func(t *testing.T) {
-		nullCoalesce := &prql.Binary{
+		nullCoalesce := &ir.Binary{
 			Op:    token.TokenCoalesce,
-			Left:  &prql.Literal{Type: prql.TypeNull},
-			Right: &prql.ColumnRef{Index: 0, Type: prql.TypeInt},
+			Left:  &ir.Literal{Type: ir.TypeNull},
+			Right: &ir.ColumnRef{Index: 0, Type: ir.TypeInt},
 		}
 		evNullCoal, _ := exec.NewExprEvaluator(nullCoalesce, textOrIntTypes, nil)
 		if evNullCoal.OutputType().Type != record.TypeInt {
 			t.Fatalf("null ?? int OutputType = %s, want int", evNullCoal.OutputType().Type)
 		}
-		nullCase := &prql.Case{
-			Branches: []prql.CaseBranch{
+		nullCase := &ir.Case{
+			Branches: []ir.CaseBranch{
 				{
-					Condition: &prql.Literal{Type: prql.TypeBool, Value: false},
-					Value:     &prql.Literal{Type: prql.TypeNull},
+					Condition: &ir.Literal{Type: ir.TypeBool, Value: false},
+					Value:     &ir.Literal{Type: ir.TypeNull},
 				},
 				{
-					Condition: &prql.Literal{Type: prql.TypeBool, Value: true},
-					Value:     &prql.ColumnRef{Index: 0, Type: prql.TypeInt},
+					Condition: &ir.Literal{Type: ir.TypeBool, Value: true},
+					Value:     &ir.ColumnRef{Index: 0, Type: ir.TypeInt},
 				},
 			},
 		}
@@ -1633,14 +1634,14 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 
 	// 6. Missing FieldID in schema must error (not silently fall back to fid-1)
 	t.Run("missing_field_id_errors", func(t *testing.T) {
-		schemaWithNonSeq := []prql.Column{{
+		schemaWithNonSeq := []ir.Column{{
 			Name: "s",
-			Type: prql.TypeComposite,
-			Fields: []prql.Column{
-				{Name: "x", Type: prql.TypeInt, FieldID: 10},
+			Type: ir.TypeComposite,
+			Fields: []ir.Column{
+				{Name: "x", Type: ir.TypeInt, FieldID: 10},
 			},
 		}}
-		badFieldExpr := &prql.ColumnRef{Index: 0, Path: []int{1}, Type: prql.TypeInt}
+		badFieldExpr := &ir.ColumnRef{Index: 0, Path: []int{1}, Type: ir.TypeInt}
 		if _, err := exec.EvalScalar(badFieldExpr, &exec.EvalContext{
 			Row:    exec.SliceRowView{record.StructValue([]record.Value{record.IntValue(5)})},
 			Schema: schemaWithNonSeq,
@@ -1652,17 +1653,17 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 	// 7. Invalid UTF-8 in text->text cast, untyped param, date.to_text format
 	t.Run("utf8_guards", func(t *testing.T) {
 		invalidUTF8 := string([]byte{0xff, 0xfe})
-		if _, err := exec.EvalScalar(&prql.Call{
+		if _, err := exec.EvalScalar(&ir.Call{
 			Func: "std.as",
-			Args: []prql.CallArg{
-				{Value: &prql.Literal{Type: prql.TypeText, Value: "text"}},
-				{Value: &prql.Param{Index: 1}},
+			Args: []ir.CallArg{
+				{Value: &ir.Literal{Type: ir.TypeText, Value: "text"}},
+				{Value: &ir.Param{Index: 1}},
 			},
 		}, &exec.EvalContext{Params: exec.Params{record.TextValue(invalidUTF8)}}); !errors.Is(err, record.ErrInvalidUTF8) {
 			t.Fatalf("text->text invalid UTF-8 err = %v, want ErrInvalidUTF8", err)
 		}
 		if _, err := exec.EvalScalar(
-			&prql.Param{Index: 1, Type: prql.TypeUnknown},
+			&ir.Param{Index: 1, Type: ir.TypeUnknown},
 			&exec.EvalContext{Params: exec.Params{record.TextValue(invalidUTF8)}},
 		); !errors.Is(
 			err,
@@ -1670,11 +1671,11 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 		) {
 			t.Fatalf("untyped param invalid UTF-8 err = %v, want ErrInvalidUTF8", err)
 		}
-		if _, err := exec.EvalScalar(&prql.Call{
+		if _, err := exec.EvalScalar(&ir.Call{
 			Func: "std.date.to_text",
-			Args: []prql.CallArg{
-				{Value: &prql.Param{Index: 1}},
-				{Value: &prql.Literal{Type: prql.TypeNull}},
+			Args: []ir.CallArg{
+				{Value: &ir.Param{Index: 1}},
+				{Value: &ir.Literal{Type: ir.TypeNull}},
 			},
 		}, &exec.EvalContext{Params: exec.Params{record.TextValue(invalidUTF8)}}); !errors.Is(err, record.ErrInvalidUTF8) {
 			t.Fatalf("date.to_text invalid UTF-8 format err = %v, want ErrInvalidUTF8", err)
@@ -1683,12 +1684,12 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 
 	// 8. textExtract & dateDiff signed int64 overflow guards
 	t.Run("overflow_guards", func(t *testing.T) {
-		extRes, err := exec.EvalScalar(&prql.Call{
+		extRes, err := exec.EvalScalar(&ir.Call{
 			Func: "std.text.extract",
-			Args: []prql.CallArg{
-				{Value: &prql.Literal{Type: prql.TypeInt, Value: int64(math.MinInt64)}},
-				{Value: &prql.Literal{Type: prql.TypeInt, Value: int64(math.MaxInt64)}},
-				{Value: &prql.Literal{Type: prql.TypeText, Value: "abc"}},
+			Args: []ir.CallArg{
+				{Value: &ir.Literal{Type: ir.TypeInt, Value: int64(math.MinInt64)}},
+				{Value: &ir.Literal{Type: ir.TypeInt, Value: int64(math.MaxInt64)}},
+				{Value: &ir.Literal{Type: ir.TypeText, Value: "abc"}},
 			},
 		}, nil)
 		if err != nil {
@@ -1696,12 +1697,12 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 		}
 		assertScalarValueEqual(t, extRes, record.TextValue(""))
 
-		extSat, err := exec.EvalScalar(&prql.Call{
+		extSat, err := exec.EvalScalar(&ir.Call{
 			Func: "std.text.extract",
-			Args: []prql.CallArg{
-				{Value: &prql.Literal{Type: prql.TypeInt, Value: int64(2)}},
-				{Value: &prql.Literal{Type: prql.TypeInt, Value: int64(math.MaxInt64)}},
-				{Value: &prql.Literal{Type: prql.TypeText, Value: "abcd"}},
+			Args: []ir.CallArg{
+				{Value: &ir.Literal{Type: ir.TypeInt, Value: int64(2)}},
+				{Value: &ir.Literal{Type: ir.TypeInt, Value: int64(math.MaxInt64)}},
+				{Value: &ir.Literal{Type: ir.TypeText, Value: "abcd"}},
 			},
 		}, nil)
 		if err != nil {
@@ -1712,23 +1713,23 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 		minTS, _ := record.TimestampValue(math.MinInt64+10, 0)
 		maxTS, _ := record.TimestampValue(math.MaxInt64-10, 0)
 		for _, unit := range []string{"second", "week", "millisecond", "microsecond"} {
-			if _, err := exec.EvalScalar(&prql.Call{
+			if _, err := exec.EvalScalar(&ir.Call{
 				Func: "std.date.diff",
-				Args: []prql.CallArg{
-					{Value: &prql.Literal{Type: prql.TypeText, Value: unit}},
-					{Value: &prql.Param{Index: 1}},
-					{Value: &prql.Param{Index: 2}},
+				Args: []ir.CallArg{
+					{Value: &ir.Literal{Type: ir.TypeText, Value: unit}},
+					{Value: &ir.Param{Index: 1}},
+					{Value: &ir.Param{Index: 2}},
 				},
 			}, &exec.EvalContext{Params: exec.Params{minTS, maxTS}}); err != nil && !errors.Is(err, exec.ErrOverflow) {
 				t.Fatalf("date.diff(%s) unexpected err = %v", unit, err)
 			}
 		}
-		if _, err := exec.EvalScalar(&prql.Call{
+		if _, err := exec.EvalScalar(&ir.Call{
 			Func: "std.date.diff",
-			Args: []prql.CallArg{
-				{Value: &prql.Literal{Type: prql.TypeText, Value: "second"}},
-				{Value: &prql.Param{Index: 1}},
-				{Value: &prql.Param{Index: 2}},
+			Args: []ir.CallArg{
+				{Value: &ir.Literal{Type: ir.TypeText, Value: "second"}},
+				{Value: &ir.Param{Index: 1}},
+				{Value: &ir.Param{Index: 2}},
 			},
 		}, &exec.EvalContext{Params: exec.Params{minTS, maxTS}}); !errors.Is(err, exec.ErrOverflow) {
 			t.Fatalf("date.diff(second) overflow err = %v, want ErrOverflow", err)
@@ -1737,10 +1738,10 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 
 	// 9. Compiled invalid regex errors even when LHS is NULL & enum mismatch in std.in
 	t.Run("regex_null_and_in_enum_opts", func(t *testing.T) {
-		nullRegex := &prql.Binary{
+		nullRegex := &ir.Binary{
 			Op:    token.TokenRegex,
-			Left:  &prql.ColumnRef{Index: 1, Type: prql.TypeText},
-			Right: &prql.Literal{Type: prql.TypeText, Value: "["},
+			Left:  &ir.ColumnRef{Index: 1, Type: ir.TypeText},
+			Right: &ir.Literal{Type: ir.TypeText, Value: "["},
 		}
 		if _, err := exec.EvalScalar(
 			nullRegex,
@@ -1751,11 +1752,11 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 		) {
 			t.Fatalf("null ~= '[' err = %v, want ErrInvalidArgument", err)
 		}
-		badEnumIn := &prql.Call{
+		badEnumIn := &ir.Call{
 			Func: "std.in",
-			Args: []prql.CallArg{
-				{Value: &prql.Array{Items: []prql.Expr{&prql.EnumRef{EnumID: 2, Value: 1, Type: prql.TypeEnum}}}},
-				{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeEnum, EnumID: 1}},
+			Args: []ir.CallArg{
+				{Value: &ir.Array{Items: []ir.Expr{&ir.EnumRef{EnumID: 2, Value: 1, Type: ir.TypeEnum}}}},
+				{Value: &ir.ColumnRef{Index: 0, Type: ir.TypeEnum, EnumID: 1}},
 			},
 		}
 		if _, err := exec.EvalScalar(
@@ -1771,10 +1772,10 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 
 	// 10. Concurrent >=2-goroutine dynamic regex cache compilation + >256 eviction under -race
 	t.Run("concurrent_dynamic_regex_eviction", func(t *testing.T) {
-		dynRegexExpr := &prql.Binary{
+		dynRegexExpr := &ir.Binary{
 			Op:    token.TokenRegex,
-			Left:  &prql.ColumnRef{Index: 1, Type: prql.TypeText},
-			Right: &prql.ColumnRef{Index: 0, Type: prql.TypeText},
+			Left:  &ir.ColumnRef{Index: 1, Type: ir.TypeText},
+			Right: &ir.ColumnRef{Index: 0, Type: ir.TypeText},
 		}
 		dynTypes := []exec.ColumnType{{Type: record.TypeText}, {Type: record.TypeText}}
 		dynEval, err := exec.NewExprEvaluator(dynRegexExpr, dynTypes, nil)
@@ -1869,7 +1870,7 @@ func TestEval_ComprehensiveBatchAndScalarPaths(t *testing.T) {
 		[]record.Value{record.IntValue(-5), record.FloatValue(9.0), record.BoolValue(false), record.TextValue("xyz")},
 	)
 
-	runBatchCtx := func(expr prql.Expr, ectx *exec.EvalContext) *exec.Vector {
+	runBatchCtx := func(expr ir.Expr, ectx *exec.EvalContext) *exec.Vector {
 		t.Helper()
 		ev, err := exec.NewExprEvaluator(expr, colTypes, nil)
 		if err != nil {
@@ -1883,24 +1884,24 @@ func TestEval_ComprehensiveBatchAndScalarPaths(t *testing.T) {
 	}
 
 	// 2. IsNull batch (== null and != null)
-	vIsNull := runBatchCtx(&prql.IsNull{Expr: &prql.ColumnRef{Index: 0, Type: prql.TypeInt}, Not: false}, nil)
+	vIsNull := runBatchCtx(&ir.IsNull{Expr: &ir.ColumnRef{Index: 0, Type: ir.TypeInt}, Not: false}, nil)
 	assertScalarValueEqual(t, vIsNull.GetValue(0), record.BoolValue(false))
 	assertScalarValueEqual(t, vIsNull.GetValue(1), record.BoolValue(true))
 	vIsNull.Close()
 
-	vNotNull := runBatchCtx(&prql.IsNull{Expr: &prql.ColumnRef{Index: 0, Type: prql.TypeInt}, Not: true}, nil)
+	vNotNull := runBatchCtx(&ir.IsNull{Expr: &ir.ColumnRef{Index: 0, Type: ir.TypeInt}, Not: true}, nil)
 	assertScalarValueEqual(t, vNotNull.GetValue(0), record.BoolValue(true))
 	assertScalarValueEqual(t, vNotNull.GetValue(1), record.BoolValue(false))
 	vNotNull.Close()
 
 	// 3. Unary batch (+, -, std.neg, std.not)
-	vPlus := runBatchCtx(&prql.Unary{Op: token.TokenPlus, Expr: &prql.ColumnRef{Index: 0, Type: prql.TypeInt}}, nil)
+	vPlus := runBatchCtx(&ir.Unary{Op: token.TokenPlus, Expr: &ir.ColumnRef{Index: 0, Type: ir.TypeInt}}, nil)
 	assertScalarValueEqual(t, vPlus.GetValue(0), record.IntValue(10))
 	assertScalarValueEqual(t, vPlus.GetValue(1), record.NullValue())
 	vPlus.Close()
 
 	vNeg := runBatchCtx(
-		&prql.Call{Func: "std.neg", Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeInt}}}},
+		&ir.Call{Func: "std.neg", Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 0, Type: ir.TypeInt}}}},
 		nil,
 	)
 	assertScalarValueEqual(t, vNeg.GetValue(0), record.IntValue(-10))
@@ -1908,7 +1909,7 @@ func TestEval_ComprehensiveBatchAndScalarPaths(t *testing.T) {
 	vNeg.Close()
 
 	vNot := runBatchCtx(
-		&prql.Call{Func: "std.not", Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 2, Type: prql.TypeBool}}}},
+		&ir.Call{Func: "std.not", Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 2, Type: ir.TypeBool}}}},
 		nil,
 	)
 	assertScalarValueEqual(t, vNot.GetValue(0), record.BoolValue(false))
@@ -1916,12 +1917,12 @@ func TestEval_ComprehensiveBatchAndScalarPaths(t *testing.T) {
 	vNot.Close()
 
 	// 4. Coalesce Call (scalar & batch) including null-leading and all-null
-	coalCall := &prql.Call{
+	coalCall := &ir.Call{
 		Func: "std.coalesce",
-		Args: []prql.CallArg{
-			{Value: &prql.Literal{Type: prql.TypeNull}},
-			{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeInt}},
-			{Value: &prql.Literal{Type: prql.TypeInt, Value: int64(99)}},
+		Args: []ir.CallArg{
+			{Value: &ir.Literal{Type: ir.TypeNull}},
+			{Value: &ir.ColumnRef{Index: 0, Type: ir.TypeInt}},
+			{Value: &ir.Literal{Type: ir.TypeInt, Value: int64(99)}},
 		},
 	}
 	scCoal, err := exec.EvalScalar(coalCall, &exec.EvalContext{Row: exec.SliceRowView{record.NullValue()}})
@@ -1935,69 +1936,69 @@ func TestEval_ComprehensiveBatchAndScalarPaths(t *testing.T) {
 	vCoalCall.Close()
 
 	// 5. CallBatch: std.add, std.eq, std.date.now, std.math.pi, std.prql.version, math.sqrt(float), ExcludedRef
-	vAdd := runBatchCtx(&prql.Call{Func: "std.add", Args: []prql.CallArg{
-		{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeInt}},
-		{Value: &prql.Literal{Type: prql.TypeInt, Value: int64(1)}},
+	vAdd := runBatchCtx(&ir.Call{Func: "std.add", Args: []ir.CallArg{
+		{Value: &ir.ColumnRef{Index: 0, Type: ir.TypeInt}},
+		{Value: &ir.Literal{Type: ir.TypeInt, Value: int64(1)}},
 	}}, nil)
 	assertScalarValueEqual(t, vAdd.GetValue(0), record.IntValue(11))
 	vAdd.Close()
 
-	vEq := runBatchCtx(&prql.Call{Func: "std.eq", Args: []prql.CallArg{
-		{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeInt}},
-		{Value: &prql.Literal{Type: prql.TypeInt, Value: int64(10)}},
+	vEq := runBatchCtx(&ir.Call{Func: "std.eq", Args: []ir.CallArg{
+		{Value: &ir.ColumnRef{Index: 0, Type: ir.TypeInt}},
+		{Value: &ir.Literal{Type: ir.TypeInt, Value: int64(10)}},
 	}}, nil)
 	assertScalarValueEqual(t, vEq.GetValue(0), record.BoolValue(true))
 	vEq.Close()
 
 	fixedNow := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	vNow := runBatchCtx(&prql.Call{Func: "std.date.now"}, &exec.EvalContext{Now: fixedNow, HasNow: true})
+	vNow := runBatchCtx(&ir.Call{Func: "std.date.now"}, &exec.EvalContext{Now: fixedNow, HasNow: true})
 	wantNow, _ := record.TimestampValue(fixedNow.Unix(), 0)
 	assertScalarValueEqual(t, vNow.GetValue(0), wantNow)
 	vNow.Close()
 
-	vPi := runBatchCtx(&prql.Call{Func: "std.math.pi"}, nil)
+	vPi := runBatchCtx(&ir.Call{Func: "std.math.pi"}, nil)
 	assertScalarValueEqual(t, vPi.GetValue(0), record.FloatValue(math.Pi))
 	vPi.Close()
 
-	vVer := runBatchCtx(&prql.Call{Func: "std.prql.version"}, nil)
+	vVer := runBatchCtx(&ir.Call{Func: "std.prql.version"}, nil)
 	assertScalarValueEqual(t, vVer.GetValue(0), record.TextValue(exec.PRQLVersion))
 	vVer.Close()
 
-	vSqrtFlt := runBatchCtx(&prql.Call{Func: "std.math.sqrt", Args: []prql.CallArg{
-		{Value: &prql.ColumnRef{Index: 1, Type: prql.TypeFloat}},
+	vSqrtFlt := runBatchCtx(&ir.Call{Func: "std.math.sqrt", Args: []ir.CallArg{
+		{Value: &ir.ColumnRef{Index: 1, Type: ir.TypeFloat}},
 	}}, nil)
 	assertScalarValueEqual(t, vSqrtFlt.GetValue(0), record.FloatValue(2.0))
 	assertScalarValueEqual(t, vSqrtFlt.GetValue(1), record.NullValue())
 	vSqrtFlt.Close()
 
-	vExcl := runBatchCtx(&prql.ExcludedRef{Index: 0, Type: prql.TypeInt}, &exec.EvalContext{
+	vExcl := runBatchCtx(&ir.ExcludedRef{Index: 0, Type: ir.TypeInt}, &exec.EvalContext{
 		Excluded: exec.SliceRowView{record.IntValue(77)},
 	})
 	assertScalarValueEqual(t, vExcl.GetValue(0), record.IntValue(77))
 	vExcl.Close()
 
 	// 6. Match binary (~ and ~=) batch & scalar NULL/type-mismatch coverage
-	vTilde := runBatchCtx(&prql.Binary{
+	vTilde := runBatchCtx(&ir.Binary{
 		Op:    token.TokenTilde,
-		Left:  &prql.ColumnRef{Index: 3, Type: prql.TypeText},
-		Right: &prql.Literal{Type: prql.TypeText, Value: "b"},
+		Left:  &ir.ColumnRef{Index: 3, Type: ir.TypeText},
+		Right: &ir.Literal{Type: ir.TypeText, Value: "b"},
 	}, nil)
 	assertScalarValueEqual(t, vTilde.GetValue(0), record.BoolValue(true))
 	assertScalarValueEqual(t, vTilde.GetValue(1), record.NullValue())
 	assertScalarValueEqual(t, vTilde.GetValue(2), record.BoolValue(false))
 	vTilde.Close()
 
-	if _, err := exec.EvalScalar(&prql.Binary{
+	if _, err := exec.EvalScalar(&ir.Binary{
 		Op:    token.TokenTilde,
-		Left:  &prql.Literal{Type: prql.TypeInt, Value: int64(1)},
-		Right: &prql.Literal{Type: prql.TypeText, Value: "a"},
+		Left:  &ir.Literal{Type: ir.TypeInt, Value: int64(1)},
+		Right: &ir.Literal{Type: ir.TypeText, Value: "a"},
 	}, nil); !errors.Is(err, record.ErrTypeMismatch) {
 		t.Fatalf("int ~ text err = %v, want ErrTypeMismatch", err)
 	}
-	gotNullMatch, err := exec.EvalScalar(&prql.Binary{
+	gotNullMatch, err := exec.EvalScalar(&ir.Binary{
 		Op:    token.TokenTilde,
-		Left:  &prql.Literal{Type: prql.TypeText, Value: "abc"},
-		Right: &prql.Literal{Type: prql.TypeNull},
+		Left:  &ir.Literal{Type: ir.TypeText, Value: "abc"},
+		Right: &ir.Literal{Type: ir.TypeNull},
 	}, nil)
 	if err != nil {
 		t.Fatalf("text ~ null err: %v", err)
@@ -2005,7 +2006,7 @@ func TestEval_ComprehensiveBatchAndScalarPaths(t *testing.T) {
 	assertScalarValueEqual(t, gotNullMatch, record.NullValue())
 
 	// 7. Param coercions, parseDateString RFC3339, parseTimestampString variants, mathRound edges
-	tsPrm := &prql.Param{Index: 1, Type: prql.TypeTimestamp}
+	tsPrm := &ir.Param{Index: 1, Type: ir.TypeTimestamp}
 	for _, tsStr := range []string{"2026-09-15T12:00:00Z", "2026-09-15", "2026-09-15 12:00:00"} {
 		if _, err := exec.EvalScalar(
 			tsPrm,
@@ -2015,25 +2016,25 @@ func TestEval_ComprehensiveBatchAndScalarPaths(t *testing.T) {
 		}
 	}
 	if _, err := exec.EvalScalar(
-		&prql.Param{Index: 1, Type: prql.TypeDate},
+		&ir.Param{Index: 1, Type: ir.TypeDate},
 		&exec.EvalContext{Params: exec.Params{record.TextValue("2026-09-15T12:00:00Z")}},
 	); err != nil {
 		t.Fatalf("coerce date RFC3339 err: %v", err)
 	}
 	if _, err := exec.EvalScalar(
-		&prql.Param{Index: 1, Type: prql.TypeTime},
+		&ir.Param{Index: 1, Type: ir.TypeTime},
 		&exec.EvalContext{Params: exec.Params{record.TextValue(" 12:30:00 ")}},
 	); err != nil {
 		t.Fatalf("coerce time err: %v", err)
 	}
 	if _, err := exec.EvalScalar(
-		&prql.Param{Index: 1, Type: prql.TypeUUID},
+		&ir.Param{Index: 1, Type: ir.TypeUUID},
 		&exec.EvalContext{Params: exec.Params{record.TextValue("01020304-0506-0708-090a-0b0c0d0e0f10")}},
 	); err != nil {
 		t.Fatalf("coerce uuid err: %v", err)
 	}
 	if _, err := exec.EvalScalar(
-		&prql.Param{Index: 1, Type: prql.TypeJSON},
+		&ir.Param{Index: 1, Type: ir.TypeJSON},
 		&exec.EvalContext{Params: exec.Params{record.TextValue(`{"a":1}`)}},
 	); err != nil {
 		t.Fatalf("coerce json err: %v", err)
@@ -2042,13 +2043,13 @@ func TestEval_ComprehensiveBatchAndScalarPaths(t *testing.T) {
 		t.Fatalf("coerce date->timestamp err: %v", err)
 	}
 	if _, err := exec.EvalScalar(
-		&prql.Param{Index: 1, Type: prql.TypeDate},
+		&ir.Param{Index: 1, Type: ir.TypeDate},
 		&exec.EvalContext{Params: exec.Params{wantNow}},
 	); err != nil {
 		t.Fatalf("coerce timestamp->date err: %v", err)
 	}
 	if _, err := exec.EvalScalar(
-		&prql.Param{Index: 1, Type: prql.TypeInt},
+		&ir.Param{Index: 1, Type: ir.TypeInt},
 		&exec.EvalContext{Params: exec.Params{record.BoolValue(true)}},
 	); !errors.Is(
 		err,
@@ -2069,11 +2070,11 @@ func TestEval_ComprehensiveBatchAndScalarPaths(t *testing.T) {
 		{-400, 12345, 0},
 		{2, math.NaN(), math.NaN()},
 	} {
-		c := &prql.Call{
+		c := &ir.Call{
 			Func: "std.math.round",
-			Args: []prql.CallArg{
-				{Value: &prql.Literal{Type: prql.TypeInt, Value: tc.digits}},
-				{Value: &prql.Literal{Type: prql.TypeFloat, Value: tc.val}},
+			Args: []ir.CallArg{
+				{Value: &ir.Literal{Type: ir.TypeInt, Value: tc.digits}},
+				{Value: &ir.Literal{Type: ir.TypeFloat, Value: tc.val}},
 			},
 		}
 		got, err := exec.EvalScalar(c, nil)
@@ -2109,13 +2110,13 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 		[]record.Value{record.NullValue(), record.NullValue(), record.NullValue(), record.NullValue()},
 	)
 
-	for _, e := range []prql.Expr{
-		&prql.Unary{Op: token.TokenNot, Expr: &prql.ColumnRef{Index: 2, Type: prql.TypeBool}},
-		&prql.Unary{Op: token.TokenMinus, Expr: &prql.ColumnRef{Index: 1, Type: prql.TypeFloat}},
-		&prql.Binary{Op: token.TokenAnd, Left: &prql.ColumnRef{Index: 2, Type: prql.TypeBool}, Right: &prql.ColumnRef{Index: 2, Type: prql.TypeBool}},
-		&prql.Binary{Op: token.TokenOr, Left: &prql.ColumnRef{Index: 2, Type: prql.TypeBool}, Right: &prql.ColumnRef{Index: 2, Type: prql.TypeBool}},
-		&prql.Call{Func: "std.math.sqrt", Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 3, Type: prql.TypeText}}}},
-		&prql.Call{Func: "std.text.lower", Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeInt}}}},
+	for _, e := range []ir.Expr{
+		&ir.Unary{Op: token.TokenNot, Expr: &ir.ColumnRef{Index: 2, Type: ir.TypeBool}},
+		&ir.Unary{Op: token.TokenMinus, Expr: &ir.ColumnRef{Index: 1, Type: ir.TypeFloat}},
+		&ir.Binary{Op: token.TokenAnd, Left: &ir.ColumnRef{Index: 2, Type: ir.TypeBool}, Right: &ir.ColumnRef{Index: 2, Type: ir.TypeBool}},
+		&ir.Binary{Op: token.TokenOr, Left: &ir.ColumnRef{Index: 2, Type: ir.TypeBool}, Right: &ir.ColumnRef{Index: 2, Type: ir.TypeBool}},
+		&ir.Call{Func: "std.math.sqrt", Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 3, Type: ir.TypeText}}}},
+		&ir.Call{Func: "std.text.lower", Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 0, Type: ir.TypeInt}}}},
 	} {
 		ev, err := exec.NewExprEvaluator(e, nullTypes, nil)
 		if err != nil {
@@ -2145,10 +2146,10 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 		token.TokenMinus, token.TokenStar, token.TokenPercent, token.TokenPow,
 		token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte,
 	} {
-		ev, _ := exec.NewExprEvaluator(&prql.Binary{
+		ev, _ := exec.NewExprEvaluator(&ir.Binary{
 			Op:    op,
-			Left:  &prql.ColumnRef{Index: 0, Type: prql.TypeInt},
-			Right: &prql.Literal{Type: prql.TypeInt, Value: int64(3)},
+			Left:  &ir.ColumnRef{Index: 0, Type: ir.TypeInt},
+			Right: &ir.Literal{Type: ir.TypeInt, Value: int64(3)},
 		}, nullTypes, nil)
 		v, err := ev.EvalBatch(ctx, numChunk, mem, nil)
 		if err != nil {
@@ -2157,10 +2158,10 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 		v.Close()
 	}
 	for _, op := range []token.Type{token.TokenPlus, token.TokenMinus, token.TokenStar, token.TokenPercent, token.TokenLt} {
-		ev, _ := exec.NewExprEvaluator(&prql.Binary{
+		ev, _ := exec.NewExprEvaluator(&ir.Binary{
 			Op:    op,
-			Left:  &prql.ColumnRef{Index: 1, Type: prql.TypeFloat},
-			Right: &prql.Literal{Type: prql.TypeFloat, Value: 1.5},
+			Left:  &ir.ColumnRef{Index: 1, Type: ir.TypeFloat},
+			Right: &ir.Literal{Type: ir.TypeFloat, Value: 1.5},
 		}, nullTypes, nil)
 		v, err := ev.EvalBatch(ctx, numChunk, mem, nil)
 		if err != nil {
@@ -2170,7 +2171,7 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 	}
 
 	// EvalFilter errors on non-bool non-null column & nil guards
-	evNonBool, _ := exec.NewExprEvaluator(&prql.ColumnRef{Index: 0, Type: prql.TypeInt}, nullTypes, nil)
+	evNonBool, _ := exec.NewExprEvaluator(&ir.ColumnRef{Index: 0, Type: ir.TypeInt}, nullTypes, nil)
 	if _, err := evNonBool.EvalFilter(ctx, numChunk, nil, nil); !errors.Is(err, record.ErrTypeMismatch) {
 		t.Fatalf("EvalFilter(int col) err = %v, want ErrTypeMismatch", err)
 	}
@@ -2193,22 +2194,22 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 
 	// evalLiteral variants & formatValueText(Struct/JSON) & dateToText(Time)
 	u := [16]byte{1, 2, 3}
-	for _, lit := range []*prql.Literal{
-		{Type: prql.TypeInt, Value: int(5)},
-		{Type: prql.TypeInt, Value: int32(6)},
-		{Type: prql.TypeFloat, Value: float32(1.5)},
-		{Type: prql.TypeFloat, Value: int64(2)},
-		{Type: prql.TypeFloat, Value: int(3)},
-		{Type: prql.TypeBlob, Value: []byte{1, 2}},
-		{Type: prql.TypeBlob, Value: "ab"},
-		{Type: prql.TypeDate, Value: int32(10)},
-		{Type: prql.TypeDate, Value: int64(11)},
-		{Type: prql.TypeTime, Value: int64(1000)},
-		{Type: prql.TypeUUID, Value: u},
-		{Type: prql.TypeEnum, Value: int16(4)},
-		{Type: prql.TypeEnum, Value: int64(5)},
-		{Type: prql.TypeJSON, Value: []byte(`{"x":1}`)},
-		{Type: prql.TypeUnknown, Value: int64(9)},
+	for _, lit := range []*ir.Literal{
+		{Type: ir.TypeInt, Value: int(5)},
+		{Type: ir.TypeInt, Value: int32(6)},
+		{Type: ir.TypeFloat, Value: float32(1.5)},
+		{Type: ir.TypeFloat, Value: int64(2)},
+		{Type: ir.TypeFloat, Value: int(3)},
+		{Type: ir.TypeBlob, Value: []byte{1, 2}},
+		{Type: ir.TypeBlob, Value: "ab"},
+		{Type: ir.TypeDate, Value: int32(10)},
+		{Type: ir.TypeDate, Value: int64(11)},
+		{Type: ir.TypeTime, Value: int64(1000)},
+		{Type: ir.TypeUUID, Value: u},
+		{Type: ir.TypeEnum, Value: int16(4)},
+		{Type: ir.TypeEnum, Value: int64(5)},
+		{Type: ir.TypeJSON, Value: []byte(`{"x":1}`)},
+		{Type: ir.TypeUnknown, Value: int64(9)},
 	} {
 		if _, err := exec.EvalScalar(lit, nil); err != nil {
 			t.Fatalf("EvalScalar(%+v) err: %v", lit, err)
@@ -2217,12 +2218,12 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 
 	jsVal, _ := record.JSONTextValue([]byte(`{"k":1}`))
 	stVal := record.StructValue([]record.Value{record.NullValue(), record.IntValue(42)})
-	fsMixed := &prql.FString{
-		Type: prql.TypeText,
-		Parts: []prql.FStringPart{
-			{Expr: &prql.Param{Index: 1}},
+	fsMixed := &ir.FString{
+		Type: ir.TypeText,
+		Parts: []ir.FStringPart{
+			{Expr: &ir.Param{Index: 1}},
 			{Text: "|"},
-			{Expr: &prql.Param{Index: 2}},
+			{Expr: &ir.Param{Index: 2}},
 		},
 	}
 	fsGot, err := exec.EvalScalar(fsMixed, &exec.EvalContext{Params: exec.Params{jsVal, stVal}})
@@ -2235,22 +2236,22 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 
 	// date.to_text on TypeTime and bad formats
 	tmVal, _ := record.TimeValue(3661_000_000_000)
-	tFmt, err := exec.EvalScalar(&prql.Call{
+	tFmt, err := exec.EvalScalar(&ir.Call{
 		Func: "std.date.to_text",
-		Args: []prql.CallArg{
-			{Value: &prql.Literal{Type: prql.TypeText, Value: "%T"}},
-			{Value: &prql.Param{Index: 1}},
+		Args: []ir.CallArg{
+			{Value: &ir.Literal{Type: ir.TypeText, Value: "%T"}},
+			{Value: &ir.Param{Index: 1}},
 		},
 	}, &exec.EvalContext{Params: exec.Params{tmVal}})
 	if err != nil || tFmt.Text() != "01:01:01" {
 		t.Fatalf("date.to_text(time) = (%v, %v)", tFmt, err)
 	}
 	for _, badFmt := range []string{"%", "%-", "%-z", "%q"} {
-		if _, err := exec.EvalScalar(&prql.Call{
+		if _, err := exec.EvalScalar(&ir.Call{
 			Func: "std.date.to_text",
-			Args: []prql.CallArg{
-				{Value: &prql.Literal{Type: prql.TypeText, Value: badFmt}},
-				{Value: &prql.Param{Index: 1}},
+			Args: []ir.CallArg{
+				{Value: &ir.Literal{Type: ir.TypeText, Value: badFmt}},
+				{Value: &ir.Param{Index: 1}},
 			},
 		}, &exec.EvalContext{Params: exec.Params{tmVal}}); err == nil {
 			t.Fatalf("expected error for bad date format %q", badFmt)
@@ -2258,21 +2259,21 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 	}
 
 	// json.get on TypeText and error cases
-	jTxt, err := exec.EvalScalar(&prql.Call{
+	jTxt, err := exec.EvalScalar(&ir.Call{
 		Func: "std.json.get",
-		Args: []prql.CallArg{
-			{Value: &prql.Literal{Type: prql.TypeText, Value: "$.a"}},
-			{Value: &prql.Literal{Type: prql.TypeText, Value: `{"a":123}`}},
+		Args: []ir.CallArg{
+			{Value: &ir.Literal{Type: ir.TypeText, Value: "$.a"}},
+			{Value: &ir.Literal{Type: ir.TypeText, Value: `{"a":123}`}},
 		},
 	}, nil)
 	if err != nil || jTxt.Int64() != 123 {
 		t.Fatalf("json.get on text = (%v, %v)", jTxt, err)
 	}
-	if _, err := exec.EvalScalar(&prql.Call{
+	if _, err := exec.EvalScalar(&ir.Call{
 		Func: "std.json.get",
-		Args: []prql.CallArg{
-			{Value: &prql.Literal{Type: prql.TypeText, Value: "$.a"}},
-			{Value: &prql.Literal{Type: prql.TypeInt, Value: int64(1)}},
+		Args: []ir.CallArg{
+			{Value: &ir.Literal{Type: ir.TypeText, Value: "$.a"}},
+			{Value: &ir.Literal{Type: ir.TypeInt, Value: int64(1)}},
 		},
 	}, nil); !errors.Is(err, record.ErrTypeMismatch) {
 		t.Fatalf("json.get(int) err = %v, want ErrTypeMismatch", err)
@@ -2299,22 +2300,22 @@ func TestEval_DateToastEmptyStructAndEnumMetadata(t *testing.T) {
 		_ = allNullChunk.AppendRow([]record.Value{record.NullValue()})
 		_ = allNullChunk.AppendRow([]record.Value{record.NullValue()})
 
-		exclComp := &prql.ExcludedRef{Index: 0, Type: prql.TypeComposite}
-		paramComp := &prql.Param{Index: 1, Type: prql.TypeComposite}
-		tupleEmptyComp := &prql.Tuple{
-			Type: prql.TypeTuple,
-			Fields: []prql.TupleField{
+		exclComp := &ir.ExcludedRef{Index: 0, Type: ir.TypeComposite}
+		paramComp := &ir.Param{Index: 1, Type: ir.TypeComposite}
+		tupleEmptyComp := &ir.Tuple{
+			Type: ir.TypeTuple,
+			Fields: []ir.TupleField{
 				{Name: "nested", Value: exclComp},
 			},
 		}
-		caseAllNull := &prql.Case{
-			Branches: []prql.CaseBranch{
-				{Condition: &prql.Literal{Type: prql.TypeBool, Value: false}, Value: exclComp},
-				{Condition: &prql.Literal{Type: prql.TypeBool, Value: true}, Value: &prql.Literal{Type: prql.TypeNull}},
+		caseAllNull := &ir.Case{
+			Branches: []ir.CaseBranch{
+				{Condition: &ir.Literal{Type: ir.TypeBool, Value: false}, Value: exclComp},
+				{Condition: &ir.Literal{Type: ir.TypeBool, Value: true}, Value: &ir.Literal{Type: ir.TypeNull}},
 			},
 		}
 
-		for _, expr := range []prql.Expr{exclComp, paramComp, tupleEmptyComp, caseAllNull} {
+		for _, expr := range []ir.Expr{exclComp, paramComp, tupleEmptyComp, caseAllNull} {
 			ev, err := exec.NewExprEvaluator(expr, baseTypes, nil)
 			if err != nil {
 				t.Fatalf("NewExprEvaluator(%T) err: %v", expr, err)
@@ -2330,7 +2331,7 @@ func TestEval_DateToastEmptyStructAndEnumMetadata(t *testing.T) {
 		}
 
 		// All-NULL rows with Case over ExcludedRef{TypeComposite} and Param{TypeComposite}
-		for _, expr := range []prql.Expr{exclComp, paramComp, caseAllNull} {
+		for _, expr := range []ir.Expr{exclComp, paramComp, caseAllNull} {
 			ev, err := exec.NewExprEvaluator(expr, baseTypes, nil)
 			if err != nil {
 				t.Fatalf("NewExprEvaluator(%T) err: %v", expr, err)
@@ -2360,10 +2361,10 @@ func TestEval_DateToastEmptyStructAndEnumMetadata(t *testing.T) {
 		_ = chunk.AppendRow([]record.Value{record.NullValue(), record.EnumValue(1)})
 		_ = chunk.AppendRow([]record.Value{record.EnumValue(2), record.EnumValue(3)})
 
-		coalEnum := &prql.Binary{
+		coalEnum := &ir.Binary{
 			Op:    token.TokenCoalesce,
-			Left:  &prql.ColumnRef{Index: 0, Type: prql.TypeEnum, EnumID: 7},
-			Right: &prql.EnumRef{EnumID: 7, Value: 42, Type: prql.TypeEnum},
+			Left:  &ir.ColumnRef{Index: 0, Type: ir.TypeEnum, EnumID: 7},
+			Right: &ir.EnumRef{EnumID: 7, Value: 42, Type: ir.TypeEnum},
 		}
 		evCoal, err := exec.NewExprEvaluator(coalEnum, enumTypes, nil)
 		if err != nil {
@@ -2383,15 +2384,15 @@ func TestEval_DateToastEmptyStructAndEnumMetadata(t *testing.T) {
 		vCoal.Close()
 
 		// Mismatched EnumIDs (7 vs 9) in Case must not report EnumID 7 as unified output type.
-		mismatchCase := &prql.Case{
-			Branches: []prql.CaseBranch{
+		mismatchCase := &ir.Case{
+			Branches: []ir.CaseBranch{
 				{
-					Condition: &prql.Literal{Type: prql.TypeBool, Value: true},
-					Value:     &prql.ColumnRef{Index: 0, Type: prql.TypeEnum, EnumID: 7},
+					Condition: &ir.Literal{Type: ir.TypeBool, Value: true},
+					Value:     &ir.ColumnRef{Index: 0, Type: ir.TypeEnum, EnumID: 7},
 				},
 				{
-					Condition: &prql.Literal{Type: prql.TypeBool, Value: false},
-					Value:     &prql.ColumnRef{Index: 1, Type: prql.TypeEnum, EnumID: 9},
+					Condition: &ir.Literal{Type: ir.TypeBool, Value: false},
+					Value:     &ir.ColumnRef{Index: 1, Type: ir.TypeEnum, EnumID: 9},
 				},
 			},
 		}
@@ -2404,11 +2405,11 @@ func TestEval_DateToastEmptyStructAndEnumMetadata(t *testing.T) {
 	// 3. Invalid UTF-8 path in json.get (via ColumnRef bypassing Param validation)
 	t.Run("json_get_invalid_utf8_path", func(t *testing.T) {
 		badPath := string([]byte{0xff, 0xfe})
-		if _, err := exec.EvalScalar(&prql.Call{
+		if _, err := exec.EvalScalar(&ir.Call{
 			Func: "std.json.get",
-			Args: []prql.CallArg{
-				{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeText}},
-				{Value: &prql.Literal{Type: prql.TypeJSON, Value: `{"a":1}`}},
+			Args: []ir.CallArg{
+				{Value: &ir.ColumnRef{Index: 0, Type: ir.TypeText}},
+				{Value: &ir.Literal{Type: ir.TypeJSON, Value: `{"a":1}`}},
 			},
 		}, &exec.EvalContext{Row: exec.SliceRowView{record.TextValue(badPath)}}); !errors.Is(err, record.ErrInvalidUTF8) {
 			t.Fatalf("json.get invalid UTF-8 path err = %v, want ErrInvalidUTF8", err)
@@ -2468,9 +2469,9 @@ func TestEvalBatch_LogicalBinaryShortCircuitAnd3VL(t *testing.T) {
 		}
 	}
 
-	colL := &prql.ColumnRef{Index: 0, Type: prql.TypeBool}
-	colR := &prql.ColumnRef{Index: 1, Type: prql.TypeBool}
-	colDiv := &prql.ColumnRef{Index: 2, Type: prql.TypeInt}
+	colL := &ir.ColumnRef{Index: 0, Type: ir.TypeBool}
+	colR := &ir.ColumnRef{Index: 1, Type: ir.TypeBool}
+	colDiv := &ir.ColumnRef{Index: 2, Type: ir.TypeInt}
 
 	checkBoolVec := func(name string, op token.Type, tcIdx int, want *bool, vec *exec.Vector) {
 		t.Helper()
@@ -2486,7 +2487,7 @@ func TestEvalBatch_LogicalBinaryShortCircuitAnd3VL(t *testing.T) {
 	}
 
 	for _, op := range []token.Type{token.TokenAnd, token.TokenOr} {
-		ev, err := exec.NewExprEvaluator(&prql.Binary{Op: op, Left: colL, Right: colR}, schema, nil)
+		ev, err := exec.NewExprEvaluator(&ir.Binary{Op: op, Left: colL, Right: colR}, schema, nil)
 		if err != nil {
 			t.Fatalf("NewExprEvaluator(%v): %v", op, err)
 		}
@@ -2505,14 +2506,14 @@ func TestEvalBatch_LogicalBinaryShortCircuitAnd3VL(t *testing.T) {
 	}
 
 	// Short-circuit skipping RHS errors: (1 / colDiv) == 0 fails if evaluated when colDiv == 0.
-	rhsDiv := &prql.Binary{
+	rhsDiv := &ir.Binary{
 		Op: token.TokenEq,
-		Left: &prql.Binary{
+		Left: &ir.Binary{
 			Op:    token.TokenSlash,
-			Left:  &prql.Literal{Type: prql.TypeInt, Value: int64(1)},
+			Left:  &ir.Literal{Type: ir.TypeInt, Value: int64(1)},
 			Right: colDiv,
 		},
-		Right: &prql.Literal{Type: prql.TypeFloat, Value: 1.0},
+		Right: &ir.Literal{Type: ir.TypeFloat, Value: 1.0},
 	}
 
 	for _, scCase := range []struct {
@@ -2535,7 +2536,7 @@ func TestEvalBatch_LogicalBinaryShortCircuitAnd3VL(t *testing.T) {
 				t.Fatalf("AppendRow: %v", err)
 			}
 		}
-		ev, err := exec.NewExprEvaluator(&prql.Binary{Op: scCase.op, Left: colL, Right: rhsDiv}, schema, nil)
+		ev, err := exec.NewExprEvaluator(&ir.Binary{Op: scCase.op, Left: colL, Right: rhsDiv}, schema, nil)
 		if err != nil {
 			scChunk.Close()
 			t.Fatalf("NewExprEvaluator(%s): %v", scCase.name, err)
@@ -2574,7 +2575,7 @@ func TestEvalBatch_LogicalBinaryShortCircuitAnd3VL(t *testing.T) {
 	partChunk.HasSel = true
 	partChunk.Sel = []uint32{1, 0}
 
-	evPart, err := exec.NewExprEvaluator(&prql.Binary{Op: token.TokenAnd, Left: colL, Right: rhsDiv}, schema, nil)
+	evPart, err := exec.NewExprEvaluator(&ir.Binary{Op: token.TokenAnd, Left: colL, Right: rhsDiv}, schema, nil)
 	if err != nil {
 		t.Fatalf("NewExprEvaluator(part): %v", err)
 	}
@@ -2665,104 +2666,104 @@ func TestEvalCompiledInSet_BatchAndFilterParity(t *testing.T) {
 	type inCase struct {
 		name     string
 		colIdx   int
-		colType  prql.Type
-		needle   prql.Expr
-		arrElems []prql.Expr
+		colType  ir.Type
+		needle   ir.Expr
+		arrElems []ir.Expr
 		row1Want *bool
 	}
 	fPtr := func(b bool) *bool { return &b }
-	arr := func(elems ...prql.Expr) *prql.Array { return &prql.Array{Items: elems} }
+	arr := func(elems ...ir.Expr) *ir.Array { return &ir.Array{Items: elems} }
 
 	inCases := []inCase{
 		{
 			name:     "bool",
 			colIdx:   0,
-			colType:  prql.TypeBool,
-			arrElems: []prql.Expr{&prql.Literal{Type: prql.TypeBool, Value: true}},
+			colType:  ir.TypeBool,
+			arrElems: []ir.Expr{&ir.Literal{Type: ir.TypeBool, Value: true}},
 			row1Want: fPtr(false),
 		},
 		{
 			name:     "int",
 			colIdx:   1,
-			colType:  prql.TypeInt,
-			arrElems: []prql.Expr{&prql.Literal{Type: prql.TypeInt, Value: int64(10)}},
+			colType:  ir.TypeInt,
+			arrElems: []ir.Expr{&ir.Literal{Type: ir.TypeInt, Value: int64(10)}},
 			row1Want: fPtr(false),
 		},
 		{
 			name:   "int_computed_with_null_set",
 			colIdx: 1,
-			needle: &prql.Binary{
+			needle: &ir.Binary{
 				Op:    token.TokenPlus,
-				Left:  &prql.ColumnRef{Index: 1, Type: prql.TypeInt},
-				Right: &prql.Literal{Type: prql.TypeInt, Value: int64(0)},
+				Left:  &ir.ColumnRef{Index: 1, Type: ir.TypeInt},
+				Right: &ir.Literal{Type: ir.TypeInt, Value: int64(0)},
 			},
-			arrElems: []prql.Expr{
-				&prql.Literal{Type: prql.TypeInt, Value: int64(10)},
-				&prql.Literal{Type: prql.TypeNull},
+			arrElems: []ir.Expr{
+				&ir.Literal{Type: ir.TypeInt, Value: int64(10)},
+				&ir.Literal{Type: ir.TypeNull},
 			},
 			row1Want: nil,
 		},
 		{
 			name:    "float_nan_miss",
 			colIdx:  2,
-			colType: prql.TypeFloat,
-			arrElems: []prql.Expr{
-				&prql.Literal{Type: prql.TypeFloat, Value: 2.5},
-				&prql.Literal{Type: prql.TypeFloat, Value: 3.0},
+			colType: ir.TypeFloat,
+			arrElems: []ir.Expr{
+				&ir.Literal{Type: ir.TypeFloat, Value: 2.5},
+				&ir.Literal{Type: ir.TypeFloat, Value: 3.0},
 			},
 			row1Want: fPtr(false),
 		},
 		{
 			name:     "text",
 			colIdx:   3,
-			colType:  prql.TypeText,
-			arrElems: []prql.Expr{&prql.Literal{Type: prql.TypeText, Value: "alpha"}},
+			colType:  ir.TypeText,
+			arrElems: []ir.Expr{&ir.Literal{Type: ir.TypeText, Value: "alpha"}},
 			row1Want: fPtr(false),
 		},
 		{
 			name:     "blob",
 			colIdx:   4,
-			colType:  prql.TypeBlob,
-			arrElems: []prql.Expr{&prql.Literal{Type: prql.TypeBlob, Value: []byte{0x01, 0x02}}},
+			colType:  ir.TypeBlob,
+			arrElems: []ir.Expr{&ir.Literal{Type: ir.TypeBlob, Value: []byte{0x01, 0x02}}},
 			row1Want: fPtr(false),
 		},
 		{
 			name:     "date",
 			colIdx:   5,
-			colType:  prql.TypeDate,
-			arrElems: []prql.Expr{&prql.Literal{Type: prql.TypeDate, Value: "1970-04-11"}},
+			colType:  ir.TypeDate,
+			arrElems: []ir.Expr{&ir.Literal{Type: ir.TypeDate, Value: "1970-04-11"}},
 			row1Want: fPtr(false),
 		},
 		{
 			name:     "time",
 			colIdx:   6,
-			colType:  prql.TypeTime,
-			arrElems: []prql.Expr{&prql.Literal{Type: prql.TypeTime, Value: "01:00:00"}},
+			colType:  ir.TypeTime,
+			arrElems: []ir.Expr{&ir.Literal{Type: ir.TypeTime, Value: "01:00:00"}},
 			row1Want: fPtr(false),
 		},
 		{
 			name:     "timestamp",
 			colIdx:   7,
-			colType:  prql.TypeTimestamp,
-			arrElems: []prql.Expr{&prql.Literal{Type: prql.TypeTimestamp, Value: "2023-11-14T22:13:20.000000500Z"}},
+			colType:  ir.TypeTimestamp,
+			arrElems: []ir.Expr{&ir.Literal{Type: ir.TypeTimestamp, Value: "2023-11-14T22:13:20.000000500Z"}},
 			row1Want: fPtr(false),
 		},
 		{
 			name:    "uuid",
 			colIdx:  8,
-			colType: prql.TypeUUID,
-			arrElems: []prql.Expr{
-				&prql.Literal{Type: prql.TypeUUID, Value: "01020304-0506-0708-090a-0b0c0d0e0f10"},
+			colType: ir.TypeUUID,
+			arrElems: []ir.Expr{
+				&ir.Literal{Type: ir.TypeUUID, Value: "01020304-0506-0708-090a-0b0c0d0e0f10"},
 			},
 			row1Want: fPtr(false),
 		},
 		{
 			name:    "enum",
 			colIdx:  9,
-			colType: prql.TypeEnum,
-			needle:  &prql.ColumnRef{Index: 9, Type: prql.TypeEnum, EnumID: 3},
-			arrElems: []prql.Expr{
-				&prql.EnumRef{EnumID: 3, Member: "a", Value: 4, Type: prql.TypeEnum},
+			colType: ir.TypeEnum,
+			needle:  &ir.ColumnRef{Index: 9, Type: ir.TypeEnum, EnumID: 3},
+			arrElems: []ir.Expr{
+				&ir.EnumRef{EnumID: 3, Member: "a", Value: 4, Type: ir.TypeEnum},
 			},
 			row1Want: fPtr(false),
 		},
@@ -2772,11 +2773,11 @@ func TestEvalCompiledInSet_BatchAndFilterParity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			needle := tc.needle
 			if needle == nil {
-				needle = &prql.ColumnRef{Index: tc.colIdx, Type: tc.colType}
+				needle = &ir.ColumnRef{Index: tc.colIdx, Type: tc.colType}
 			}
-			call := &prql.Call{
+			call := &ir.Call{
 				Func: "std.in",
-				Args: []prql.CallArg{
+				Args: []ir.CallArg{
 					{Value: arr(tc.arrElems...)},
 					{Value: needle},
 				},
@@ -2839,10 +2840,10 @@ func TestEvalCompiledInSet_BatchAndFilterParity(t *testing.T) {
 	// Verify text ordering (<) and json.get param comparison with nil and populated EvalContext.
 	ch.HasSel = false
 	ch.Sel = nil
-	txtLt := &prql.Binary{
+	txtLt := &ir.Binary{
 		Op:    token.TokenLt,
-		Left:  &prql.ColumnRef{Index: 3, Type: prql.TypeText},
-		Right: &prql.Literal{Type: prql.TypeText, Value: "charlie"},
+		Left:  &ir.ColumnRef{Index: 3, Type: ir.TypeText},
+		Right: &ir.Literal{Type: ir.TypeText, Value: "charlie"},
 	}
 	evTxt, err := exec.NewExprEvaluator(txtLt, schema, nil)
 	if err != nil {
@@ -2853,16 +2854,16 @@ func TestEvalCompiledInSet_BatchAndFilterParity(t *testing.T) {
 		t.Fatalf("EvalFilter(txtLt) = (%v, %v), want ([0], nil)", selTxt, err)
 	}
 
-	jsonCmp := &prql.Binary{
+	jsonCmp := &ir.Binary{
 		Op: token.TokenLt,
-		Left: &prql.Call{
+		Left: &ir.Call{
 			Func: "std.json.get",
-			Args: []prql.CallArg{
-				{Value: &prql.Literal{Type: prql.TypeText, Value: "$.k"}},
-				{Value: &prql.ColumnRef{Index: 10, Type: prql.TypeJSON}},
+			Args: []ir.CallArg{
+				{Value: &ir.Literal{Type: ir.TypeText, Value: "$.k"}},
+				{Value: &ir.ColumnRef{Index: 10, Type: ir.TypeJSON}},
 			},
 		},
-		Right: &prql.Param{Index: 1},
+		Right: &ir.Param{Index: 1},
 	}
 	evJSON, err := exec.NewExprEvaluator(jsonCmp, schema, nil)
 	if err != nil {

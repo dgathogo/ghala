@@ -103,26 +103,38 @@ linters:
             - "**/internal/ftsindex/**"
             - "**/internal/jsonb/**"
           deny:
-            - pkg: ghala.dev/internal/prql/ast
-              desc: "the backend consumes the prql facade, not the AST"
-            - pkg: ghala.dev/internal/prql/lexer
-              desc: "the backend consumes the prql facade, not the lexer"
-            - pkg: ghala.dev/internal/prql/parser
-              desc: "the backend consumes the prql facade, not the parser"
+            - pkg: ghala.dev/internal/prql/syntax
+              desc: "the backend consumes the prql facade, not syntax"
             - pkg: ghala.dev/internal/prql/sema
               desc: "the backend consumes the prql facade, not sema"
-            - pkg: ghala.dev/internal/prql/ir
-              desc: "the backend consumes the prql facade; ir types are re-exported there"
-            - pkg: ghala.dev/internal/prql/format
-              desc: "the backend consumes the prql facade, not format"
-        format-layering:
+        token-layering:
           list-mode: strict
           files:
-            - "**/internal/prql/format/**"
+            - "**/internal/prql/token/**"
+          allow:
+            - $gostd
+        syntax-layering:
+          list-mode: strict
+          files:
+            - "**/internal/prql/syntax/**"
           allow:
             - $gostd
             - ghala.dev/internal/prql/token
-            - ghala.dev/internal/prql/ast
+        ir-layering:
+          list-mode: strict
+          files:
+            - "**/internal/prql/ir/**"
+          allow:
+            - $gostd
+            - ghala.dev/internal/prql/token
+        sema-layering:
+          list-mode: strict
+          files:
+            - "**/internal/prql/sema/**"
+          allow:
+            - $gostd
+            - ghala.dev/internal/prql/token
+            - ghala.dev/internal/prql/syntax
             - ghala.dev/internal/prql/ir
         vfs-stdlib-only:
           list-mode: strict
@@ -201,6 +213,7 @@ linters:
             - ghala.dev/internal/record
             - ghala.dev/internal/btree
             - ghala.dev/internal/prql
+            - ghala.dev/internal/prql/ir
             - ghala.dev/internal/prql/token
         valcmp-layering:
           list-mode: strict
@@ -221,6 +234,7 @@ linters:
             - ghala.dev/internal/valcmp
             - ghala.dev/internal/catalog
             - ghala.dev/internal/prql
+            - ghala.dev/internal/prql/ir
             - ghala.dev/internal/prql/token
             - ghala.dev/internal/fts
         exec-layering:
@@ -236,7 +250,7 @@ linters:
             - ghala.dev/internal/btree
             - ghala.dev/internal/catalog
             - ghala.dev/internal/plan
-            - ghala.dev/internal/prql
+            - ghala.dev/internal/prql/ir
             - ghala.dev/internal/prql/token
             - ghala.dev/internal/jsonb
             - ghala.dev/internal/fts
@@ -257,6 +271,7 @@ linters:
             - ghala.dev/internal/plan
             - ghala.dev/internal/exec
             - ghala.dev/internal/prql
+            - ghala.dev/internal/prql/ir
             - ghala.dev/internal/prql/token
             - ghala.dev/internal/jsonb
             - ghala.dev/internal/fts
@@ -278,6 +293,7 @@ linters:
             - ghala.dev/internal/exec
             - ghala.dev/internal/stmt
             - ghala.dev/internal/prql
+            - ghala.dev/internal/prql/ir
             - ghala.dev/internal/prql/token
             - ghala.dev/internal/jsonb
             - ghala.dev/internal/fts

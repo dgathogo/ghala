@@ -4,7 +4,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"ghala.dev/internal/prql/lexer"
+	"ghala.dev/internal/prql/syntax"
 	"ghala.dev/internal/prql/token"
 )
 
@@ -22,7 +22,7 @@ func NormalizeQueryWithLimit(src string, maxOutBytes int) string {
 	if maxOutBytes <= 0 {
 		maxOutBytes = defaultNormalizedQueryLimit
 	}
-	l := lexer.NewLexer(src)
+	l := syntax.NewLexer(src)
 	var b strings.Builder
 	b.Grow(min(len(src), maxOutBytes))
 

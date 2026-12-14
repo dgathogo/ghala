@@ -8,7 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"ghala.dev/internal/prql/lexer"
+	"ghala.dev/internal/prql/syntax"
 )
 
 const scannerReadChunk = 8192
@@ -202,7 +202,7 @@ type stmtScanState struct {
 
 func (s *StatementScanner) checkLimit(cur int) error {
 	if cur-s.pos > s.maxStmtBytes {
-		return lexer.ErrInputTooLarge
+		return syntax.ErrInputTooLarge
 	}
 	return nil
 }
@@ -310,7 +310,7 @@ func (s *StatementScanner) scanIdentOrPrefix(st *stmtScanState, firstRune rune, 
 		}
 		if ok && (nr == '\'' || nr == '"') {
 			if firstRune == 's' {
-				return lexer.ErrUnsupportedSyntax
+				return syntax.ErrUnsupportedSyntax
 			}
 			if firstRune == 'x' {
 				next, err := s.scanHexBlob(st.cur + firstSize)
@@ -385,7 +385,7 @@ func (s *StatementScanner) scanFString(pos int) (int, error) {
 		return 0, err
 	}
 	if !ok {
-		return 0, lexer.ErrUnterminatedString
+		return 0, syntax.ErrUnterminatedString
 	}
 	delim := 0
 	scan := pos
@@ -420,7 +420,7 @@ func (s *StatementScanner) scanFString(pos int) (int, error) {
 			return 0, err
 		}
 		if !ok {
-			return 0, lexer.ErrUnterminatedString
+			return 0, syntax.ErrUnterminatedString
 		}
 		if depth == 0 {
 			if r == q {
@@ -546,7 +546,7 @@ func (s *StatementScanner) scanOuterEscapedNested(pos int, outerQ, nestedQ rune)
 			return 0, err
 		}
 		if !ok || r == outerQ {
-			return 0, lexer.ErrUnterminatedString
+			return 0, syntax.ErrUnterminatedString
 		}
 		if r == '\\' {
 			dec, nextPos, err := s.decodeEscapeAt(pos)
@@ -571,7 +571,7 @@ func (s *StatementScanner) decodeEscapeAt(pos int) (string, int, error) {
 		return "", 0, err
 	}
 	if !ok {
-		return "", 0, lexer.ErrUnterminatedString
+		return "", 0, syntax.ErrUnterminatedString
 	}
 	end := pos + 1 + esz
 	switch er {
@@ -582,7 +582,7 @@ func (s *StatementScanner) decodeEscapeAt(pos int) (string, int, error) {
 				return "", 0, derr
 			}
 			if !dok {
-				return "", 0, lexer.ErrInvalidEscape
+				return "", 0, syntax.ErrInvalidEscape
 			}
 			end += dsz
 		}
@@ -592,7 +592,7 @@ func (s *StatementScanner) decodeEscapeAt(pos int) (string, int, error) {
 			return "", 0, berr
 		}
 		if !bok || br != '{' {
-			return "", 0, lexer.ErrInvalidEscape
+			return "", 0, syntax.ErrInvalidEscape
 		}
 		end += bsz
 		for {
@@ -604,7 +604,7 @@ func (s *StatementScanner) decodeEscapeAt(pos int) (string, int, error) {
 				return "", 0, cerr
 			}
 			if !cok {
-				return "", 0, lexer.ErrInvalidEscape
+				return "", 0, syntax.ErrInvalidEscape
 			}
 			end += csz
 			if cr == '}' {
@@ -612,7 +612,7 @@ func (s *StatementScanner) decodeEscapeAt(pos int) (string, int, error) {
 			}
 		}
 	}
-	dec, nextOff, decErr := lexer.DecodeEscape(string(s.buf[pos:end]), 0)
+	dec, nextOff, decErr := syntax.DecodeEscape(string(s.buf[pos:end]), 0)
 	if decErr != nil {
 		return "", 0, decErr
 	}
@@ -625,7 +625,7 @@ func (s *StatementScanner) scanQuotedString(pos int, raw bool) (int, error) {
 		return 0, err
 	}
 	if !ok {
-		return 0, lexer.ErrUnterminatedString
+		return 0, syntax.ErrUnterminatedString
 	}
 	delim := 0
 	scan := pos
@@ -659,10 +659,10 @@ func (s *StatementScanner) scanQuotedString(pos int, raw bool) (int, error) {
 			return 0, err
 		}
 		if !ok {
-			return 0, lexer.ErrUnterminatedString
+			return 0, syntax.ErrUnterminatedString
 		}
 		if raw && (r == '\n' || r == '\r') {
-			return 0, lexer.ErrUnterminatedString
+			return 0, syntax.ErrUnterminatedString
 		}
 		if r == q {
 			run := 0
@@ -689,7 +689,7 @@ func (s *StatementScanner) scanQuotedString(pos int, raw bool) (int, error) {
 				return 0, err
 			}
 			if !ok {
-				return 0, lexer.ErrUnterminatedString
+				return 0, syntax.ErrUnterminatedString
 			}
 			pos += esz
 			continue
@@ -704,7 +704,7 @@ func (s *StatementScanner) scanHexBlob(pos int) (int, error) {
 		return 0, err
 	}
 	if !ok {
-		return 0, lexer.ErrUnterminatedString
+		return 0, syntax.ErrUnterminatedString
 	}
 	pos += qSize
 	hexLen := 0
@@ -717,16 +717,16 @@ func (s *StatementScanner) scanHexBlob(pos int) (int, error) {
 			return 0, err
 		}
 		if !ok {
-			return 0, lexer.ErrUnterminatedString
+			return 0, syntax.ErrUnterminatedString
 		}
 		if r == q {
 			if hexLen%2 != 0 {
-				return 0, lexer.ErrInvalidBlob
+				return 0, syntax.ErrInvalidBlob
 			}
 			return pos + size, nil
 		}
 		if !isScannerHexDigit(r) {
-			return 0, lexer.ErrInvalidBlob
+			return 0, syntax.ErrInvalidBlob
 		}
 		hexLen++
 		pos += size
@@ -745,11 +745,11 @@ func (s *StatementScanner) scanBacktickIdent(pos int) (int, error) {
 			return 0, err
 		}
 		if !ok {
-			return 0, lexer.ErrUnterminatedQuotedIdent
+			return 0, syntax.ErrUnterminatedQuotedIdent
 		}
 		if r == '`' {
 			if pos == start {
-				return 0, lexer.ErrEmptyIdent
+				return 0, syntax.ErrEmptyIdent
 			}
 			return pos + size, nil
 		}

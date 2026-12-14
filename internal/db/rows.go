@@ -16,7 +16,7 @@ import (
 
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/jsonb"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -34,7 +34,7 @@ type Rows struct {
 	onClose  func() error
 	colNames []string
 	colTypes []exec.ColumnType
-	prqlCols []prql.Column
+	prqlCols []ir.Column
 
 	curChunk    *exec.Chunk
 	rowIdx      int
@@ -84,7 +84,7 @@ func newStreamingRows(
 	op exec.Operator,
 	colNames []string,
 	colTypes []exec.ColumnType,
-	prqlCols []prql.Column,
+	prqlCols []ir.Column,
 	onClose func() error,
 ) (*Rows, error) {
 	if ctx == nil {
@@ -116,7 +116,7 @@ func newStreamingRows(
 func newMaterializedRows(
 	colNames []string,
 	colTypes []exec.ColumnType,
-	prqlCols []prql.Column,
+	prqlCols []ir.Column,
 	chunks []*exec.Chunk,
 ) *Rows {
 	return &Rows{
@@ -131,7 +131,7 @@ func newMaterializedRows(
 }
 
 func newExplainRows(planText string) (*Rows, error) {
-	col := prql.Column{Name: "plan", Type: prql.TypeText}
+	col := ir.Column{Name: "plan", Type: ir.TypeText}
 	colTypes := []exec.ColumnType{{Type: record.TypeText, Nullable: false}}
 	ch, err := exec.NewChunk(colTypes, 1, nil)
 	if err != nil {
@@ -144,7 +144,7 @@ func newExplainRows(planText string) (*Rows, error) {
 	return newMaterializedRows(
 		[]string{"plan"},
 		colTypes,
-		[]prql.Column{col},
+		[]ir.Column{col},
 		[]*exec.Chunk{ch},
 	), nil
 }
@@ -248,7 +248,7 @@ func (r *Rows) ColumnTypeInfo(index int) (typeName string, nullable, ok bool) {
 }
 
 // PRQLColumnsRef returns the read-only PRQL column metadata slice without cloning.
-func (r *Rows) PRQLColumnsRef() []prql.Column {
+func (r *Rows) PRQLColumnsRef() []ir.Column {
 	if r == nil {
 		return nil
 	}

@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 
 	"ghala.dev/internal/catalog"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/valcmp"
@@ -40,9 +40,9 @@ func foldAndSimplify(node LogicalNode, opts OptimizeOptions) (LogicalNode, error
 		cp.Query = foldedQ
 		return &cp, nil
 	case *LogicalValues:
-		rows := make([][]prql.Expr, len(n.Rows))
+		rows := make([][]ir.Expr, len(n.Rows))
 		for r, row := range n.Rows {
-			newRow := make([]prql.Expr, len(row))
+			newRow := make([]ir.Expr, len(row))
 			for c, e := range row {
 				fe, err := foldExpr(e, opts.Folder, 0)
 				if err != nil {
@@ -68,7 +68,7 @@ func foldAndSimplify(node LogicalNode, opts OptimizeOptions) (LogicalNode, error
 			return nil, err
 		}
 		conjuncts := splitConjuncts(foldedPred)
-		kept := make([]prql.Expr, 0, len(conjuncts))
+		kept := make([]ir.Expr, 0, len(conjuncts))
 		for _, c := range conjuncts {
 			b, isBool, isNull := evalBoolConst(c)
 			if isNull || (isBool && !b) {
@@ -107,7 +107,7 @@ func foldAndSimplify(node LogicalNode, opts OptimizeOptions) (LogicalNode, error
 		if _, ok := in.(*LogicalEmpty); ok {
 			return &LogicalEmpty{Columns: cloneColumns(n.Columns)}, nil
 		}
-		exprs := make([]prql.Expr, len(n.Exprs))
+		exprs := make([]ir.Expr, len(n.Exprs))
 		for i, e := range n.Exprs {
 			fe, err := foldExpr(e, opts.Folder, 0)
 			if err != nil {
@@ -157,9 +157,9 @@ func foldAndSimplify(node LogicalNode, opts OptimizeOptions) (LogicalNode, error
 	}
 }
 
-func simplifyFilterAtom(e prql.Expr, input LogicalNode) (out prql.Expr, drop, empty bool) {
-	if isNull, ok := e.(*prql.IsNull); ok {
-		if ref, ok := isNull.Expr.(*prql.ColumnRef); ok && len(ref.Path) == 0 {
+func simplifyFilterAtom(e ir.Expr, input LogicalNode) (out ir.Expr, drop, empty bool) {
+	if isNull, ok := e.(*ir.IsNull); ok {
+		if ref, ok := isNull.Expr.(*ir.ColumnRef); ok && len(ref.Path) == 0 {
 			if nullable, known := columnNullability(input, ref.Index); known && !nullable {
 				if isNull.Not {
 					return e, true, false
@@ -168,7 +168,7 @@ func simplifyFilterAtom(e prql.Expr, input LogicalNode) (out prql.Expr, drop, em
 			}
 		}
 	}
-	if bin, ok := e.(*prql.Binary); ok {
+	if bin, ok := e.(*ir.Binary); ok {
 		if (isNullLiteralExpr(bin.Left) || isNullLiteralExpr(bin.Right)) &&
 			isPureErrorFreeExpr(bin.Left) && isPureErrorFreeExpr(bin.Right) {
 			switch bin.Op {
@@ -180,9 +180,9 @@ func simplifyFilterAtom(e prql.Expr, input LogicalNode) (out prql.Expr, drop, em
 	return e, false, false
 }
 
-func isNullLiteralExpr(e prql.Expr) bool {
-	lit, ok := e.(*prql.Literal)
-	return ok && (lit.Type == prql.TypeNull || lit.Value == nil)
+func isNullLiteralExpr(e ir.Expr) bool {
+	lit, ok := e.(*ir.Literal)
+	return ok && (lit.Type == ir.TypeNull || lit.Value == nil)
 }
 
 func columnNullability(node LogicalNode, colIdx int) (nullable, known bool) {
@@ -197,7 +197,7 @@ func columnNullability(node LogicalNode, colIdx int) (nullable, known bool) {
 		}
 	case *LogicalProject:
 		if colIdx >= 0 && colIdx < len(n.Exprs) {
-			if ref, ok := n.Exprs[colIdx].(*prql.ColumnRef); ok && len(ref.Path) == 0 {
+			if ref, ok := n.Exprs[colIdx].(*ir.ColumnRef); ok && len(ref.Path) == 0 {
 				return columnNullability(n.Input, ref.Index)
 			}
 		}
@@ -274,7 +274,7 @@ func pushDownOperators(node LogicalNode) LogicalNode {
 	}
 }
 
-func pushFilterDown(pred prql.Expr, input LogicalNode) LogicalNode {
+func pushFilterDown(pred ir.Expr, input LogicalNode) LogicalNode {
 	if pred == nil {
 		return input
 	}
@@ -291,7 +291,7 @@ func pushFilterDown(pred prql.Expr, input LogicalNode) LogicalNode {
 		return pushFilterDown(joinConjuncts(merged), in.Input)
 	case *LogicalProject:
 		conjuncts := splitConjuncts(pred)
-		var pushable, stay []prql.Expr
+		var pushable, stay []ir.Expr
 		for _, c := range conjuncts {
 			if rewritten, ok := rewriteExprThroughProject(c, in.Exprs); ok {
 				if len(stay) == 0 || (isPureErrorFreeExpr(c) && isPureErrorFreeExpr(rewritten)) {
@@ -459,7 +459,7 @@ type predComparison struct {
 	conjIdx    int
 	colIdx     int
 	op         valcmp.CompareOp
-	rhs        prql.Expr
+	rhs        ir.Expr
 	rhsVal     record.Value
 	hasVal     bool
 	isParam    bool
@@ -470,7 +470,7 @@ type predComparison struct {
 
 type resolvedIndexKey struct {
 	name      string
-	expr      prql.Expr
+	expr      ir.Expr
 	colIdx    int
 	path      []int
 	recType   record.Type
@@ -486,7 +486,7 @@ type accessCand struct {
 	index          *catalog.IndexDef
 	textIndex      *catalog.TextIndexDef
 	trigrams       []string
-	triPatternExpr prql.Expr
+	triPatternExpr ir.Expr
 	triIsRegex     bool
 	pkRange        *ColumnRange
 	keyBounds      []ColumnRange
@@ -523,7 +523,7 @@ func boundFamilyMatch(a, b record.Type) bool {
 
 type colMeta struct {
 	name     string
-	typ      prql.Type
+	typ      ir.Type
 	nullable bool
 	enumID   int
 }
@@ -751,7 +751,7 @@ func planSortStack(s *LogicalSort, pctx physCtx) (PhysicalNode, error) {
 func wrapProjectIfSortEliminated(
 	phys PhysicalNode,
 	proj *LogicalProject,
-	origOrder []prql.SortField,
+	origOrder []ir.SortField,
 ) (PhysicalNode, error) {
 	if _, ok := phys.(*PhysicalEmpty); ok {
 		return &PhysicalEmpty{Columns: cloneColumns(proj.Columns)}, nil
@@ -776,19 +776,19 @@ func wrapProjectIfSortEliminated(
 	}, nil
 }
 
-func mapSortThroughProject(fields []prql.SortField, proj *LogicalProject) ([]prql.SortField, bool) {
-	out := make([]prql.SortField, len(fields))
+func mapSortThroughProject(fields []ir.SortField, proj *LogicalProject) ([]ir.SortField, bool) {
+	out := make([]ir.SortField, len(fields))
 	for i, f := range fields {
 		rewritten, ok := rewriteExprThroughProject(f.Expr, proj.Exprs)
 		if !ok {
 			return nil, false
 		}
-		out[i] = prql.SortField{Expr: rewritten, Desc: f.Desc}
+		out[i] = ir.SortField{Expr: rewritten, Desc: f.Desc}
 	}
 	return out, true
 }
 
-func planFilterStack(f *LogicalFilter, orderBy []prql.SortField, pctx physCtx) (PhysicalNode, error) {
+func planFilterStack(f *LogicalFilter, orderBy []ir.SortField, pctx physCtx) (PhysicalNode, error) {
 	switch in := f.Input.(type) {
 	case *LogicalScan:
 		return planTableAccess(in, f, orderBy, pctx)
@@ -822,7 +822,7 @@ func planFilterStack(f *LogicalFilter, orderBy []prql.SortField, pctx physCtx) (
 	}
 }
 
-func metasFromColumns(cols []prql.Column, node LogicalNode) []colMeta {
+func metasFromColumns(cols []ir.Column, node LogicalNode) []colMeta {
 	metas := make([]colMeta, len(cols))
 	tblScan, isTbl := node.(*LogicalScan)
 	for i, c := range cols {
@@ -843,10 +843,10 @@ func metasFromColumns(cols []prql.Column, node LogicalNode) []colMeta {
 func planTableAccess(
 	scan *LogicalScan,
 	filter *LogicalFilter,
-	orderBy []prql.SortField,
+	orderBy []ir.SortField,
 	pctx physCtx,
 ) (PhysicalNode, error) {
-	var conjuncts []prql.Expr
+	var conjuncts []ir.Expr
 	if filter != nil {
 		conjuncts = splitConjuncts(filter.Predicate)
 	}
@@ -878,8 +878,8 @@ func planTableAccess(
 
 func buildAccessCandidates(
 	scan *LogicalScan,
-	conjuncts []prql.Expr,
-	orderBy []prql.SortField,
+	conjuncts []ir.Expr,
+	orderBy []ir.SortField,
 	upstreamNeed []bool,
 	pctx physCtx,
 ) ([]accessCand, int) {
@@ -1045,8 +1045,8 @@ func buildAccessCandidates(
 func materializeAccessCand(
 	scan *LogicalScan,
 	best accessCand,
-	conjuncts []prql.Expr,
-	orderBy []prql.SortField,
+	conjuncts []ir.Expr,
+	orderBy []ir.SortField,
 ) PhysicalNode {
 	var root PhysicalNode
 	if best.isTable {
@@ -1082,7 +1082,7 @@ func materializeAccessCand(
 		}
 	}
 
-	var residual []prql.Expr
+	var residual []ir.Expr
 	for i, conj := range conjuncts {
 		if !best.subsumedConjs[i] {
 			residual = append(residual, conj)
@@ -1105,8 +1105,8 @@ func materializeAccessCand(
 
 func tryPlanIndexUnion(
 	scan *LogicalScan,
-	conjuncts []prql.Expr,
-	orderBy []prql.SortField,
+	conjuncts []ir.Expr,
+	orderBy []ir.SortField,
 	bestSingleScore int,
 	pctx physCtx,
 ) (PhysicalNode, bool, bool) {
@@ -1231,7 +1231,7 @@ func tryPlanIndexUnion(
 			continue
 		}
 
-		var residual []prql.Expr
+		var residual []ir.Expr
 		for j, other := range conjuncts {
 			if j == ci {
 				if !allBranchesSubsumed || !allErrorFree {
@@ -1442,7 +1442,7 @@ func resolveSimpleIndexKeys(tbl *catalog.TableDef, idx *catalog.IndexDef) ([]int
 
 func resolveIndexKeys(
 	tbl *catalog.TableDef,
-	scanCols []prql.Column,
+	scanCols []ir.Column,
 	idx *catalog.IndexDef,
 	cat *catalog.Catalog,
 ) ([]resolvedIndexKey, bool) {
@@ -1450,7 +1450,7 @@ func resolveIndexKeys(
 	for i, k := range idx.Keys {
 		if k.Expr != nil {
 			typ, _, enumID, _ := exprTypeIdentity(k.Expr, scanCols)
-			isDynamic := typ == prql.TypeUnknown
+			isDynamic := typ == ir.TypeUnknown
 			var recType record.Type
 			if !isDynamic {
 				var ok bool
@@ -1501,7 +1501,7 @@ func resolveIndexKeys(
 			}
 			out[i] = resolvedIndexKey{
 				name:     colDef.Name,
-				expr:     &prql.ColumnRef{Index: colIdx, Type: colDef.Type, EnumID: colDef.EnumID},
+				expr:     &ir.ColumnRef{Index: colIdx, Type: colDef.Type, EnumID: colDef.EnumID},
 				colIdx:   colIdx,
 				recType:  recType,
 				enumID:   colDef.EnumID,
@@ -1511,7 +1511,7 @@ func resolveIndexKeys(
 		}
 
 		// Composite subfield path (e.g. location.zip).
-		var fields []prql.Column
+		var fields []ir.Column
 		if colIdx >= 0 && colIdx < len(scanCols) && len(scanCols[colIdx].Fields) > 0 {
 			fields = scanCols[colIdx].Fields
 		} else if cat != nil && colDef.TypeName != "" {
@@ -1529,7 +1529,7 @@ func resolveIndexKeys(
 		}
 		out[i] = resolvedIndexKey{
 			name:     strings.Join(segs, "."),
-			expr:     &prql.ColumnRef{Index: colIdx, Path: fieldPath, Type: leafType, EnumID: leafEnumID},
+			expr:     &ir.ColumnRef{Index: colIdx, Path: fieldPath, Type: leafType, EnumID: leafEnumID},
 			colIdx:   colIdx,
 			path:     fieldPath,
 			recType:  recType,
@@ -1540,13 +1540,13 @@ func resolveIndexKeys(
 	return out, true
 }
 
-func resolveCompositeKeyPath(fields []prql.Column, rest []string) ([]int, prql.Type, int, bool) {
+func resolveCompositeKeyPath(fields []ir.Column, rest []string) ([]int, ir.Type, int, bool) {
 	if len(rest) == 0 {
-		return nil, prql.TypeUnknown, 0, false
+		return nil, ir.TypeUnknown, 0, false
 	}
 	path := make([]int, 0, len(rest))
 	curFields := fields
-	var leafType prql.Type
+	var leafType ir.Type
 	var leafEnumID int
 	for i, seg := range rest {
 		found := false
@@ -1565,20 +1565,20 @@ func resolveCompositeKeyPath(fields []prql.Column, rest []string) ([]int, prql.T
 			}
 		}
 		if !found {
-			return nil, prql.TypeUnknown, 0, false
+			return nil, ir.TypeUnknown, 0, false
 		}
 		if i == len(rest)-1 {
 			return path, leafType, leafEnumID, true
 		}
 	}
-	return nil, prql.TypeUnknown, 0, false
+	return nil, ir.TypeUnknown, 0, false
 }
 
-func matchClusteredPKSort(orderBy []prql.SortField, pkIdx int) (reverse, matched bool) {
+func matchClusteredPKSort(orderBy []ir.SortField, pkIdx int) (reverse, matched bool) {
 	if len(orderBy) != 1 {
 		return false, false
 	}
-	ref, ok := orderBy[0].Expr.(*prql.ColumnRef)
+	ref, ok := orderBy[0].Expr.(*ir.ColumnRef)
 	if !ok || len(ref.Path) > 0 || ref.Index != pkIdx {
 		return false, false
 	}
@@ -1586,7 +1586,7 @@ func matchClusteredPKSort(orderBy []prql.SortField, pkIdx int) (reverse, matched
 }
 
 func matchIndexSort(
-	orderBy []prql.SortField,
+	orderBy []ir.SortField,
 	keys []resolvedIndexKey,
 	exactPrefixLen int,
 	keyStates []*colBoundState,
@@ -1595,7 +1595,7 @@ func matchIndexSort(
 		return false, false
 	}
 
-	isExactKey := func(e prql.Expr) bool {
+	isExactKey := func(e ir.Expr) bool {
 		for i := 0; i < exactPrefixLen && i < len(keys); i++ {
 			if exprEqual(e, keys[i].expr) {
 				return true
@@ -1641,7 +1641,7 @@ func matchIndexSort(
 }
 
 func buildExprKeyBound(
-	conjuncts []prql.Expr,
+	conjuncts []ir.Expr,
 	key resolvedIndexKey,
 	folder ConstantFolder,
 ) (*colBoundState, int) {
@@ -1667,7 +1667,7 @@ func buildExprKeyBound(
 					continue
 				}
 				if atom.isParam {
-					if p, ok := atom.rhs.(*prql.Param); ok && p.Type != prql.TypeUnknown {
+					if p, ok := atom.rhs.(*ir.Param); ok && p.Type != ir.TypeUnknown {
 						if pt, ok := prqlTypeToRecordType(p.Type); ok && pt.KeyOrderable() {
 							if bs.recType == record.TypeNull {
 								bs.recType = pt
@@ -1715,7 +1715,7 @@ func buildExprKeyBound(
 
 func extractComparisonsForKey(
 	conjIdx int,
-	e prql.Expr,
+	e ir.Expr,
 	key resolvedIndexKey,
 	folder ConstantFolder,
 ) []predComparison {
@@ -1723,13 +1723,13 @@ func extractComparisonsForKey(
 		return nil
 	}
 	switch ex := e.(type) {
-	case *prql.Binary:
+	case *ir.Binary:
 		op, isCmp := tokenToCompareOp(ex.Op)
 		if !isCmp {
 			return nil
 		}
 		return makeKeyComparisonPair(conjIdx, op, ex.Left, ex.Right, key, folder, 1)
-	case *prql.Call:
+	case *ir.Call:
 		if tok, ok := stdBinaryOpMap[ex.Func]; ok && len(ex.Args) == 2 {
 			if op, isCmp := tokenToCompareOp(tok); isCmp {
 				return makeKeyComparisonPair(conjIdx, op, ex.Args[0].Value, ex.Args[1].Value, key, folder, 1)
@@ -1741,7 +1741,7 @@ func extractComparisonsForKey(
 			return extractStartsWithAtoms(conjIdx, key.colIdx, ex.Args[0].Value, folder, true)
 		}
 		if ex.Func == "std.in" && len(ex.Args) == 2 {
-			if rng, ok := ex.Args[0].Value.(*prql.Range); ok && exprEqual(ex.Args[1].Value, key.expr) {
+			if rng, ok := ex.Args[0].Value.(*ir.Range); ok && exprEqual(ex.Args[1].Value, key.expr) {
 				var parts []predComparison
 				reqParts := 0
 				if rng.Start != nil {
@@ -1777,7 +1777,7 @@ func extractComparisonsForKey(
 func makeKeyComparisonPair(
 	conjIdx int,
 	op valcmp.CompareOp,
-	left, right prql.Expr,
+	left, right ir.Expr,
 	key resolvedIndexKey,
 	folder ConstantFolder,
 	groupParts int,
@@ -1798,12 +1798,12 @@ func makeKeyComparisonPair(
 func buildKeySingleComparison(
 	conjIdx int,
 	op valcmp.CompareOp,
-	rhs prql.Expr,
+	rhs ir.Expr,
 	key resolvedIndexKey,
 	folder ConstantFolder,
 	groupParts int,
 ) (predComparison, bool) {
-	if _, isParam := rhs.(*prql.Param); isParam {
+	if _, isParam := rhs.(*ir.Param); isParam {
 		return predComparison{
 			conjIdx:    conjIdx,
 			colIdx:     key.colIdx,
@@ -1832,7 +1832,7 @@ func buildKeySingleComparison(
 }
 
 func buildColumnBounds(
-	conjuncts []prql.Expr,
+	conjuncts []ir.Expr,
 	metas []colMeta,
 	folder ConstantFolder,
 ) (map[int]*colBoundState, int) {
@@ -1873,25 +1873,25 @@ func buildColumnBounds(
 	return bounds, -1
 }
 
-func extractComparisons(conjIdx int, e prql.Expr, metas []colMeta, folder ConstantFolder) []predComparison {
+func extractComparisons(conjIdx int, e ir.Expr, metas []colMeta, folder ConstantFolder) []predComparison {
 	if e == nil {
 		return nil
 	}
 	switch ex := e.(type) {
-	case *prql.Binary:
+	case *ir.Binary:
 		op, isCmp := tokenToCompareOp(ex.Op)
 		if !isCmp {
 			return nil
 		}
 		return makeComparisonPair(conjIdx, op, ex.Left, ex.Right, metas, folder, 1)
-	case *prql.Call:
+	case *ir.Call:
 		if tok, ok := stdBinaryOpMap[ex.Func]; ok && len(ex.Args) == 2 {
 			if op, isCmp := tokenToCompareOp(tok); isCmp {
 				return makeComparisonPair(conjIdx, op, ex.Args[0].Value, ex.Args[1].Value, metas, folder, 1)
 			}
 		}
 		if ex.Func == "std.text.starts_with" && len(ex.Args) == 2 {
-			if ref, ok := ex.Args[1].Value.(*prql.ColumnRef); ok && len(ref.Path) == 0 &&
+			if ref, ok := ex.Args[1].Value.(*ir.ColumnRef); ok && len(ref.Path) == 0 &&
 				ref.Index >= 0 && ref.Index < len(metas) {
 				if rt, ok := prqlTypeToRecordType(metas[ref.Index].typ); ok && rt == record.TypeText {
 					return extractStartsWithAtoms(conjIdx, ref.Index, ex.Args[0].Value, folder, true)
@@ -1899,8 +1899,8 @@ func extractComparisons(conjIdx int, e prql.Expr, metas []colMeta, folder Consta
 			}
 		}
 		if ex.Func == "std.in" && len(ex.Args) == 2 {
-			if rng, ok := ex.Args[0].Value.(*prql.Range); ok {
-				if ref, ok := ex.Args[1].Value.(*prql.ColumnRef); ok && len(ref.Path) == 0 {
+			if rng, ok := ex.Args[0].Value.(*ir.Range); ok {
+				if ref, ok := ex.Args[1].Value.(*ir.ColumnRef); ok && len(ref.Path) == 0 {
 					var parts []predComparison
 					reqParts := 0
 					if rng.Start != nil {
@@ -1955,7 +1955,7 @@ func nextUTF8Prefix(prefix string) (string, bool) {
 
 func extractStartsWithAtoms(
 	conjIdx, colIdx int,
-	prefixExpr prql.Expr,
+	prefixExpr ir.Expr,
 	folder ConstantFolder,
 	allowSubsumable bool,
 ) []predComparison {
@@ -1996,17 +1996,17 @@ func extractStartsWithAtoms(
 func makeComparisonPair(
 	conjIdx int,
 	op valcmp.CompareOp,
-	left, right prql.Expr,
+	left, right ir.Expr,
 	metas []colMeta,
 	folder ConstantFolder,
 	groupParts int,
 ) []predComparison {
-	if ref, ok := left.(*prql.ColumnRef); ok && len(ref.Path) == 0 {
+	if ref, ok := left.(*ir.ColumnRef); ok && len(ref.Path) == 0 {
 		if cmp, ok := buildSingleComparison(conjIdx, ref.Index, op, right, metas, folder, groupParts); ok {
 			return []predComparison{cmp}
 		}
 	}
-	if ref, ok := right.(*prql.ColumnRef); ok && len(ref.Path) == 0 {
+	if ref, ok := right.(*ir.ColumnRef); ok && len(ref.Path) == 0 {
 		if cmp, ok := buildSingleComparison(
 			conjIdx,
 			ref.Index,
@@ -2025,7 +2025,7 @@ func makeComparisonPair(
 func buildSingleComparison(
 	conjIdx, colIdx int,
 	op valcmp.CompareOp,
-	rhs prql.Expr,
+	rhs ir.Expr,
 	metas []colMeta,
 	folder ConstantFolder,
 	groupParts int,
@@ -2033,7 +2033,7 @@ func buildSingleComparison(
 	if colIdx < 0 || colIdx >= len(metas) {
 		return predComparison{}, false
 	}
-	if _, isParam := rhs.(*prql.Param); isParam {
+	if _, isParam := rhs.(*ir.Param); isParam {
 		return predComparison{
 			conjIdx:    conjIdx,
 			colIdx:     colIdx,
@@ -2397,10 +2397,10 @@ func pruneAndReindex(node PhysicalNode, needed []bool) (PhysicalNode, []int) {
 
 	case *PhysicalIndexUnion:
 		keptCols, projOrdinals, colMap := pruneScanCols(n.Columns, n.ProjectedCols, needed)
-		rkCols := []prql.Column{{
+		rkCols := []ir.Column{{
 			Name:     rowKeyColName,
 			Segments: []string{rowKeyColName},
-			Type:     prql.TypeInt,
+			Type:     ir.TypeInt,
 		}}
 		rkProj := []uint16{RowKeyColumn}
 		newBranches := make([]PhysicalNode, len(n.Branches))
@@ -2440,9 +2440,9 @@ func pruneAndReindex(node PhysicalNode, needed []bool) (PhysicalNode, []int) {
 
 	case *PhysicalValues:
 		keptCols, projOrdinals, colMap := pruneScanCols(n.Columns, n.ProjectedCols, needed)
-		newRows := make([][]prql.Expr, len(n.Rows))
+		newRows := make([][]ir.Expr, len(n.Rows))
 		for ri, row := range n.Rows {
-			prunedRow := make([]prql.Expr, len(projOrdinals))
+			prunedRow := make([]ir.Expr, len(projOrdinals))
 			for ci, origOrd := range projOrdinals {
 				if int(origOrd) < len(row) {
 					prunedRow[ci] = row[origOrd]
@@ -2475,9 +2475,9 @@ func pruneAndReindex(node PhysicalNode, needed []bool) (PhysicalNode, []int) {
 			collectExprColRefs(sf.Expr, childNeed)
 		}
 		newIn, childMap := pruneAndReindex(n.Input, childNeed)
-		newOrder := make([]prql.SortField, len(n.OrderBy))
+		newOrder := make([]ir.SortField, len(n.OrderBy))
 		for i, sf := range n.OrderBy {
-			newOrder[i] = prql.SortField{
+			newOrder[i] = ir.SortField{
 				Expr: remapExprCols(sf.Expr, childMap),
 				Desc: sf.Desc,
 			}
@@ -2495,9 +2495,9 @@ func pruneAndReindex(node PhysicalNode, needed []bool) (PhysicalNode, []int) {
 			collectExprColRefs(sf.Expr, childNeed)
 		}
 		newIn, childMap := pruneAndReindex(n.Input, childNeed)
-		newOrder := make([]prql.SortField, len(n.OrderBy))
+		newOrder := make([]ir.SortField, len(n.OrderBy))
 		for i, sf := range n.OrderBy {
-			newOrder[i] = prql.SortField{
+			newOrder[i] = ir.SortField{
 				Expr: remapExprCols(sf.Expr, childMap),
 				Desc: sf.Desc,
 			}
@@ -2535,8 +2535,8 @@ func pruneAndReindex(node PhysicalNode, needed []bool) (PhysicalNode, []int) {
 		for i := range outMap {
 			outMap[i] = -1
 		}
-		var outCols []prql.Column
-		var outExprs []prql.Expr
+		var outCols []ir.Column
+		var outExprs []ir.Expr
 		var outNames []string
 		for i := range n.Columns {
 			if i < len(needed) && !needed[i] {
@@ -2599,12 +2599,12 @@ func pruneAndReindex(node PhysicalNode, needed []bool) (PhysicalNode, []int) {
 	}
 }
 
-func pruneScanCols(cols []prql.Column, origProj []uint16, needed []bool) ([]prql.Column, []uint16, []int) {
+func pruneScanCols(cols []ir.Column, origProj []uint16, needed []bool) ([]ir.Column, []uint16, []int) {
 	colMap := make([]int, len(cols))
 	for i := range colMap {
 		colMap[i] = -1
 	}
-	keptCols := make([]prql.Column, 0, len(cols))
+	keptCols := make([]ir.Column, 0, len(cols))
 	projOrdinals := make([]uint16, 0, len(cols))
 	for i, c := range cols {
 		if i < len(needed) && !needed[i] {
@@ -2635,7 +2635,7 @@ func isIdentityProject(p *PhysicalProject) bool {
 		return false
 	}
 	for i, e := range p.Exprs {
-		ref, ok := e.(*prql.ColumnRef)
+		ref, ok := e.(*ir.ColumnRef)
 		if !ok || len(ref.Path) > 0 || ref.Index != i {
 			return false
 		}
@@ -2646,10 +2646,10 @@ func isIdentityProject(p *PhysicalProject) bool {
 	return true
 }
 
-func isFixedWidthPRQLType(t prql.Type) bool {
+func isFixedWidthPRQLType(t ir.Type) bool {
 	switch t {
-	case prql.TypeBool, prql.TypeInt, prql.TypeFloat,
-		prql.TypeDate, prql.TypeTime, prql.TypeTimestamp, prql.TypeUUID, prql.TypeEnum:
+	case ir.TypeBool, ir.TypeInt, ir.TypeFloat,
+		ir.TypeDate, ir.TypeTime, ir.TypeTimestamp, ir.TypeUUID, ir.TypeEnum:
 		return true
 	default:
 		return false
@@ -2680,9 +2680,9 @@ func candIsCovering(
 	idx *catalog.IndexDef,
 	scan *LogicalScan,
 	upstreamNeed []bool,
-	conjuncts []prql.Expr,
+	conjuncts []ir.Expr,
 	subsumed map[int]bool,
-	orderBy []prql.SortField,
+	orderBy []ir.SortField,
 	sortMatches bool,
 ) bool {
 	if len(upstreamNeed) != len(scan.Columns) {
@@ -2714,17 +2714,17 @@ func filterProjectedCols(origProj []uint16, needed []bool) []uint16 {
 	return out
 }
 
-func isLosslessIndexKeyType(t prql.Type) bool {
+func isLosslessIndexKeyType(t ir.Type) bool {
 	switch t {
-	case prql.TypeBool,
-		prql.TypeInt,
-		prql.TypeText,
-		prql.TypeBlob,
-		prql.TypeDate,
-		prql.TypeTime,
-		prql.TypeTimestamp,
-		prql.TypeUUID,
-		prql.TypeEnum:
+	case ir.TypeBool,
+		ir.TypeInt,
+		ir.TypeText,
+		ir.TypeBlob,
+		ir.TypeDate,
+		ir.TypeTime,
+		ir.TypeTimestamp,
+		ir.TypeUUID,
+		ir.TypeEnum:
 		return true
 	default:
 		return false
@@ -2755,7 +2755,7 @@ func isIndexCovering(tbl *catalog.TableDef, idx *catalog.IndexDef, projCols []ui
 			return false
 		}
 		col := tbl.Columns[ord]
-		if tbl.ClusteredPK && len(tbl.PKColumns) == 1 && col.Type == prql.TypeInt &&
+		if tbl.ClusteredPK && len(tbl.PKColumns) == 1 && col.Type == ir.TypeInt &&
 			strings.EqualFold(col.Name, tbl.PKColumns[0]) {
 			continue
 		}
@@ -2875,7 +2875,7 @@ func collectLogicalScanNeededRec(node LogicalNode, needed []bool, out map[*Logic
 		leftNeed := make([]bool, lLen)
 		rightNeed := make([]bool, rLen)
 		copy(leftNeed, needed[:min(len(needed), lLen)])
-		if n.Side != prql.JoinSemi && n.Side != prql.JoinAnti {
+		if n.Side != ir.JoinSemi && n.Side != ir.JoinAnti {
 			for i := 0; i < rLen && lLen+i < len(needed); i++ {
 				rightNeed[i] = needed[lLen+i]
 			}

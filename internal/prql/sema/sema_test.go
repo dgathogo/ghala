@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 	"ghala.dev/internal/prql/token"
 )
 
@@ -48,7 +48,7 @@ func usersProvider() fakeProvider {
 
 func resolve(t *testing.T, query string) *ir.Pipeline {
 	t.Helper()
-	stmt, err := parser.ParsePipeline(query)
+	stmt, err := syntax.ParsePipeline(query)
 	if err != nil {
 		t.Fatalf("parse %q: %v", query, err)
 	}
@@ -70,7 +70,7 @@ func TestResolveSubquery(t *testing.T) {
 }
 
 func TestResolveRelationLiteral(t *testing.T) {
-	stmt, err := parser.ParsePipeline(`from [{a = 1, b = "x"}, {a = 2, b = "y"}] | select { a }`)
+	stmt, err := syntax.ParsePipeline(`from [{a = 1, b = "x"}, {a = 2, b = "y"}] | select { a }`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestResolveRelationLiteral(t *testing.T) {
 	}
 
 	// Rows must share the schema.
-	bad, err := parser.ParsePipeline(`from [{a = 1}, {b = 2}]`)
+	bad, err := syntax.ParsePipeline(`from [{a = 1}, {b = 2}]`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestResolveFromAlias(t *testing.T) {
 	}
 
 	// Once aliased, the original table name is not addressable.
-	stmt, err := parser.ParsePipeline(`from u = users | select { users.id }`)
+	stmt, err := syntax.ParsePipeline(`from u = users | select { users.id }`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestResolveCompositePath(t *testing.T) {
 }
 
 func TestResolveColumnNotFound(t *testing.T) {
-	stmt, err := parser.ParsePipeline(`from users | select { nope }`)
+	stmt, err := syntax.ParsePipeline(`from users | select { nope }`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -239,7 +239,7 @@ func TestResolveAmbiguousColumn(t *testing.T) {
 		{Name: "x", Type: ir.TypeInt},
 		{Name: "x", Type: ir.TypeInt},
 	}}
-	stmt, err := parser.ParsePipeline(`from t | select { x }`)
+	stmt, err := syntax.ParsePipeline(`from t | select { x }`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -341,7 +341,7 @@ func TestResolveJoinSelfEquality(t *testing.T) {
 		"a": {{Name: "id", Type: ir.TypeInt}, {Name: "x", Type: ir.TypeText}},
 		"b": {{Name: "id", Type: ir.TypeInt}, {Name: "y", Type: ir.TypeText}},
 	}
-	stmt, err := parser.ParsePipeline(`from a | join b (==id)`)
+	stmt, err := syntax.ParsePipeline(`from a | join b (==id)`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -406,7 +406,7 @@ func TestResolveJoinThisThat(t *testing.T) {
 }
 
 func TestResolveThatOutsideJoin(t *testing.T) {
-	stmt, err := parser.ParsePipeline(`from users | filter that.id == 1`)
+	stmt, err := syntax.ParsePipeline(`from users | filter that.id == 1`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -451,7 +451,7 @@ func TestResolveBareThatInJoin(t *testing.T) {
 }
 
 func TestResolveBareThatOutsideJoin(t *testing.T) {
-	stmt, err := parser.ParsePipeline(`from users | filter this == that`)
+	stmt, err := syntax.ParsePipeline(`from users | filter this == that`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -512,7 +512,7 @@ func TestResolveNilInputs(t *testing.T) {
 	if _, err := Resolve(nil, usersProvider()); err == nil {
 		t.Fatal("expected an error for a nil pipeline")
 	}
-	stmt, err := parser.ParsePipeline(`from users`)
+	stmt, err := syntax.ParsePipeline(`from users`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -522,7 +522,7 @@ func TestResolveNilInputs(t *testing.T) {
 }
 
 func TestResolveSelectUnnamedExpr(t *testing.T) {
-	stmt, err := parser.ParsePipeline(`from users | select { 1 }`)
+	stmt, err := syntax.ParsePipeline(`from users | select { 1 }`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -546,7 +546,7 @@ func TestResolveNumberLiterals(t *testing.T) {
 		{"1.000_000_1", 1.0000001, ir.TypeFloat},
 	}
 	for _, tt := range tests {
-		e, err := parser.ParseExpr(tt.expr)
+		e, err := syntax.ParseExpr(tt.expr)
 		if err != nil {
 			t.Fatalf("parse %q: %v", tt.expr, err)
 		}
@@ -561,7 +561,7 @@ func TestResolveNumberLiterals(t *testing.T) {
 	}
 
 	// A radix prefix with an out-of-range digit is rejected.
-	e, err := parser.ParseExpr("0b12")
+	e, err := syntax.ParseExpr("0b12")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -574,7 +574,7 @@ func TestResolveExprCompositeAndRange(t *testing.T) {
 	cols := usersProvider()["users"]
 	resolve := func(expr string) ir.Expr {
 		t.Helper()
-		e, err := parser.ParseExpr(expr)
+		e, err := syntax.ParseExpr(expr)
 		if err != nil {
 			t.Fatalf("parse %q: %v", expr, err)
 		}
@@ -604,7 +604,7 @@ func TestResolveExprCompositeAndRange(t *testing.T) {
 
 	// Errors propagate out of nested expressions.
 	for _, expr := range []string{`f"{nope}"`, `[nope]`, `{a = nope}`, `nope..1`, `1..nope`, `in [1] nope`} {
-		e, err := parser.ParseExpr(expr)
+		e, err := syntax.ParseExpr(expr)
 		if err != nil {
 			t.Fatalf("parse %q: %v", expr, err)
 		}
@@ -619,7 +619,7 @@ func TestResolveDeepDottedPath(t *testing.T) {
 	// the reported name must still be the full dotted path.
 	cols := usersProvider()["users"]
 	const path = "a.b.c.d.e.f.g.h.i.j"
-	e, err := parser.ParseExpr(path)
+	e, err := syntax.ParseExpr(path)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -643,7 +643,7 @@ func TestResolveBinaryTypes(t *testing.T) {
 		{"'a' ~= 'b'", ir.TypeBool},
 	}
 	for _, tt := range tests {
-		e, err := parser.ParseExpr(tt.expr)
+		e, err := syntax.ParseExpr(tt.expr)
 		if err != nil {
 			t.Fatalf("parse %q: %v", tt.expr, err)
 		}
@@ -679,7 +679,7 @@ func TestResolveExprLiteralsAndTypes(t *testing.T) {
 		{"$1", ir.TypeUnknown},
 	}
 	for _, tt := range tests {
-		e, err := parser.ParseExpr(tt.expr)
+		e, err := syntax.ParseExpr(tt.expr)
 		if err != nil {
 			t.Fatalf("parse %q: %v", tt.expr, err)
 		}
@@ -740,7 +740,7 @@ func TestResolveTakeErrors(t *testing.T) {
 		"from users | take 5.5",
 		"from users | take ..",
 	} {
-		stmt, err := parser.ParsePipeline(query)
+		stmt, err := syntax.ParsePipeline(query)
 		if err != nil {
 			t.Fatalf("parse %q: %v", query, err)
 		}
@@ -751,7 +751,7 @@ func TestResolveTakeErrors(t *testing.T) {
 }
 
 func TestResolveUnknownFunction(t *testing.T) {
-	stmt, err := parser.ParsePipeline(`from users | foobar something`)
+	stmt, err := syntax.ParsePipeline(`from users | foobar something`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -767,7 +767,7 @@ func TestResolveUnimplementedTransforms(t *testing.T) {
 		`from users | window (take 1)`,
 		`from users | loop (take 1)`,
 	} {
-		stmt, err := parser.ParsePipeline(query)
+		stmt, err := syntax.ParsePipeline(query)
 		if err != nil {
 			t.Fatalf("parse %q: %v", query, err)
 		}
@@ -780,7 +780,7 @@ func TestResolveUnimplementedTransforms(t *testing.T) {
 
 func TestResolvePipelineMustStartWithFrom(t *testing.T) {
 	for _, query := range []string{`filter id == 1`, `users`} {
-		stmt, err := parser.ParsePipeline(query)
+		stmt, err := syntax.ParsePipeline(query)
 		if err != nil {
 			t.Fatalf("parse %q: %v", query, err)
 		}
@@ -808,7 +808,7 @@ func TestResolveFromArgErrors(t *testing.T) {
 		`from k:users`,
 		`from (1 + 2)`,
 	} {
-		stmt, err := parser.ParsePipeline(query)
+		stmt, err := syntax.ParsePipeline(query)
 		if err != nil {
 			t.Fatalf("parse %q: %v", query, err)
 		}
@@ -850,7 +850,7 @@ func TestResolveSelectExcludeErrors(t *testing.T) {
 		`from users | select !id`,
 		`from users | select !{x = id}`,
 	} {
-		stmt, err := parser.ParsePipeline(query)
+		stmt, err := syntax.ParsePipeline(query)
 		if err != nil {
 			t.Fatalf("parse %q: %v", query, err)
 		}
@@ -907,7 +907,7 @@ func TestImplementedTransformsResolve(t *testing.T) {
 		`from users | take 1`,
 		`from users | join profiles (id == profiles.user_id)`,
 	} {
-		stmt, err := parser.ParsePipeline(query)
+		stmt, err := syntax.ParsePipeline(query)
 		if err != nil {
 			t.Fatalf("parse %q: %v", query, err)
 		}
@@ -923,7 +923,7 @@ func TestResolveUnimplementedFunction(t *testing.T) {
 		`from users | derive { r = tuple_reverse name }`,
 		`from users | derive { x = as int }`,
 	} {
-		stmt, err := parser.ParsePipeline(query)
+		stmt, err := syntax.ParsePipeline(query)
 		if err != nil {
 			t.Fatalf("parse %q: %v", query, err)
 		}
@@ -945,7 +945,7 @@ func TestResolveDateNow(t *testing.T) {
 		t.Fatalf("assignment = %#v, want a std.date.now call of type timestamp", d.Assignments[0].Value)
 	}
 
-	stmt, err := parser.ParsePipeline(`from users | derive { at = date.now 1 }`)
+	stmt, err := syntax.ParsePipeline(`from users | derive { at = date.now 1 }`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -955,7 +955,7 @@ func TestResolveDateNow(t *testing.T) {
 }
 
 func TestResolveTransformAsValue(t *testing.T) {
-	stmt, err := parser.ParsePipeline(`from users | derive { x = filter id }`)
+	stmt, err := syntax.ParsePipeline(`from users | derive { x = filter id }`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -966,7 +966,7 @@ func TestResolveTransformAsValue(t *testing.T) {
 }
 
 func TestResolveScalarAsTransform(t *testing.T) {
-	stmt, err := parser.ParsePipeline(`from users | sum id`)
+	stmt, err := syntax.ParsePipeline(`from users | sum id`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -977,7 +977,7 @@ func TestResolveScalarAsTransform(t *testing.T) {
 }
 
 func TestLowerLetRelationNilProvider(t *testing.T) {
-	stmts, err := parser.ParseStatements("let a = (from users | filter id == 1)")
+	stmts, err := syntax.ParseStatements("let a = (from users | filter id == 1)")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

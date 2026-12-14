@@ -13,7 +13,7 @@ import (
 	"ghala.dev/internal/jsonb"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/valcmp"
 )
@@ -62,7 +62,7 @@ type compiledAggSpec struct {
 	argEval *ExprEvaluator
 	outType ColumnType
 	enumID  int
-	prqlCol prql.Column
+	prqlCol ir.Column
 	fnName  string
 }
 
@@ -504,14 +504,14 @@ func (s *aggState) release(mem memTracker) {
 // Compilation Helpers for Aggregate & PostExprs
 // ---------------------------------------------------------------------------
 
-func exprIsDynamic(e prql.Expr, schema []prql.Column) bool {
-	ref, ok := e.(*prql.ColumnRef)
+func exprIsDynamic(e ir.Expr, schema []ir.Column) bool {
+	ref, ok := e.(*ir.ColumnRef)
 	if !ok || ref.Index < 0 || ref.Index >= len(schema) {
 		return false
 	}
 	col := schema[ref.Index]
 	for _, fid := range ref.Path {
-		var found *prql.Column
+		var found *ir.Column
 		for i := range col.Fields {
 			if col.Fields[i].FieldID == fid {
 				found = &col.Fields[i]
@@ -523,17 +523,17 @@ func exprIsDynamic(e prql.Expr, schema []prql.Column) bool {
 		}
 		col = *found
 	}
-	return col.Type == prql.TypeUnknown || col.Type == prql.TypeNull
+	return col.Type == ir.TypeUnknown || col.Type == ir.TypeNull
 }
 
 func compileAggSpecs(
 	aggs []plan.AggregateCall,
 	inTypes []ColumnType,
-	inPRQL []prql.Column,
-) ([]compiledAggSpec, []ColumnType, []prql.Column, error) {
+	inPRQL []ir.Column,
+) ([]compiledAggSpec, []ColumnType, []ir.Column, error) {
 	specs := make([]compiledAggSpec, len(aggs))
 	outTypes := make([]ColumnType, len(aggs))
-	prqlCols := make([]prql.Column, len(aggs))
+	prqlCols := make([]ir.Column, len(aggs))
 
 	for i, a := range aggs {
 		var (
@@ -558,7 +558,7 @@ func compileAggSpecs(
 			}
 			if len(a.Args) == 0 {
 				kind = aggCountAll
-			} else if _, isRow := a.Args[0].Value.(*prql.RowRef); isRow {
+			} else if _, isRow := a.Args[0].Value.(*ir.RowRef); isRow {
 				kind = aggCountAll
 			} else {
 				if err := compileSingleArg(); err != nil {
@@ -581,7 +581,7 @@ func compileAggSpecs(
 				return nil, nil, nil, err
 			}
 			argT := argEval.OutputType()
-			if argT.Type == record.TypeInt && a.Type != prql.TypeFloat {
+			if argT.Type == record.TypeInt && a.Type != ir.TypeFloat {
 				kind = aggSumInt
 				outT = ColumnType{Type: record.TypeInt, Nullable: true}
 			} else {
@@ -656,7 +656,7 @@ func compileAggSpecs(
 			argEval: argEval,
 			outType: outT,
 			enumID:  enumID,
-			prqlCol: prql.Column{
+			prqlCol: ir.Column{
 				Name:     a.Name,
 				Segments: slices.Clone(a.Segments),
 				Type:     a.Type,
@@ -674,11 +674,11 @@ func compileAggSpecs(
 }
 
 func compilePostExprs(
-	postExprs []prql.Expr,
-	outputCols []prql.Column,
+	postExprs []ir.Expr,
+	outputCols []ir.Column,
 	intermTypes []ColumnType,
-	intermPRQL []prql.Column,
-) ([]*ExprEvaluator, []ColumnType, []prql.Column, error) {
+	intermPRQL []ir.Column,
+) ([]*ExprEvaluator, []ColumnType, []ir.Column, error) {
 	if len(postExprs) != len(outputCols) {
 		return nil, nil, nil, fmt.Errorf(
 			"%w: aggregate post-expression count %d != output column count %d",
@@ -792,23 +792,23 @@ type compiledSimpleAgg struct {
 	input          compiledNode
 	aggs           []compiledAggSpec
 	aggTypes       []ColumnType
-	intermPRQL     []prql.Column
-	inPRQLCols     []prql.Column
+	intermPRQL     []ir.Column
+	inPRQLCols     []ir.Column
 	postEvals      []*ExprEvaluator
 	outSchema      []ColumnType
-	prqlCols       []prql.Column
+	prqlCols       []ir.Column
 	countKind      countCellsKind
 	countRoot      page.ID
 	directCountOut bool
 	explainStr     string
 }
 
-func isIdentityAggPostExprs(postExprs []prql.Expr, numAggs int) bool {
+func isIdentityAggPostExprs(postExprs []ir.Expr, numAggs int) bool {
 	if len(postExprs) != numAggs {
 		return false
 	}
 	for i, e := range postExprs {
-		ref, ok := e.(*prql.ColumnRef)
+		ref, ok := e.(*ir.ColumnRef)
 		if !ok || len(ref.Path) != 0 || ref.Index != i {
 			return false
 		}
@@ -879,8 +879,8 @@ func compileSimpleAggregateNode(n *plan.PhysicalSimpleAggregate) (*compiledSimpl
 	}, nil
 }
 
-func (c *compiledSimpleAgg) schema() []ColumnType      { return c.outSchema }
-func (c *compiledSimpleAgg) prqlSchema() []prql.Column { return c.prqlCols }
+func (c *compiledSimpleAgg) schema() []ColumnType    { return c.outSchema }
+func (c *compiledSimpleAgg) prqlSchema() []ir.Column { return c.prqlCols }
 func (c *compiledSimpleAgg) instantiate(env *execEnv, params Params) (Operator, error) {
 	child, err := c.input.instantiate(env, params)
 	if err != nil {
@@ -1152,11 +1152,11 @@ type compiledHashAgg struct {
 	keyEnumIDs []int
 	aggs       []compiledAggSpec
 	aggTypes   []ColumnType
-	intermPRQL []prql.Column
-	inPRQLCols []prql.Column
+	intermPRQL []ir.Column
+	inPRQLCols []ir.Column
 	postEvals  []*ExprEvaluator
 	outSchema  []ColumnType
-	prqlCols   []prql.Column
+	prqlCols   []ir.Column
 	explainStr string
 }
 
@@ -1177,7 +1177,7 @@ func compileHashAggregateNode(n *plan.PhysicalHashAggregate) (*compiledHashAgg, 
 	keyEvals := make([]*ExprEvaluator, len(n.GroupKeys))
 	keyTypes := make([]ColumnType, len(n.GroupKeys))
 	keyEnumIDs := make([]int, len(n.GroupKeys))
-	keyPRQL := make([]prql.Column, len(n.GroupKeys))
+	keyPRQL := make([]ir.Column, len(n.GroupKeys))
 	for i, k := range n.GroupKeys {
 		ev, err := NewExprEvaluator(k.Value, inTypes, inPRQL)
 		if err != nil {
@@ -1191,10 +1191,10 @@ func compileHashAggregateNode(n *plan.PhysicalHashAggregate) (*compiledHashAgg, 
 		}
 		keyTypes[i] = kt
 		keyEnumIDs[i] = kt.EnumID
-		keyPRQL[i] = prql.Column{
+		keyPRQL[i] = ir.Column{
 			Name:     k.Name,
 			Segments: slices.Clone(k.Segments),
-			Type:     prql.TypeUnknown,
+			Type:     ir.TypeUnknown,
 			EnumID:   kt.EnumID,
 		}
 	}
@@ -1207,7 +1207,7 @@ func compileHashAggregateNode(n *plan.PhysicalHashAggregate) (*compiledHashAgg, 
 	intermTypes := make([]ColumnType, 0, len(keyTypes)+len(aggTypes))
 	intermTypes = append(intermTypes, keyTypes...)
 	intermTypes = append(intermTypes, aggTypes...)
-	intermPRQL := make([]prql.Column, 0, len(keyPRQL)+len(aggPRQL))
+	intermPRQL := make([]ir.Column, 0, len(keyPRQL)+len(aggPRQL))
 	intermPRQL = append(intermPRQL, keyPRQL...)
 	intermPRQL = append(intermPRQL, aggPRQL...)
 
@@ -1232,8 +1232,8 @@ func compileHashAggregateNode(n *plan.PhysicalHashAggregate) (*compiledHashAgg, 
 	}, nil
 }
 
-func (c *compiledHashAgg) schema() []ColumnType      { return c.outSchema }
-func (c *compiledHashAgg) prqlSchema() []prql.Column { return c.prqlCols }
+func (c *compiledHashAgg) schema() []ColumnType    { return c.outSchema }
+func (c *compiledHashAgg) prqlSchema() []ir.Column { return c.prqlCols }
 func (c *compiledHashAgg) instantiate(env *execEnv, params Params) (Operator, error) {
 	child, err := c.input.instantiate(env, params)
 	if err != nil {

@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // Contract tests for a column-level CHECK constraint at lowering time: the
@@ -14,7 +14,7 @@ import (
 
 func lowerCreateTableStmt(t *testing.T, query string) (*ir.CreateTableStmt, error) {
 	t.Helper()
-	stmt, err := parser.ParseStatement(query)
+	stmt, err := syntax.ParseStatement(query)
 	if err != nil {
 		t.Fatalf("parse %q: %v", query, err)
 	}

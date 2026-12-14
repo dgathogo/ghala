@@ -12,7 +12,7 @@ import (
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/valcmp"
@@ -29,7 +29,7 @@ type insertTargetMapping struct {
 
 func executeInsertWithPlan(
 	st *execState,
-	s *prql.InsertStmt,
+	s *ir.InsertStmt,
 	ci *compiledInsert,
 ) (exec.Operator, ExecResult, error) {
 	cat := st.sctx.WCat.Current()
@@ -219,13 +219,13 @@ func buildSourceMappings(tbl *catalog.TableDef, cols []string, colSegs [][]strin
 }
 
 type resolvedConflict struct {
-	clause       *prql.ConflictClause
+	clause       *ir.ConflictClause
 	targetIsPK   bool
 	targetIndex  *catalog.IndexDef
 	hasTargetDef bool
 }
 
-func resolveConflictSpec(tbl *catalog.TableDef, cc *prql.ConflictClause) (*resolvedConflict, error) {
+func resolveConflictSpec(tbl *catalog.TableDef, cc *ir.ConflictClause) (*resolvedConflict, error) {
 	targets := cc.Targets
 	if len(targets) == 0 {
 		if !cc.DoNothing {
@@ -305,15 +305,15 @@ func segmentsEqualFold(a, b []string) bool {
 func insertOneRowWithPlan(
 	st *execState,
 	tbl *catalog.TableDef,
-	tablePRQL []prql.Column,
+	tablePRQL []ir.Column,
 	mappings []insertTargetMapping,
-	exprRow []prql.Expr,
+	exprRow []ir.Expr,
 	rowEvals []*exec.ExprEvaluator,
 	defaultEvals []*exec.ExprEvaluator,
 	valRow []record.Value,
 	conflict *resolvedConflict,
 	ci *compiledInsert,
-	retAssigns []prql.Assignment,
+	retAssigns []ir.Assignment,
 	retBuilder *returningBuilder,
 	res *ExecResult,
 ) error {
@@ -499,13 +499,13 @@ func handleInsertConflictWithPlan(
 	st *execState,
 	cat *catalog.Catalog,
 	tbl *catalog.TableDef,
-	tablePRQL []prql.Column,
+	tablePRQL []ir.Column,
 	tblBT btree.Table,
 	proposedRK int64,
 	plainVals []record.Value,
 	conflict *resolvedConflict,
 	ci *compiledInsert,
-	retAssigns []prql.Assignment,
+	retAssigns []ir.Assignment,
 	retBuilder *returningBuilder,
 	res *ExecResult,
 ) (bool, error) {
@@ -596,7 +596,7 @@ func handleInsertConflictWithPlan(
 		return false, err
 	}
 
-	refExprs := make([]prql.Expr, 0, len(conflict.clause.Assignments)+1)
+	refExprs := make([]ir.Expr, 0, len(conflict.clause.Assignments)+1)
 	if conflict.clause.Filter != nil {
 		refExprs = append(refExprs, conflict.clause.Filter)
 	}
@@ -699,7 +699,7 @@ type dmlSpoolTarget struct {
 
 func executeUpdateWithPlan(
 	st *execState,
-	s *prql.UpdateStmt,
+	s *ir.UpdateStmt,
 	cu *compiledUpdate,
 ) (exec.Operator, ExecResult, error) {
 	cat := st.sctx.WCat.Current()
@@ -712,7 +712,7 @@ func executeUpdateWithPlan(
 		origins          []targetColOrigin
 		needPipelineVals bool
 		spoolPlan        *exec.CompiledPlan
-		assignExprs      []prql.Expr
+		assignExprs      []ir.Expr
 		affectedIndexes  []bool
 		pointLookup      *dmlPointLookup
 	)
@@ -727,7 +727,7 @@ func executeUpdateWithPlan(
 	} else {
 		origins = tracePipelineTargetOrigins(tbl, s.Pipeline)
 		needPipelineVals = pipelineHasSelectOrDerive(s.Pipeline) || pipelineHasComplexOps(s.Pipeline)
-		assignExprs = make([]prql.Expr, len(s.Assignments))
+		assignExprs = make([]ir.Expr, len(s.Assignments))
 		assignCols := make([]int, len(s.Assignments))
 		for i, a := range s.Assignments {
 			assignExprs[i] = a.Value
@@ -802,7 +802,7 @@ func executeUpdateWithPlan(
 		}
 
 		var evalVals []record.Value
-		var evalSchema []prql.Column
+		var evalSchema []ir.Column
 		if tgt.pipelineRow != nil {
 			evalVals = tgt.pipelineRow
 			evalSchema = s.Pipeline.Columns
@@ -868,14 +868,14 @@ func applyRowUpdate(
 	st *execState,
 	cat *catalog.Catalog,
 	tbl *catalog.TableDef,
-	tablePRQL []prql.Column,
+	tablePRQL []ir.Column,
 	tblBT btree.Table,
 	oldRowKey int64,
 	oldRowBytes []byte,
 	oldRawVals, newVals []record.Value,
 	affectedIndexes []bool,
-	returningAssigns []prql.Assignment,
-	pipeCols []prql.Column,
+	returningAssigns []ir.Assignment,
+	pipeCols []ir.Column,
 	origins []targetColOrigin,
 	pipelineRow []record.Value,
 	retBuilder *returningBuilder,
@@ -1032,7 +1032,7 @@ func applyRowUpdate(
 
 func executeDeleteWithPlan(
 	st *execState,
-	s *prql.DeleteStmt,
+	s *ir.DeleteStmt,
 	cd *compiledDelete,
 ) (exec.Operator, ExecResult, error) {
 	cat := st.sctx.WCat.Current()
@@ -1134,11 +1134,11 @@ func deleteOneTableRow(
 	st *execState,
 	cat *catalog.Catalog,
 	tbl *catalog.TableDef,
-	tablePRQL []prql.Column,
+	tablePRQL []ir.Column,
 	tblBT btree.Table,
 	rowKey int64,
-	returningAssigns []prql.Assignment,
-	pipeCols []prql.Column,
+	returningAssigns []ir.Assignment,
+	pipeCols []ir.Column,
 	origins []targetColOrigin,
 	pipelineRow []record.Value,
 	retBuilder *returningBuilder,
@@ -1290,26 +1290,26 @@ type dmlPointLookup struct {
 	recType      record.Type
 	clusteredPK  bool
 	uniqueIdxPos int
-	param        *prql.Param
-	lit          *prql.Literal
+	param        *ir.Param
+	lit          *ir.Literal
 }
 
-func matchPointLookup(tbl *catalog.TableDef, p *prql.Pipeline) *dmlPointLookup {
+func matchPointLookup(tbl *catalog.TableDef, p *ir.Pipeline) *dmlPointLookup {
 	if tbl == nil || p == nil || p.Relation != nil || p.Subquery != nil || len(p.Transforms) != 1 {
 		return nil
 	}
-	flt, ok := p.Transforms[0].(*prql.Filter)
+	flt, ok := p.Transforms[0].(*ir.Filter)
 	if !ok || flt.Predicate == nil {
 		return nil
 	}
-	var left, right prql.Expr
+	var left, right ir.Expr
 	switch ex := flt.Predicate.(type) {
-	case *prql.Binary:
+	case *ir.Binary:
 		if ex.Op != token.TokenEq {
 			return nil
 		}
 		left, right = ex.Left, ex.Right
-	case *prql.Call:
+	case *ir.Call:
 		if ex.Func != "std.eq" || len(ex.Args) != 2 {
 			return nil
 		}
@@ -1318,11 +1318,11 @@ func matchPointLookup(tbl *catalog.TableDef, p *prql.Pipeline) *dmlPointLookup {
 		return nil
 	}
 
-	var ref *prql.ColumnRef
-	var rhs prql.Expr
-	if r, ok := left.(*prql.ColumnRef); ok && len(r.Path) == 0 {
+	var ref *ir.ColumnRef
+	var rhs ir.Expr
+	if r, ok := left.(*ir.ColumnRef); ok && len(r.Path) == 0 {
 		ref, rhs = r, right
-	} else if r, ok := right.(*prql.ColumnRef); ok && len(r.Path) == 0 {
+	} else if r, ok := right.(*ir.ColumnRef); ok && len(r.Path) == 0 {
 		ref, rhs = r, left
 	} else {
 		return nil
@@ -1331,19 +1331,19 @@ func matchPointLookup(tbl *catalog.TableDef, p *prql.Pipeline) *dmlPointLookup {
 		return nil
 	}
 
-	var pNode *prql.Param
-	var lNode *prql.Literal
+	var pNode *ir.Param
+	var lNode *ir.Literal
 	switch rv := rhs.(type) {
-	case *prql.Param:
+	case *ir.Param:
 		pNode = rv
-	case *prql.Literal:
+	case *ir.Literal:
 		lNode = rv
 	default:
 		return nil
 	}
 
 	col := tbl.Columns[ref.Index]
-	if col.Type == prql.TypeFloat || col.Type == prql.TypeEnum {
+	if col.Type == ir.TypeFloat || col.Type == ir.TypeEnum {
 		return nil
 	}
 	rt, ok := prqlTypeToRecordType(col.Type)
@@ -1457,8 +1457,8 @@ func buildReturningRow(
 	st *execState,
 	tbl *catalog.TableDef,
 	tableVals []record.Value,
-	assigns []prql.Assignment,
-	pipeCols []prql.Column,
+	assigns []ir.Assignment,
+	pipeCols []ir.Column,
 	origins []targetColOrigin,
 	pipelineRow []record.Value,
 ) ([]record.Value, error) {
@@ -1481,7 +1481,7 @@ func buildReturningRow(
 		}
 		return merged, nil
 	}
-	exprs := make([]prql.Expr, len(assigns))
+	exprs := make([]ir.Expr, len(assigns))
 	for i, a := range assigns {
 		exprs[i] = a.Value
 	}
@@ -1497,7 +1497,7 @@ func buildReturningRow(
 func spoolPipelineChunks(
 	st *execState,
 	cat *catalog.Catalog,
-	p *prql.Pipeline,
+	p *ir.Pipeline,
 	includeRowKey bool,
 ) ([]*exec.Chunk, error) {
 	phys, err := plan.OptimizeQuery(p, plan.OptimizeOptions{
@@ -1585,7 +1585,7 @@ func spoolTargetRowsWithPlan(
 	cat *catalog.Catalog,
 	tbl *catalog.TableDef,
 	targetAlias string,
-	p *prql.Pipeline,
+	p *ir.Pipeline,
 	origins []targetColOrigin,
 	keepPipelineRow bool,
 	precompiled *exec.CompiledPlan,
@@ -1601,10 +1601,10 @@ func spoolTargetRowsWithPlan(
 	} else {
 		runPipeline := p
 		if !complexOps && !keepPipelineRow {
-			runPipeline = &prql.Pipeline{
+			runPipeline = &ir.Pipeline{
 				Subquery: p,
-				Transforms: []prql.Transform{
-					&prql.Select{},
+				Transforms: []ir.Transform{
+					&ir.Select{},
 				},
 			}
 		}
@@ -1712,7 +1712,7 @@ func estimateValueHeapBytes(v record.Value) int64 {
 func findTargetPipelineColIdx(
 	tbl *catalog.TableDef,
 	targetAlias string,
-	pipeCols []prql.Column,
+	pipeCols []ir.Column,
 	origins []targetColOrigin,
 	tableColIdx int,
 	colName string,
@@ -1752,7 +1752,7 @@ func resolveRowKeyFromPipelineRow(
 	st *execState,
 	tbl *catalog.TableDef,
 	targetAlias string,
-	pipeCols []prql.Column,
+	pipeCols []ir.Column,
 	origins []targetColOrigin,
 	row []record.Value,
 ) (int64, bool, error) {
@@ -1835,7 +1835,7 @@ func resolveRowKeyFromPipelineRow(
 	return 0, false, fmt.Errorf("%w: update/delete with join requires primary key on %q", ErrUnimplemented, tbl.Name)
 }
 
-func resolvePipelineTargetTable(cat *catalog.Catalog, p *prql.Pipeline) (*catalog.TableDef, string, error) {
+func resolvePipelineTargetTable(cat *catalog.Catalog, p *ir.Pipeline) (*catalog.TableDef, string, error) {
 	cur := p
 	for cur != nil && cur.Subquery != nil {
 		cur = cur.Subquery
@@ -1863,7 +1863,7 @@ type trackedOriginCol struct {
 	origin targetColOrigin
 }
 
-func tracePipelineTargetOrigins(tbl *catalog.TableDef, p *prql.Pipeline) []targetColOrigin {
+func tracePipelineTargetOrigins(tbl *catalog.TableDef, p *ir.Pipeline) []targetColOrigin {
 	cols := tracePipelineOriginCols(tbl, p)
 	out := make([]targetColOrigin, len(cols))
 	for i, c := range cols {
@@ -1872,7 +1872,7 @@ func tracePipelineTargetOrigins(tbl *catalog.TableDef, p *prql.Pipeline) []targe
 	return out
 }
 
-func tracePipelineOriginCols(tbl *catalog.TableDef, p *prql.Pipeline) []trackedOriginCol {
+func tracePipelineOriginCols(tbl *catalog.TableDef, p *ir.Pipeline) []trackedOriginCol {
 	if p == nil {
 		return nil
 	}
@@ -1894,8 +1894,8 @@ func tracePipelineOriginCols(tbl *catalog.TableDef, p *prql.Pipeline) []trackedO
 
 	for _, tr := range p.Transforms {
 		switch t := tr.(type) {
-		case *prql.Join:
-			if t.Side == prql.JoinSemi || t.Side == prql.JoinAnti {
+		case *ir.Join:
+			if t.Side == ir.JoinSemi || t.Side == ir.JoinAnti {
 				continue
 			}
 			for _, jc := range t.Columns {
@@ -1905,7 +1905,7 @@ func tracePipelineOriginCols(tbl *catalog.TableDef, p *prql.Pipeline) []trackedO
 				}
 				cols = append(cols, trackedOriginCol{segs: segs})
 			}
-		case *prql.Select:
+		case *ir.Select:
 			next := make([]trackedOriginCol, len(t.Fields))
 			for i, f := range t.Fields {
 				var segs []string
@@ -1915,29 +1915,29 @@ func tracePipelineOriginCols(tbl *catalog.TableDef, p *prql.Pipeline) []trackedO
 					segs = []string{t.Names[i]}
 				}
 				var org targetColOrigin
-				if cr, ok := f.(*prql.ColumnRef); ok && len(cr.Path) == 0 &&
+				if cr, ok := f.(*ir.ColumnRef); ok && len(cr.Path) == 0 &&
 					cr.Index >= 0 && cr.Index < len(cols) {
 					org = cols[cr.Index].origin
 				}
 				next[i] = trackedOriginCol{segs: segs, origin: org}
 			}
 			cols = next
-		case *prql.Derive:
+		case *ir.Derive:
 			for _, a := range t.Assignments {
 				cols = applyOriginAssignment(cols, a)
 			}
-		case *prql.Window:
+		case *ir.Window:
 			for _, a := range t.Assignments {
-				cols = applyOriginAssignment(cols, prql.Assignment{
+				cols = applyOriginAssignment(cols, ir.Assignment{
 					Name:     a.Name,
 					Segments: a.Segments,
 					Value:    nil,
 				})
 			}
-		case *prql.Group:
-			if win, ok := t.Body.(*prql.Window); ok {
+		case *ir.Group:
+			if win, ok := t.Body.(*ir.Window); ok {
 				for _, a := range win.Assignments {
-					cols = applyOriginAssignment(cols, prql.Assignment{
+					cols = applyOriginAssignment(cols, ir.Assignment{
 						Name:     a.Name,
 						Segments: a.Segments,
 						Value:    nil,
@@ -1948,7 +1948,7 @@ func tracePipelineOriginCols(tbl *catalog.TableDef, p *prql.Pipeline) []trackedO
 					cols[i].origin = targetColOrigin{}
 				}
 			}
-		case *prql.SetOp, *prql.Aggregate:
+		case *ir.SetOp, *ir.Aggregate:
 			for i := range cols {
 				cols[i].origin = targetColOrigin{}
 			}
@@ -1957,13 +1957,13 @@ func tracePipelineOriginCols(tbl *catalog.TableDef, p *prql.Pipeline) []trackedO
 	return cols
 }
 
-func applyOriginAssignment(cols []trackedOriginCol, a prql.Assignment) []trackedOriginCol {
+func applyOriginAssignment(cols []trackedOriginCol, a ir.Assignment) []trackedOriginCol {
 	segs := slices.Clone(a.Segments)
 	if len(segs) == 0 && a.Name != "" {
 		segs = []string{a.Name}
 	}
 	var org targetColOrigin
-	if cr, ok := a.Value.(*prql.ColumnRef); ok && len(cr.Path) == 0 &&
+	if cr, ok := a.Value.(*ir.ColumnRef); ok && len(cr.Path) == 0 &&
 		cr.Index >= 0 && cr.Index < len(cols) {
 		org = cols[cr.Index].origin
 	}
@@ -1996,17 +1996,17 @@ func findTrackedColBySegs(cols []trackedOriginCol, segs []string) int {
 	return -1
 }
 
-func pipelineHasComplexOps(p *prql.Pipeline) bool {
+func pipelineHasComplexOps(p *ir.Pipeline) bool {
 	for cur := p; cur != nil; cur = cur.Subquery {
 		if cur.Relation != nil {
 			return true
 		}
 		for _, tr := range cur.Transforms {
 			switch t := tr.(type) {
-			case *prql.Join, *prql.SetOp, *prql.Aggregate:
+			case *ir.Join, *ir.SetOp, *ir.Aggregate:
 				return true
-			case *prql.Group:
-				if _, isWin := t.Body.(*prql.Window); !isWin {
+			case *ir.Group:
+				if _, isWin := t.Body.(*ir.Window); !isWin {
 					return true
 				}
 			}
@@ -2015,14 +2015,14 @@ func pipelineHasComplexOps(p *prql.Pipeline) bool {
 	return false
 }
 
-func pipelineHasSelectOrDerive(p *prql.Pipeline) bool {
+func pipelineHasSelectOrDerive(p *ir.Pipeline) bool {
 	for cur := p; cur != nil; cur = cur.Subquery {
 		for _, tr := range cur.Transforms {
 			switch t := tr.(type) {
-			case *prql.Select, *prql.Derive, *prql.Window:
+			case *ir.Select, *ir.Derive, *ir.Window:
 				return true
-			case *prql.Group:
-				if _, isWin := t.Body.(*prql.Window); isWin {
+			case *ir.Group:
+				if _, isWin := t.Body.(*ir.Window); isWin {
 					return true
 				}
 			}

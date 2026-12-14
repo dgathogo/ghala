@@ -12,7 +12,7 @@ import (
 	"ghala.dev/internal/ftsindex"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -152,7 +152,7 @@ type execEnv struct {
 
 type compiledNode interface {
 	schema() []ColumnType
-	prqlSchema() []prql.Column
+	prqlSchema() []ir.Column
 	instantiate(env *execEnv, params Params) (Operator, error)
 }
 
@@ -160,7 +160,7 @@ type compiledNode interface {
 type CompiledPlan struct {
 	root        compiledNode
 	schema      []ColumnType
-	prqlCols    []prql.Column
+	prqlCols    []ir.Column
 	explainText string
 	isExplain   bool
 	isAnalyze   bool
@@ -175,7 +175,7 @@ func Build(p *plan.PhysicalPlan) (*CompiledPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	var outCols []prql.Column
+	var outCols []ir.Column
 	if len(p.Schema) > 0 {
 		outCols = clonePRQLCols(p.Schema)
 	} else {
@@ -247,7 +247,7 @@ func (cp *CompiledPlan) Schema() []ColumnType {
 }
 
 // PRQLSchema returns the PRQL output columns associated with cp.
-func (cp *CompiledPlan) PRQLSchema() []prql.Column {
+func (cp *CompiledPlan) PRQLSchema() []ir.Column {
 	if cp == nil || len(cp.prqlCols) == 0 {
 		return nil
 	}
@@ -283,11 +283,11 @@ func cloneColumnTypes(cols []ColumnType) []ColumnType {
 	return out
 }
 
-func clonePRQLCols(cols []prql.Column) []prql.Column {
+func clonePRQLCols(cols []ir.Column) []ir.Column {
 	if len(cols) == 0 {
 		return nil
 	}
-	out := make([]prql.Column, len(cols))
+	out := make([]ir.Column, len(cols))
 	for i, c := range cols {
 		c.Segments = slices.Clone(c.Segments)
 		c.Fields = clonePRQLCols(c.Fields)
@@ -296,7 +296,7 @@ func clonePRQLCols(cols []prql.Column) []prql.Column {
 	return out
 }
 
-func columnTypesFromPRQL(cols []prql.Column) []ColumnType {
+func columnTypesFromPRQL(cols []ir.Column) []ColumnType {
 	if len(cols) == 0 {
 		return nil
 	}
@@ -307,7 +307,7 @@ func columnTypesFromPRQL(cols []prql.Column) []ColumnType {
 	return out
 }
 
-func prqlColumnToColumnType(c prql.Column) ColumnType {
+func prqlColumnToColumnType(c ir.Column) ColumnType {
 	rt := irTypeToRecordType(c.Type)
 	if rt == record.TypeStruct {
 		fields := columnTypesFromPRQL(c.Fields)

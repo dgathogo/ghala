@@ -4,14 +4,14 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // lowerImport parses and lowers a `create table … from_csv/from_text` statement,
 // returning the resolved ImportTableStmt (or the lowering error).
 func lowerImport(t *testing.T, input string) (*ir.ImportTableStmt, error) {
 	t.Helper()
-	stmt, err := parser.ParseDDL(input)
+	stmt, err := syntax.ParseDDL(input)
 	if err != nil {
 		return nil, err
 	}

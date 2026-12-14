@@ -9,6 +9,7 @@ import (
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -163,7 +164,7 @@ func compileTableChecks(cat *catalog.Catalog, tbl *catalog.TableDef) (compiledTa
 		checks:     make([]compiledCheck, 0, len(raw)),
 		neededCols: make([]bool, len(tbl.Columns)),
 	}
-	tblIdent := prql.FormatIdent(tbl.Name)
+	tblIdent := ir.FormatIdent(tbl.Name)
 	for _, rc := range raw {
 		filterSrc := fmt.Sprintf("from %s | filter (%s)", tblIdent, rc.expr)
 		pl, err := prql.CompileQuery(filterSrc, cat)
@@ -176,7 +177,7 @@ func compileTableChecks(cat *catalog.Catalog, tbl *catalog.TableDef) (compiledTa
 				err,
 			)
 		}
-		flt, ok := pl.Transforms[0].(*prql.Filter)
+		flt, ok := pl.Transforms[0].(*ir.Filter)
 		if !ok || flt.Predicate == nil {
 			return compiledTableChecks{}, fmt.Errorf(
 				"%w: invalid check predicate %q on %s",
@@ -208,7 +209,7 @@ func validateTableChecks(
 	st *execState,
 	cat *catalog.Catalog,
 	tbl *catalog.TableDef,
-	tablePRQL []prql.Column,
+	tablePRQL []ir.Column,
 	vals []record.Value,
 ) error {
 	compiled, err := st.getTableChecks(cat, tbl)

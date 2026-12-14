@@ -7,9 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 type v1Provider struct {
@@ -138,7 +137,7 @@ func TestV1MultiSegmentPathsAndRootQuoted(t *testing.T) {
 	prov := richV1Provider()
 
 	// 1. 1-segment quoted identifier `a.b` vs 2-segment composite a.b.
-	stmt, err := parser.ParsePipeline("from csv_dots | select { `a.b`, a.b }")
+	stmt, err := syntax.ParsePipeline("from csv_dots | select { `a.b`, a.b }")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -163,7 +162,7 @@ func TestV1MultiSegmentPathsAndRootQuoted(t *testing.T) {
 	}
 
 	// 2. Visible columns resolve BEFORE EnumRef & builtin nullary prefixes, and set RootQuoted.
-	stmt, err = parser.ParsePipeline("from shadow_cols | select { tier.code, date.now, `date`.year }")
+	stmt, err = syntax.ParsePipeline("from shadow_cols | select { tier.code, date.now, `date`.year }")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -186,7 +185,7 @@ func TestV1MultiSegmentPathsAndRootQuoted(t *testing.T) {
 	}
 
 	// 3. Visible composite column shadows enum member of same root name.
-	stmt, err = parser.ParsePipeline("from shadow_cols | select { tier.gold }")
+	stmt, err = syntax.ParsePipeline("from shadow_cols | select { tier.gold }")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -195,7 +194,7 @@ func TestV1MultiSegmentPathsAndRootQuoted(t *testing.T) {
 	}
 
 	// 4. Quoted `date`.now that does NOT match a column must not resolve to std.date.now.
-	stmt, err = parser.ParsePipeline("from users | select { `date`.now }")
+	stmt, err = syntax.ParsePipeline("from users | select { `date`.now }")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -204,7 +203,7 @@ func TestV1MultiSegmentPathsAndRootQuoted(t *testing.T) {
 	}
 
 	// 4b. Quoted declared enum `UserRole`.admin resolves after visible columns.
-	stmt, err = parser.ParsePipeline("from users | select { `UserRole`.admin }")
+	stmt, err = syntax.ParsePipeline("from users | select { `UserRole`.admin }")
 	if err != nil {
 		t.Fatalf("parse quoted enum: %v", err)
 	}
@@ -217,7 +216,7 @@ func TestV1MultiSegmentPathsAndRootQuoted(t *testing.T) {
 	}
 
 	// 5. DML segments: InsertStmt.ColumnSegments, Assignment.Segments, AlterTableStmt segments.
-	insAst, err := parser.ParseStatement(`insert users [ { id = 1, addr.city = "NYC" } ]`)
+	insAst, err := syntax.ParseStatement(`insert users [ { id = 1, addr.city = "NYC" } ]`)
 	if err != nil {
 		t.Fatalf("parse insert: %v", err)
 	}
@@ -233,7 +232,7 @@ func TestV1MultiSegmentPathsAndRootQuoted(t *testing.T) {
 		t.Errorf("ColumnSegments[0] = %v, want [addr city]", ins.ColumnSegments[0])
 	}
 
-	altAst, err := parser.ParseStatement(`alter table users rename column name to full_name`)
+	altAst, err := syntax.ParseStatement(`alter table users rename column name to full_name`)
 	if err != nil {
 		t.Fatalf("parse alter: %v", err)
 	}
@@ -259,7 +258,7 @@ func TestV1TypeIdentityPropagationAndMismatches(t *testing.T) {
 		`from users | filter role == ticketstate.open`,
 		`from users | filter addr == shipping`,
 	} {
-		stmt, err := parser.ParsePipeline(q)
+		stmt, err := syntax.ParsePipeline(q)
 		if err != nil {
 			t.Fatalf("parse %q: %v", q, err)
 		}
@@ -269,7 +268,7 @@ func TestV1TypeIdentityPropagationAndMismatches(t *testing.T) {
 	}
 
 	// Same-enum and same-composite comparisons succeed, and projections, tuples, + params carry TypeName/EnumID.
-	stmt, err := parser.ParsePipeline(
+	stmt, err := syntax.ParsePipeline(
 		`from users | filter role == backup_role | filter role == $1 | select { r = role, a = addr, tup = { r = role } }`,
 	)
 	if err != nil {
@@ -297,7 +296,7 @@ func TestV1TypeIdentityPropagationAndMismatches(t *testing.T) {
 	}
 
 	// Coerced enum text literal resolves directly to *ir.EnumRef at compile time.
-	stmt, err = parser.ParsePipeline(`from users | filter role == "admin"`)
+	stmt, err = syntax.ParsePipeline(`from users | filter role == "admin"`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -312,7 +311,7 @@ func TestV1TypeIdentityPropagationAndMismatches(t *testing.T) {
 	}
 
 	// Invalid enum text literal fails.
-	stmt, err = parser.ParsePipeline(`from users | filter role == "superhero"`)
+	stmt, err = syntax.ParsePipeline(`from users | filter role == "superhero"`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -321,7 +320,7 @@ func TestV1TypeIdentityPropagationAndMismatches(t *testing.T) {
 	}
 
 	// ExcludedRef carries TypeName/EnumID.
-	insAst, err := parser.ParseStatement(
+	insAst, err := syntax.ParseStatement(
 		`insert users [ { id = 1, role = "member" } ] on conflict id do update { role = excluded.role }`,
 	)
 	if err != nil {
@@ -345,7 +344,7 @@ func TestV1BlobLiteralsAndCoercions(t *testing.T) {
 	prov := richV1Provider()
 
 	// Hex blob literal lowers to *ir.BlobLit with exact binary bytes (including 0x00, 0xFF) and lowercase hex.
-	insAst, err := parser.ParseStatement(`insert users [ { id = 1, raw = x"00FFaB" } ]`)
+	insAst, err := syntax.ParseStatement(`insert users [ { id = 1, raw = x"00FFaB" } ]`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -373,7 +372,7 @@ func TestV1BlobLiteralsAndCoercions(t *testing.T) {
 		`from users | filter created_at == "2026-09-15T12:00:00Z"`,
 	}
 	for _, q := range valid {
-		stmt, err := parser.ParsePipeline(q)
+		stmt, err := syntax.ParsePipeline(q)
 		if err != nil {
 			t.Fatalf("parse %q: %v", q, err)
 		}
@@ -391,7 +390,7 @@ func TestV1BlobLiteralsAndCoercions(t *testing.T) {
 		`from users | filter created_at == "not-a-ts"`,
 	}
 	for _, q := range invalid {
-		stmt, err := parser.ParsePipeline(q)
+		stmt, err := syntax.ParsePipeline(q)
 		if err != nil {
 			t.Fatalf("parse %q: %v", q, err)
 		}
@@ -409,7 +408,7 @@ func TestV1CompositeOnConflictValidation(t *testing.T) {
 		`insert orders [ { tenant_id = 1, order_id = 2, sku = "A", qty = 3 } ] on conflict { tenant_id, order_id } do nothing`,
 		`insert orders [ { tenant_id = 1, order_id = 2, sku = "A", qty = 3 } ] on conflict { sku, tenant_id } do update { qty = excluded.qty } filter excluded.qty > 0`,
 	} {
-		stmt, err := parser.ParseStatement(q)
+		stmt, err := syntax.ParseStatement(q)
 		if err != nil {
 			t.Fatalf("parse %q: %v", q, err)
 		}
@@ -424,7 +423,7 @@ func TestV1CompositeOnConflictValidation(t *testing.T) {
 	}
 
 	// Non-unique composite target rejected.
-	stmt, err := parser.ParseStatement(
+	stmt, err := syntax.ParseStatement(
 		`insert orders [ { tenant_id = 1, order_id = 2, sku = "A", qty = 3 } ] on conflict { order_id, sku } do nothing`,
 	)
 	if err != nil {
@@ -435,7 +434,7 @@ func TestV1CompositeOnConflictValidation(t *testing.T) {
 	}
 
 	// Duplicate target column rejected.
-	stmt, err = parser.ParseStatement(
+	stmt, err = syntax.ParseStatement(
 		`insert orders [ { tenant_id = 1, order_id = 2 } ] on conflict { tenant_id, tenant_id } do nothing`,
 	)
 	if err != nil {
@@ -457,7 +456,7 @@ func TestV1LetInliningViewsJoinsSetOpsWindowsAndLimits(t *testing.T) {
 		`let running_sum = col -> sum col`,
 		`let dbl = x -> x * 2`,
 	} {
-		stmt, err := parser.ParseStatement(decl)
+		stmt, err := syntax.ParseStatement(decl)
 		if err != nil {
 			t.Fatalf("parse %q: %v", decl, err)
 		}
@@ -467,7 +466,7 @@ func TestV1LetInliningViewsJoinsSetOpsWindowsAndLimits(t *testing.T) {
 	}
 
 	// Create view inlines `let` relations, scalars, and functions completely, and preserves TypeName/EnumID.
-	viewAst, err := parser.ParseStatement(`create or replace view v_active = (
+	viewAst, err := syntax.ParseStatement(`create or replace view v_active = (
 		from active_users
 		| join side:semi (top_users 5) (==id)
 		| append active_users
@@ -524,7 +523,7 @@ func TestV1LetInliningViewsJoinsSetOpsWindowsAndLimits(t *testing.T) {
 	}
 
 	// View output schema preserves TypeName and EnumID.
-	enumViewAst, err := parser.ParseStatement(`create view v_roles = (from users | select { id, role })`)
+	enumViewAst, err := syntax.ParseStatement(`create view v_roles = (from users | select { id, role })`)
 	if err != nil {
 		t.Fatalf("parse enum view: %v", err)
 	}
@@ -544,7 +543,7 @@ func TestV1LetInliningViewsJoinsSetOpsWindowsAndLimits(t *testing.T) {
 		decls = append(decls, fmt.Sprintf(`let f%d = x -> (f%d x) + (f%d x)`, i, i-1, i-1))
 	}
 	for _, d := range decls {
-		st, err := parser.ParseStatement(d)
+		st, err := syntax.ParseStatement(d)
 		if err != nil {
 			t.Fatalf("parse %q: %v", d, err)
 		}
@@ -552,7 +551,7 @@ func TestV1LetInliningViewsJoinsSetOpsWindowsAndLimits(t *testing.T) {
 			t.Fatalf("lower %q: %v", d, err)
 		}
 	}
-	dosStmt, err := parser.ParseStatement(`from users | derive { y = (f10 id) }`)
+	dosStmt, err := syntax.ParseStatement(`from users | derive { y = (f10 id) }`)
 	if err != nil {
 		t.Fatalf("parse dos: %v", err)
 	}
@@ -567,7 +566,7 @@ func TestV1SemiAntiJoinScopeAndSearchAndMatch(t *testing.T) {
 	// Semi & anti joins do not expose right-hand columns downstream.
 	for _, side := range []string{"semi", "anti"} {
 		q := fmt.Sprintf(`from users | join side:%s docs (id == docs.id) | select { id, name }`, side)
-		stmt, err := parser.ParsePipeline(q)
+		stmt, err := syntax.ParsePipeline(q)
 		if err != nil {
 			t.Fatalf("parse %q: %v", q, err)
 		}
@@ -581,7 +580,7 @@ func TestV1SemiAntiJoinScopeAndSearchAndMatch(t *testing.T) {
 		}
 
 		badQ := fmt.Sprintf(`from users | join side:%s docs (id == docs.id) | select { docs.title }`, side)
-		badStmt, err := parser.ParsePipeline(badQ)
+		badStmt, err := syntax.ParsePipeline(badQ)
 		if err != nil {
 			t.Fatalf("parse %q: %v", badQ, err)
 		}
@@ -592,7 +591,7 @@ func TestV1SemiAntiJoinScopeAndSearchAndMatch(t *testing.T) {
 
 	// Search transform lowering + score column binding in downstream transforms.
 	q := `from docs | search "golang" on:{title, body} weights:{title = 2.5, body = 1} score:rel index:idx_docs mode:strict | filter rel > 0.5 | sort {-rel} | select { id, rel }`
-	stmt, err := parser.ParsePipeline(q)
+	stmt, err := syntax.ParsePipeline(q)
 	if err != nil {
 		t.Fatalf("parse search: %v", err)
 	}
@@ -622,7 +621,7 @@ func TestV1SemiAntiJoinScopeAndSearchAndMatch(t *testing.T) {
 		`from docs | search "a" mode:bogus`,
 		`from docs | search 123`,
 	} {
-		bst, err := parser.ParsePipeline(bad)
+		bst, err := syntax.ParsePipeline(bad)
 		if err != nil {
 			t.Fatalf("parse %q: %v", bad, err)
 		}
@@ -632,7 +631,7 @@ func TestV1SemiAntiJoinScopeAndSearchAndMatch(t *testing.T) {
 	}
 
 	// ~ and ~= typing: text ~ text -> bool, non-text rejected.
-	stmt, err = parser.ParsePipeline(`from docs | filter title ~ "go" && body ~= "^ghala"`)
+	stmt, err = syntax.ParsePipeline(`from docs | filter title ~ "go" && body ~= "^ghala"`)
 	if err != nil {
 		t.Fatalf("parse match: %v", err)
 	}
@@ -644,7 +643,7 @@ func TestV1SemiAntiJoinScopeAndSearchAndMatch(t *testing.T) {
 		`from docs | filter title ~ 1`,
 		`from docs | filter id ~= "1"`,
 	} {
-		bst, err := parser.ParsePipeline(bad)
+		bst, err := syntax.ParsePipeline(bad)
 		if err != nil {
 			t.Fatalf("parse %q: %v", bad, err)
 		}
@@ -658,7 +657,7 @@ func TestV1IndexViewAdminAndFrozenLimits(t *testing.T) {
 	prov := richV1Provider()
 
 	// Synthesized deterministic index name when omitted, expression key, include, text tokenizer.
-	idxAst1, err := parser.ParseStatement(`create index on users { email } include { name }`)
+	idxAst1, err := syntax.ParseStatement(`create index on users { email } include { name }`)
 	if err != nil {
 		t.Fatalf("parse idx1: %v", err)
 	}
@@ -671,7 +670,7 @@ func TestV1IndexViewAdminAndFrozenLimits(t *testing.T) {
 		t.Errorf("idx1 = %+v", idx1)
 	}
 
-	idxAst2, err := parser.ParseStatement(`create unique index on users { (text.lower email) }`)
+	idxAst2, err := syntax.ParseStatement(`create unique index on users { (text.lower email) }`)
 	if err != nil {
 		t.Fatalf("parse idx2: %v", err)
 	}
@@ -685,7 +684,7 @@ func TestV1IndexViewAdminAndFrozenLimits(t *testing.T) {
 		t.Errorf("idx2 = %+v, want ExprText=\"text.lower email\"", idx2)
 	}
 
-	tidxAst, err := parser.ParseStatement(`create text index on docs { title, body } tokenizer:trigram`)
+	tidxAst, err := syntax.ParseStatement(`create text index on docs { title, body } tokenizer:trigram`)
 	if err != nil {
 		t.Fatalf("parse tidx: %v", err)
 	}
@@ -706,7 +705,7 @@ func TestV1IndexViewAdminAndFrozenLimits(t *testing.T) {
 		`create index on users { (date.now) }`,
 		`create index on users { ($1) }`,
 	} {
-		bst, err := parser.ParseStatement(bad)
+		bst, err := syntax.ParseStatement(bad)
 		if err != nil {
 			t.Fatalf("parse %q: %v", bad, err)
 		}
@@ -723,7 +722,7 @@ func TestV1IndexViewAdminAndFrozenLimits(t *testing.T) {
 		`begin read only`,
 		`release savepoint sp1`,
 	} {
-		st, err := parser.ParseStatement(src)
+		st, err := syntax.ParseStatement(src)
 		if err != nil {
 			t.Fatalf("parse %q: %v", src, err)
 		}
@@ -733,16 +732,16 @@ func TestV1IndexViewAdminAndFrozenLimits(t *testing.T) {
 	}
 
 	// Frozen DDL limits: 2048 columns OK, 2049 columns rejected; recursive/cyclic create type rejected.
-	cols2048 := make([]ast.ColumnDef, 2048)
+	cols2048 := make([]syntax.ColumnDef, 2048)
 	for i := range cols2048 {
-		cols2048[i] = ast.ColumnDef{Name: fmt.Sprintf("c%d", i), Type: &ast.NamedType{Name: "int"}}
+		cols2048[i] = syntax.ColumnDef{Name: fmt.Sprintf("c%d", i), Type: &syntax.NamedType{Name: "int"}}
 	}
-	if _, err := LowerStatement(&ast.CreateTableStmt{Name: "wide", Columns: cols2048}, prov); err != nil {
+	if _, err := LowerStatement(&syntax.CreateTableStmt{Name: "wide", Columns: cols2048}, prov); err != nil {
 		t.Errorf("2048 columns failed: %v", err)
 	}
-	cols2049 := append(cols2048, ast.ColumnDef{Name: "c2048", Type: &ast.NamedType{Name: "int"}})
+	cols2049 := append(cols2048, syntax.ColumnDef{Name: "c2048", Type: &syntax.NamedType{Name: "int"}})
 	if _, err := LowerStatement(
-		&ast.CreateTableStmt{Name: "too_wide", Columns: cols2049},
+		&syntax.CreateTableStmt{Name: "too_wide", Columns: cols2049},
 		prov,
 	); !errors.Is(
 		err,
@@ -757,7 +756,7 @@ func TestV1IndexViewAdminAndFrozenLimits(t *testing.T) {
 		`create type cycle_a = { b = cycle_b }`,
 		`create type dup = { a = int, A = text }`,
 	} {
-		st, err := parser.ParseStatement(badType)
+		st, err := syntax.ParseStatement(badType)
 		if err != nil {
 			t.Fatalf("parse %q: %v", badType, err)
 		}
@@ -772,7 +771,7 @@ func TestV1IndexViewAdminAndFrozenLimits(t *testing.T) {
 		wideCols[i] = ir.Column{Name: fmt.Sprintf("c%d", i), Type: ir.TypeInt}
 	}
 	prov.tables["full_tbl"] = wideCols
-	altAdd, err := parser.ParseStatement(`alter table full_tbl add extra = int`)
+	altAdd, err := syntax.ParseStatement(`alter table full_tbl add extra = int`)
 	if err != nil {
 		t.Fatalf("parse alter add: %v", err)
 	}
@@ -781,14 +780,14 @@ func TestV1IndexViewAdminAndFrozenLimits(t *testing.T) {
 	}
 
 	// CHECK constraint validates enum identity.
-	okCheck, err := parser.ParseStatement(`create table roles_tbl { r = userrole check (r == "admin") }`)
+	okCheck, err := syntax.ParseStatement(`create table roles_tbl { r = userrole check (r == "admin") }`)
 	if err != nil {
 		t.Fatalf("parse check: %v", err)
 	}
 	if _, err := LowerStatement(okCheck, prov); err != nil {
 		t.Errorf("valid enum check failed: %v", err)
 	}
-	badCheck, err := parser.ParseStatement(`create table roles_tbl { r = userrole check (r == ticketstate.open) }`)
+	badCheck, err := syntax.ParseStatement(`create table roles_tbl { r = userrole check (r == ticketstate.open) }`)
 	if err != nil {
 		t.Fatalf("parse bad check: %v", err)
 	}

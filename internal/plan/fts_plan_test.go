@@ -8,7 +8,7 @@ import (
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 )
 
 func buildFTSTestCatalog(t *testing.T) *catalog.Catalog {
@@ -20,11 +20,11 @@ func buildFTSTestCatalog(t *testing.T) *catalog.Catalog {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "title", Type: prql.TypeText, Nullable: false},
-			{Name: "body", Type: prql.TypeText, Nullable: true},
-			{Name: "views", Type: prql.TypeInt, Nullable: false},
-			{Name: "published", Type: prql.TypeBool, Nullable: false},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "title", Type: ir.TypeText, Nullable: false},
+			{Name: "body", Type: ir.TypeText, Nullable: true},
+			{Name: "views", Type: ir.TypeInt, Nullable: false},
+			{Name: "published", Type: ir.TypeBool, Nullable: false},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable articles: %v", err)
@@ -53,8 +53,8 @@ func buildFTSTestCatalog(t *testing.T) *catalog.Catalog {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "name", Type: prql.TypeText, Nullable: false},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "name", Type: ir.TypeText, Nullable: false},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable authors: %v", err)

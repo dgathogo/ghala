@@ -15,7 +15,7 @@ import (
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/pager"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/vfs"
 )
@@ -178,17 +178,17 @@ func withStmtSavepoint(ctx context.Context, sctx *StmtContext, fn func(*execStat
 }
 
 // ExecuteDML executes a resolved DML statement inside an internal auto-savepoint.
-func ExecuteDML(ctx context.Context, sctx *StmtContext, stmt prql.Statement) (exec.Operator, ExecResult, error) {
+func ExecuteDML(ctx context.Context, sctx *StmtContext, stmt ir.Statement) (exec.Operator, ExecResult, error) {
 	if stmt == nil {
 		return nil, ExecResult{}, ErrInvalidArgument
 	}
 	return executeDMLWithFn(ctx, sctx, func(st *execState) (exec.Operator, ExecResult, error) {
 		switch s := stmt.(type) {
-		case *prql.InsertStmt:
+		case *ir.InsertStmt:
 			return executeInsertWithPlan(st, s, nil)
-		case *prql.UpdateStmt:
+		case *ir.UpdateStmt:
 			return executeUpdateWithPlan(st, s, nil)
-		case *prql.DeleteStmt:
+		case *ir.DeleteStmt:
 			return executeDeleteWithPlan(st, s, nil)
 		default:
 			return nil, ExecResult{}, fmt.Errorf("%w: %T is not a DML statement", ErrInvalidArgument, stmt)
@@ -234,7 +234,7 @@ func executeDMLWithFn(
 }
 
 // ExecuteDDL executes a resolved DDL statement inside an internal auto-savepoint.
-func ExecuteDDL(ctx context.Context, sctx *StmtContext, stmt prql.Statement) error {
+func ExecuteDDL(ctx context.Context, sctx *StmtContext, stmt ir.Statement) error {
 	if stmt == nil {
 		return ErrInvalidArgument
 	}

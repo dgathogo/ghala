@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/jsonb"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/valcmp"
 )
@@ -17,13 +17,13 @@ import (
 type testSliceSource struct {
 	chunks []*Chunk
 	cols   []ColumnType
-	prql   []prql.Column
+	prql   []ir.Column
 	idx    int
 	closed bool
 }
 
-func (s *testSliceSource) schema() []ColumnType      { return s.cols }
-func (s *testSliceSource) prqlSchema() []prql.Column { return s.prql }
+func (s *testSliceSource) schema() []ColumnType    { return s.cols }
+func (s *testSliceSource) prqlSchema() []ir.Column { return s.prql }
 func (s *testSliceSource) instantiate(_ *execEnv, _ Params) (Operator, error) {
 	return &testSliceSource{chunks: s.chunks, cols: s.cols, prql: s.prql}, nil
 }
@@ -228,12 +228,12 @@ func TestSortTopNHashAgg_UnboxedLowAllocAndWorkMemDensity(t *testing.T) {
 		{Type: record.TypeFloat, Nullable: true},
 		{Type: record.TypeBool, Nullable: true},
 	}
-	inPRQL := []prql.Column{
-		{Name: "id", Type: prql.TypeInt},
-		{Name: "tag", Type: prql.TypeText},
-		{Name: "label", Type: prql.TypeText},
-		{Name: "val", Type: prql.TypeFloat},
-		{Name: "flag", Type: prql.TypeBool},
+	inPRQL := []ir.Column{
+		{Name: "id", Type: ir.TypeInt},
+		{Name: "tag", Type: ir.TypeText},
+		{Name: "label", Type: ir.TypeText},
+		{Name: "val", Type: ir.TypeFloat},
+		{Name: "flag", Type: ir.TypeBool},
 	}
 
 	srcChunk, err := NewChunk(inCols, 600, nil)
@@ -268,17 +268,17 @@ func TestSortTopNHashAgg_UnboxedLowAllocAndWorkMemDensity(t *testing.T) {
 	srcNode := &testSliceSource{chunks: []*Chunk{srcChunk}, cols: inCols, prql: inPRQL}
 
 	// 1. Compact HashAggregate covering count, sum, average, min/max int/float/text, stddev, any/all, count_distinct, concat_array.
-	keyEval, err := NewExprEvaluator(&prql.ColumnRef{Name: "tag", Index: 1}, inCols, inPRQL)
+	keyEval, err := NewExprEvaluator(&ir.ColumnRef{Name: "tag", Index: 1}, inCols, inPRQL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	valRef := &prql.ColumnRef{Name: "val", Index: 3}
-	lblRef := &prql.ColumnRef{Name: "label", Index: 2}
-	flgRef := &prql.ColumnRef{Name: "flag", Index: 4}
+	valRef := &ir.ColumnRef{Name: "val", Index: 3}
+	lblRef := &ir.ColumnRef{Name: "label", Index: 2}
+	flgRef := &ir.ColumnRef{Name: "flag", Index: 4}
 	valEval, _ := NewExprEvaluator(valRef, inCols, inPRQL)
 	lblEval, _ := NewExprEvaluator(lblRef, inCols, inPRQL)
 	flgEval, _ := NewExprEvaluator(flgRef, inCols, inPRQL)
-	idEval, _ := NewExprEvaluator(&prql.ColumnRef{Name: "id", Index: 0}, inCols, inPRQL)
+	idEval, _ := NewExprEvaluator(&ir.ColumnRef{Name: "id", Index: 0}, inCols, inPRQL)
 
 	mkSpec := func(k aggKind, ev *ExprEvaluator, t record.Type, null bool, fn string) compiledAggSpec {
 		return compiledAggSpec{
@@ -303,14 +303,14 @@ func TestSortTopNHashAgg_UnboxedLowAllocAndWorkMemDensity(t *testing.T) {
 	}
 
 	intermCols := []ColumnType{{Type: record.TypeText, Nullable: true}}
-	intermPRQL := []prql.Column{{Name: "tag", Type: prql.TypeText}}
+	intermPRQL := []ir.Column{{Name: "tag", Type: ir.TypeText}}
 	for idx, sp := range specs {
 		intermCols = append(intermCols, sp.outType)
-		intermPRQL = append(intermPRQL, prql.Column{Name: string(rune('a' + idx))})
+		intermPRQL = append(intermPRQL, ir.Column{Name: string(rune('a' + idx))})
 	}
 	postEvals := make([]*ExprEvaluator, len(intermCols))
 	for i := range intermCols {
-		postEvals[i], err = NewExprEvaluator(&prql.ColumnRef{Index: i}, intermCols, intermPRQL)
+		postEvals[i], err = NewExprEvaluator(&ir.ColumnRef{Index: i}, intermCols, intermPRQL)
 		if err != nil {
 			t.Fatal(err)
 		}

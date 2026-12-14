@@ -5,19 +5,19 @@ import (
 	"slices"
 	"strings"
 
-	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/syntax"
 	"ghala.dev/internal/prql/token"
 )
 
 // isWindowCall reports whether an expression is or contains an aggregate/window
 // function call, which in `derive` position is a window computation.
-func isWindowCall(e ast.Expr) bool {
+func isWindowCall(e syntax.Expr) bool {
 	if e == nil {
 		return false
 	}
 	switch ex := e.(type) {
-	case *ast.CallExpr:
+	case *syntax.CallExpr:
 		if fn, ok := lookupFunc(ex.Func); ok && fn.Kind == FuncAggregate {
 			return true
 		}
@@ -26,34 +26,34 @@ func isWindowCall(e ast.Expr) bool {
 				return true
 			}
 		}
-	case *ast.IdentExpr:
+	case *syntax.IdentExpr:
 		fn, ok := lookupFunc(ex.Name)
 		return ok && fn.Kind == FuncAggregate
-	case *ast.BinaryExpr:
+	case *syntax.BinaryExpr:
 		return isWindowCall(ex.Left) || isWindowCall(ex.Right)
-	case *ast.UnaryExpr:
+	case *syntax.UnaryExpr:
 		return isWindowCall(ex.Expr)
-	case *ast.CaseExpr:
+	case *syntax.CaseExpr:
 		for _, br := range ex.Branches {
 			if isWindowCall(br.Condition) || isWindowCall(br.Value) {
 				return true
 			}
 		}
-	case *ast.FStringExpr:
+	case *syntax.FStringExpr:
 		for _, p := range ex.Parts {
 			if isWindowCall(p.Expr) {
 				return true
 			}
 		}
-	case *ast.TupleExpr:
+	case *syntax.TupleExpr:
 		for _, f := range ex.Fields {
 			if isWindowCall(f.Value) {
 				return true
 			}
 		}
-	case *ast.ArrayExpr:
+	case *syntax.ArrayExpr:
 		return slices.ContainsFunc(ex.Items, isWindowCall)
-	case *ast.RangeExpr:
+	case *syntax.RangeExpr:
 		return isWindowCall(ex.Start) || isWindowCall(ex.End)
 	}
 	return false
@@ -61,12 +61,12 @@ func isWindowCall(e ast.Expr) bool {
 
 // isDirectWindowCall reports whether e is a bare window/aggregate call (not
 // wrapped in a composite expression).
-func isDirectWindowCall(e ast.Expr) bool {
+func isDirectWindowCall(e syntax.Expr) bool {
 	switch ex := e.(type) {
-	case *ast.CallExpr:
+	case *syntax.CallExpr:
 		fn, ok := lookupFunc(ex.Func)
 		return ok && fn.Kind == FuncAggregate
-	case *ast.IdentExpr:
+	case *syntax.IdentExpr:
 		fn, ok := lookupFunc(ex.Name)
 		return ok && fn.Kind == FuncAggregate
 	}
@@ -79,7 +79,7 @@ func isDirectWindowCall(e ast.Expr) bool {
 // a window call inside a composite expression, the inner window calls are
 // extracted into synthetic window columns and followed by a Select projection
 // that computes the composite expressions and hides the synthetic columns.
-func (s *scope) resolveWindowDeriveMulti(assigns []ast.Assignment) ([]ir.Transform, *scope, error) {
+func (s *scope) resolveWindowDeriveMulti(assigns []syntax.Assignment) ([]ir.Transform, *scope, error) {
 	hasComposite := false
 	for _, a := range assigns {
 		if isWindowCall(a.Value) && !isDirectWindowCall(a.Value) {
@@ -104,10 +104,10 @@ func (s *scope) resolveWindowDeriveMulti(assigns []ast.Assignment) ([]ir.Transfo
 	finalNames := make([]string, len(assigns))
 	finalSegs := make([][]string, len(assigns))
 
-	lowerComposite := func(e ast.Expr) (ir.Expr, error) {
+	lowerComposite := func(e syntax.Expr) (ir.Expr, error) {
 		resolved, _, err := s.resolveCompositeExpr(
 			e,
-			func(leaf ast.Expr) (ir.Expr, bool, error) {
+			func(leaf syntax.Expr) (ir.Expr, bool, error) {
 				if !isDirectWindowCall(leaf) {
 					return nil, false, nil
 				}
@@ -133,7 +133,7 @@ func (s *scope) resolveWindowDeriveMulti(assigns []ast.Assignment) ([]ir.Transfo
 					EnumID:   col.EnumID,
 				}, true, nil
 			},
-			func(node ast.Expr) (ir.Expr, bool, error) {
+			func(node syntax.Expr) (ir.Expr, bool, error) {
 				ex, err := s.resolveExpr(node)
 				return ex, false, err
 			},
@@ -222,7 +222,7 @@ func (s *scope) resolveWindowDeriveMulti(assigns []ast.Assignment) ([]ir.Transfo
 // frame the assignments extend) because the window operator evaluates every
 // assignment against the same buffered input row. The output frame is the input
 // frame with each assignment bound in place (by name) or appended.
-func (s *scope) resolveWindowDerive(assigns []ast.Assignment) (ir.Transform, *scope, error) {
+func (s *scope) resolveWindowDerive(assigns []syntax.Assignment) (ir.Transform, *scope, error) {
 	out := make([]ir.Assignment, len(assigns))
 	cols := append([]ir.Column(nil), s.columns...)
 	for i, a := range assigns {
@@ -269,13 +269,13 @@ func (s *scope) resolveWindowDerive(assigns []ast.Assignment) (ir.Transform, *sc
 // resolveWindowExpr lowers one window-position expression: an aggregate/window
 // call is lowered as a window function, anything else as an ordinary scalar
 // expression over the input columns.
-func (s *scope) resolveWindowExpr(e ast.Expr) (ir.Expr, error) {
+func (s *scope) resolveWindowExpr(e syntax.Expr) (ir.Expr, error) {
 	switch ex := e.(type) {
-	case *ast.CallExpr:
+	case *syntax.CallExpr:
 		if fn, ok := lookupFunc(ex.Func); ok && fn.Kind == FuncAggregate {
 			return s.lowerWindowCall(fn, ex.Args)
 		}
-	case *ast.IdentExpr:
+	case *syntax.IdentExpr:
 		if fn, ok := lookupFunc(ex.Name); ok && fn.Kind == FuncAggregate {
 			return s.lowerWindowCall(fn, nil)
 		}
@@ -286,7 +286,7 @@ func (s *scope) resolveWindowExpr(e ast.Expr) (ir.Expr, error) {
 // lowerWindowCall lowers a window function call (`count`, `sum`, `min`, `max`,
 // `average`, `count_distinct`, `stddev`, `row_number`, `rank`, `rank_dense`,
 // `first`, `last`, `lag`, and `lead`).
-func (s *scope) lowerWindowCall(fn Func, args []ast.CallArg) (ir.Expr, error) {
+func (s *scope) lowerWindowCall(fn Func, args []syntax.CallArg) (ir.Expr, error) {
 	switch fn.Name {
 	case "std.count", "std.sum", "std.min", "std.max", "std.average",
 		"std.count_distinct", "std.stddev":
@@ -328,7 +328,7 @@ func (s *scope) lowerWindowCall(fn Func, args []ast.CallArg) (ir.Expr, error) {
 // resolveWindow lowers the `window` transform. A frame (`rows:`, `range:`,
 // `rolling:`, or `expanding:`) selects the rows each aggregate sees; without a
 // frame the aggregate is broadcast over the whole partition.
-func (s *scope) resolveWindowMulti(call *ast.CallExpr) ([]ir.Transform, *scope, error) {
+func (s *scope) resolveWindowMulti(call *syntax.CallExpr) ([]ir.Transform, *scope, error) {
 	var frame *ir.WindowFrame
 	setFrame := func(f *ir.WindowFrame) error {
 		if frame != nil {
@@ -337,7 +337,7 @@ func (s *scope) resolveWindowMulti(call *ast.CallExpr) ([]ir.Transform, *scope, 
 		frame = f
 		return nil
 	}
-	var bodyArg *ast.CallArg
+	var bodyArg *syntax.CallArg
 	for i := range call.Args {
 		a := &call.Args[i]
 		switch a.Name {
@@ -347,7 +347,7 @@ func (s *scope) resolveWindowMulti(call *ast.CallExpr) ([]ir.Transform, *scope, 
 			}
 			bodyArg = a
 		case "expanding":
-			lit, ok := a.Value.(*ast.LiteralExpr)
+			lit, ok := a.Value.(*syntax.LiteralExpr)
 			if !ok || lit.Value != "true" {
 				return nil, nil, fmt.Errorf("%w: `window expanding:` takes true", ErrInvalidArgument)
 			}
@@ -369,7 +369,7 @@ func (s *scope) resolveWindowMulti(call *ast.CallExpr) ([]ir.Transform, *scope, 
 				return nil, nil, err
 			}
 		case "rows", "range":
-			rng, ok := a.Value.(*ast.RangeExpr)
+			rng, ok := a.Value.(*syntax.RangeExpr)
 			if !ok {
 				return nil, nil, fmt.Errorf("%w: `window %s:` takes a range", ErrInvalidArgument, a.Name)
 			}
@@ -399,7 +399,7 @@ func (s *scope) resolveWindowMulti(call *ast.CallExpr) ([]ir.Transform, *scope, 
 	if bodyArg == nil {
 		return nil, nil, fmt.Errorf("%w: `window` requires a body", ErrInvalidArgument)
 	}
-	bodyCall, ok := bodyArg.Value.(*ast.CallExpr)
+	bodyCall, ok := bodyArg.Value.(*syntax.CallExpr)
 	if !ok {
 		return nil, nil, unimplemented("`window` body")
 	}
@@ -420,8 +420,8 @@ func (s *scope) resolveWindowMulti(call *ast.CallExpr) ([]ir.Transform, *scope, 
 }
 
 // frameInt resolves a single integer literal, used by `rolling:`.
-func frameInt(e ast.Expr) (int64, error) {
-	lit, ok := e.(*ast.LiteralExpr)
+func frameInt(e syntax.Expr) (int64, error) {
+	lit, ok := e.(*syntax.LiteralExpr)
 	if !ok {
 		return 0, fmt.Errorf("%w: window frame bound must be an integer", ErrInvalidArgument)
 	}
@@ -439,7 +439,7 @@ func frameInt(e ast.Expr) (int64, error) {
 
 // frameBounds resolves a `rows:`/`range:` range literal to numeric offsets. A
 // nil bound is unbounded on that side.
-func frameBounds(rng *ast.RangeExpr) (*float64, *float64, error) {
+func frameBounds(rng *syntax.RangeExpr) (*float64, *float64, error) {
 	start, err := frameBound(rng.Start)
 	if err != nil {
 		return nil, nil, err
@@ -455,16 +455,16 @@ func frameBounds(rng *ast.RangeExpr) (*float64, *float64, error) {
 }
 
 // frameBound resolves one numeric frame bound, accepting a leading unary minus.
-func frameBound(e ast.Expr) (*float64, error) {
+func frameBound(e syntax.Expr) (*float64, error) {
 	if e == nil {
 		return nil, nil
 	}
 	neg := false
-	if u, ok := e.(*ast.UnaryExpr); ok && u.Op == token.TokenMinus {
+	if u, ok := e.(*syntax.UnaryExpr); ok && u.Op == token.TokenMinus {
 		neg = true
 		e = u.Expr
 	}
-	lit, ok := e.(*ast.LiteralExpr)
+	lit, ok := e.(*syntax.LiteralExpr)
 	if !ok {
 		return nil, fmt.Errorf("%w: window frame bound must be a number", ErrInvalidArgument)
 	}

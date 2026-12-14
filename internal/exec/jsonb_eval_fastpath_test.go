@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/jsonb"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/valcmp"
@@ -29,11 +29,11 @@ func mustEncodeJSONB(t *testing.T, raw string) record.Value {
 	return v
 }
 
-func makeJSONGetExpr(pathExpr, docExpr prql.Expr) *prql.Call {
-	return &prql.Call{
+func makeJSONGetExpr(pathExpr, docExpr ir.Expr) *ir.Call {
+	return &ir.Call{
 		Func: "std.json.get",
-		Args: []prql.CallArg{{Value: pathExpr}, {Value: docExpr}},
-		Type: prql.TypeUnknown,
+		Args: []ir.CallArg{{Value: pathExpr}, {Value: docExpr}},
+		Type: ir.TypeUnknown,
 	}
 }
 
@@ -59,7 +59,7 @@ func makeJSONColChunk(t *testing.T, ct ColumnType, vals []record.Value, sel []ui
 
 func assertScalarBatchAndFilterParity(
 	t *testing.T,
-	expr prql.Expr,
+	expr ir.Expr,
 	inputTypes []ColumnType,
 	chunk *Chunk,
 	params Params,
@@ -136,8 +136,8 @@ func valuesEqualStrict(a, b record.Value) bool {
 
 func TestJSONGet_CompiledPathAndBatchFastPaths(t *testing.T) {
 	ctJSON := ColumnType{Type: record.TypeJSON, Nullable: true}
-	colDoc := &prql.ColumnRef{Index: 0, Name: "payload", Type: prql.TypeJSON}
-	litPath := func(p string) prql.Expr { return &prql.Literal{Type: prql.TypeText, Value: p} }
+	colDoc := &ir.ColumnRef{Index: 0, Name: "payload", Type: ir.TypeJSON}
+	litPath := func(p string) ir.Expr { return &ir.Literal{Type: ir.TypeText, Value: p} }
 
 	t.Run("extract homogeneous, widening, nested, and heterogeneous", func(t *testing.T) {
 		docs := []record.Value{
@@ -286,25 +286,25 @@ func TestJSONGet_CompiledPathAndBatchFastPaths(t *testing.T) {
 			token.TokenLt, token.TokenLte,
 			token.TokenGt, token.TokenGte,
 		}
-		rhsLiterals := []prql.Expr{
-			&prql.Literal{Type: prql.TypeText, Value: "alpha"},
-			&prql.Literal{Type: prql.TypeInt, Value: int64(20)},
-			&prql.Literal{Type: prql.TypeFloat, Value: float64(1.0)},
-			&prql.Literal{Type: prql.TypeFloat, Value: math.Copysign(0, -1)},
-			&prql.Literal{Type: prql.TypeFloat, Value: float64(0x1p63)},
-			&prql.Literal{Type: prql.TypeInt, Value: int64(math.MinInt64)},
-			&prql.Literal{Type: prql.TypeBool, Value: true},
-			&prql.Literal{Type: prql.TypeNull},
+		rhsLiterals := []ir.Expr{
+			&ir.Literal{Type: ir.TypeText, Value: "alpha"},
+			&ir.Literal{Type: ir.TypeInt, Value: int64(20)},
+			&ir.Literal{Type: ir.TypeFloat, Value: float64(1.0)},
+			&ir.Literal{Type: ir.TypeFloat, Value: math.Copysign(0, -1)},
+			&ir.Literal{Type: ir.TypeFloat, Value: float64(0x1p63)},
+			&ir.Literal{Type: ir.TypeInt, Value: int64(math.MinInt64)},
+			&ir.Literal{Type: ir.TypeBool, Value: true},
+			&ir.Literal{Type: ir.TypeNull},
 		}
 
-		for _, lhs := range []*prql.Call{getKind, getID, getScore, getOK, getArr} {
+		for _, lhs := range []*ir.Call{getKind, getID, getScore, getOK, getArr} {
 			for _, op := range ops {
 				for _, rhs := range rhsLiterals {
-					binL := &prql.Binary{Op: op, Left: lhs, Right: rhs, Type: prql.TypeBool}
+					binL := &ir.Binary{Op: op, Left: lhs, Right: rhs, Type: ir.TypeBool}
 					vL := assertScalarBatchAndFilterParity(t, binL, []ColumnType{ctJSON}, chunk, nil)
 					vL.Close()
 
-					binR := &prql.Binary{Op: op, Left: rhs, Right: lhs, Type: prql.TypeBool}
+					binR := &ir.Binary{Op: op, Left: rhs, Right: lhs, Type: ir.TypeBool}
 					vR := assertScalarBatchAndFilterParity(t, binR, []ColumnType{ctJSON}, chunk, nil)
 					vR.Close()
 				}
@@ -312,21 +312,21 @@ func TestJSONGet_CompiledPathAndBatchFastPaths(t *testing.T) {
 		}
 
 		// Param RHS + compound OR predicate like jsonb_extract_and_filter.
-		pExpr := &prql.Binary{
+		pExpr := &ir.Binary{
 			Op: token.TokenOr,
-			Left: &prql.Binary{
+			Left: &ir.Binary{
 				Op:    token.TokenEq,
 				Left:  getKind,
-				Right: &prql.Param{Index: 1, Type: prql.TypeText},
-				Type:  prql.TypeBool,
+				Right: &ir.Param{Index: 1, Type: ir.TypeText},
+				Type:  ir.TypeBool,
 			},
-			Right: &prql.Binary{
+			Right: &ir.Binary{
 				Op:    token.TokenLte,
 				Left:  getID,
-				Right: &prql.Literal{Type: prql.TypeInt, Value: int64(20)},
-				Type:  prql.TypeBool,
+				Right: &ir.Literal{Type: ir.TypeInt, Value: int64(20)},
+				Type:  ir.TypeBool,
 			},
-			Type: prql.TypeBool,
+			Type: ir.TypeBool,
 		}
 		vComp := assertScalarBatchAndFilterParity(
 			t,
@@ -343,7 +343,7 @@ func TestJSONGet_CompiledPathAndBatchFastPaths(t *testing.T) {
 
 		// TypeText document works identically.
 		ctText := ColumnType{Type: record.TypeText, Nullable: true}
-		colText := &prql.ColumnRef{Index: 0, Name: "raw", Type: prql.TypeText}
+		colText := &ir.ColumnRef{Index: 0, Name: "raw", Type: ir.TypeText}
 		cText := makeJSONColChunk(t, ctText, []record.Value{
 			record.NullValue(),
 			record.TextValue(`{"kind":"alpha"}`),
@@ -381,7 +381,7 @@ func TestJSONGet_CompiledPathAndBatchFastPaths(t *testing.T) {
 
 		// Wrong doc type + invalid path -> ErrTypeMismatch (before path validation).
 		ctInt := ColumnType{Type: record.TypeInt, Nullable: true}
-		colInt := &prql.ColumnRef{Index: 0, Name: "x", Type: prql.TypeInt}
+		colInt := &ir.ColumnRef{Index: 0, Name: "x", Type: ir.TypeInt}
 		evWrongType, err := NewExprEvaluator(
 			makeJSONGetExpr(litPath("invalid..path"), colInt),
 			[]ColumnType{ctInt},
@@ -414,11 +414,11 @@ func TestJSONGet_CompiledPathAndBatchFastPaths(t *testing.T) {
 		if !errors.Is(err, record.ErrInvalidUTF8) {
 			t.Fatalf("corrupt UTF-8 extract err = %v, want ErrInvalidUTF8", err)
 		}
-		evCmpNullRHS, _ := NewExprEvaluator(&prql.Binary{
+		evCmpNullRHS, _ := NewExprEvaluator(&ir.Binary{
 			Op:    token.TokenEq,
 			Left:  makeJSONGetExpr(litPath("$.k"), colDoc),
-			Right: &prql.Literal{Type: prql.TypeNull},
-			Type:  prql.TypeBool,
+			Right: &ir.Literal{Type: ir.TypeNull},
+			Type:  ir.TypeBool,
 		}, []ColumnType{ctJSON}, nil)
 		_, err = evCmpNullRHS.EvalBatch(ctx, cBadUTF8, nil, nil)
 		if !errors.Is(err, record.ErrInvalidUTF8) {
@@ -484,11 +484,11 @@ func TestJSONGet_CompiledPathAndBatchFastPaths(t *testing.T) {
 		defer chunk.Close()
 
 		ctx := context.Background()
-		evFilter, err := NewExprEvaluator(&prql.Binary{
+		evFilter, err := NewExprEvaluator(&ir.Binary{
 			Op:    token.TokenEq,
 			Left:  makeJSONGetExpr(litPath("$.kind"), colDoc),
-			Right: &prql.Literal{Type: prql.TypeText, Value: "alpha"},
-			Type:  prql.TypeBool,
+			Right: &ir.Literal{Type: ir.TypeText, Value: "alpha"},
+			Type:  ir.TypeBool,
 		}, []ColumnType{ctJSON}, nil)
 		if err != nil {
 			t.Fatal(err)

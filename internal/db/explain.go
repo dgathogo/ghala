@@ -10,6 +10,7 @@ import (
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 )
 
 // ExplainOptions configures (*Engine).Explain.
@@ -81,7 +82,7 @@ func (e *Engine) Explain(ctx context.Context, query string, opts ExplainOptions)
 		if lerr != nil {
 			return NormalizeQueryError(lerr, query)
 		}
-		ps, ok := lowered.(*prql.PipelineStmt)
+		ps, ok := lowered.(*ir.PipelineStmt)
 		if !ok || ps.Pipeline == nil {
 			return fmt.Errorf("%w: explain requires a pipeline query", ErrInvalidArgument)
 		}

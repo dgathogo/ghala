@@ -14,6 +14,7 @@ import (
 	"ghala.dev/internal/ftsindex"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/stmt"
 	"ghala.dev/internal/vfs"
@@ -258,9 +259,9 @@ func TestThreeValuedCheckConstraintsAcrossDMLAndInitialDefault(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = wcat.AddColumn(t.Context(), "chk_t", &prql.ColumnDef{
+		_, err = wcat.AddColumn(t.Context(), "chk_t", &ir.ColumnDef{
 			Name:      "ceiling",
-			Type:      prql.TypeInt,
+			Type:      ir.TypeInt,
 			CheckText: "ceiling >= lo",
 		}, record.IntValue(50))
 		return err
@@ -563,10 +564,10 @@ func TestForeignKeyCascadeDepthLimitAndCycles(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = wcat.AddColumn(t.Context(), "cyc_a", &prql.ColumnDef{
+		_, err = wcat.AddColumn(t.Context(), "cyc_a", &ir.ColumnDef{
 			Name: "b_ref",
-			Type: prql.TypeInt,
-			References: &prql.ForeignKey{
+			Type: ir.TypeInt,
+			References: &ir.ForeignKey{
 				Table:    "cyc_b",
 				Column:   "id",
 				OnDelete: "cascade",

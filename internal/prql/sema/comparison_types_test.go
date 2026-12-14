@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // comparisonProvider has one column per type family the comparison rule cares
@@ -25,7 +25,7 @@ func comparisonProvider() fakeProvider {
 
 func resolveComparison(t *testing.T, query string) (*ir.Pipeline, error) {
 	t.Helper()
-	stmt, err := parser.ParsePipeline(query)
+	stmt, err := syntax.ParsePipeline(query)
 	if err != nil {
 		t.Fatalf("parse %q: %v", query, err)
 	}

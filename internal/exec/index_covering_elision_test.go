@@ -15,6 +15,7 @@ import (
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -49,11 +50,11 @@ func buildCoveringExecDB(t *testing.T, cacheSizeBytes int64, numRows int) (*test
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "tag", Type: prql.TypeText, Nullable: true},
-			{Name: "score", Type: prql.TypeInt, Nullable: true},
-			{Name: "val", Type: prql.TypeFloat, Nullable: true},
-			{Name: "body", Type: prql.TypeText, Nullable: false},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "tag", Type: ir.TypeText, Nullable: true},
+			{Name: "score", Type: ir.TypeInt, Nullable: true},
+			{Name: "val", Type: ir.TypeFloat, Nullable: true},
+			{Name: "body", Type: ir.TypeText, Nullable: false},
 		},
 	}); err != nil {
 		t.Fatal(err)

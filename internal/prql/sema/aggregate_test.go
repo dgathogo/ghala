@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // Contract: `aggregate { … }` lowers to an ir.Aggregate whose assignments are
@@ -196,7 +196,7 @@ func TestResolveAggregateUnsupported(t *testing.T) {
 		`from users | group {id} (sort id)`,
 		`from users | group {id} (filter id > 1)`,
 	} {
-		stmt, err := parser.ParsePipeline(query)
+		stmt, err := syntax.ParsePipeline(query)
 		if err != nil {
 			t.Fatalf("parse %q: %v", query, err)
 		}

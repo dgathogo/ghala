@@ -9,10 +9,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"ghala.dev/internal/prql/ast"
-	"ghala.dev/internal/prql/format"
-	"ghala.dev/internal/prql/lexer"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/syntax"
 	"ghala.dev/internal/prql/token"
 )
 
@@ -50,7 +48,7 @@ func RenameColumnInExpr(text, oldName, newName string) (string, error) {
 		return "", err
 	}
 	out := applyEdits(text, edits)
-	if _, err := parser.ParseExpr(out); err != nil {
+	if _, err := syntax.ParseExpr(out); err != nil {
 		return "", fmt.Errorf("prql: renamed expression is invalid: %w", err)
 	}
 	return out, nil
@@ -63,11 +61,11 @@ func computeRenameEdits(text, oldName, newName string, wrapped bool) ([]textEdit
 		parseSrc = "(" + text + ")"
 		offset = 1
 	}
-	expr, err := parser.ParseExpr(parseSrc)
+	expr, err := syntax.ParseExpr(parseSrc)
 	if err != nil {
 		return nil, err
 	}
-	toks, err := lexer.TokenizeAll(parseSrc)
+	toks, err := syntax.TokenizeAll(parseSrc)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +103,7 @@ func (r *exprRenamer) replacement(isFieldRoot bool) string {
 	if isFieldRoot && isBuiltinPrefixName(r.newName) {
 		return "`" + r.newName + "`"
 	}
-	return format.FormatIdent(r.newName)
+	return ir.FormatIdent(r.newName)
 }
 
 func isBuiltinPrefixName(name string) bool {
@@ -117,18 +115,18 @@ func isBuiltinPrefixName(name string) bool {
 	}
 }
 
-func isNullaryBuiltinPath(fa *ast.FieldAccessExpr) bool {
+func isNullaryBuiltinPath(fa *syntax.FieldAccessExpr) bool {
 	var parts []string
-	var cur ast.Expr = fa
+	var cur syntax.Expr = fa
 	for cur != nil {
 		switch x := cur.(type) {
-		case *ast.FieldAccessExpr:
+		case *syntax.FieldAccessExpr:
 			if x.Quoted {
 				return false
 			}
 			parts = append(parts, x.Field)
 			cur = x.Parent
-		case *ast.IdentExpr:
+		case *syntax.IdentExpr:
 			if x.Quoted {
 				return false
 			}
@@ -149,8 +147,8 @@ func isNullaryBuiltinPath(fa *ast.FieldAccessExpr) bool {
 	}
 }
 
-func isRowQualifier(e ast.Expr) bool {
-	id, ok := e.(*ast.IdentExpr)
+func isRowQualifier(e syntax.Expr) bool {
+	id, ok := e.(*syntax.IdentExpr)
 	if !ok || id.Quoted {
 		return false
 	}
@@ -196,12 +194,12 @@ func rawIdentSpan(text string, off int) int {
 	return pos - off
 }
 
-func (r *exprRenamer) walk(node ast.Expr, isFieldRoot bool, shadowed map[string]bool) error {
+func (r *exprRenamer) walk(node syntax.Expr, isFieldRoot bool, shadowed map[string]bool) error {
 	if node == nil {
 		return nil
 	}
 	switch e := node.(type) {
-	case *ast.IdentExpr:
+	case *syntax.IdentExpr:
 		if !e.Quoted && (strings.EqualFold(e.Name, "this") || strings.EqualFold(e.Name, "that")) {
 			return nil
 		}
@@ -217,7 +215,7 @@ func (r *exprRenamer) walk(node ast.Expr, isFieldRoot bool, shadowed map[string]
 		}
 		return r.recordTokenEdit(idx, r.replacement(isFieldRoot))
 
-	case *ast.FieldAccessExpr:
+	case *syntax.FieldAccessExpr:
 		if isNullaryBuiltinPath(e) {
 			return nil
 		}
@@ -233,16 +231,16 @@ func (r *exprRenamer) walk(node ast.Expr, isFieldRoot bool, shadowed map[string]
 		}
 		return r.walk(e.Parent, true, shadowed)
 
-	case *ast.UnaryExpr:
+	case *syntax.UnaryExpr:
 		return r.walk(e.Expr, false, shadowed)
 
-	case *ast.BinaryExpr:
+	case *syntax.BinaryExpr:
 		if err := r.walk(e.Left, false, shadowed); err != nil {
 			return err
 		}
 		return r.walk(e.Right, false, shadowed)
 
-	case *ast.CallExpr:
+	case *syntax.CallExpr:
 		for _, a := range e.Args {
 			if err := r.walk(a.Value, false, shadowed); err != nil {
 				return err
@@ -250,7 +248,7 @@ func (r *exprRenamer) walk(node ast.Expr, isFieldRoot bool, shadowed map[string]
 		}
 		return nil
 
-	case *ast.ArrayExpr:
+	case *syntax.ArrayExpr:
 		for _, item := range e.Items {
 			if err := r.walk(item, false, shadowed); err != nil {
 				return err
@@ -258,7 +256,7 @@ func (r *exprRenamer) walk(node ast.Expr, isFieldRoot bool, shadowed map[string]
 		}
 		return nil
 
-	case *ast.TupleExpr:
+	case *syntax.TupleExpr:
 		for _, f := range e.Fields {
 			if err := r.walk(f.Value, false, shadowed); err != nil {
 				return err
@@ -266,13 +264,13 @@ func (r *exprRenamer) walk(node ast.Expr, isFieldRoot bool, shadowed map[string]
 		}
 		return nil
 
-	case *ast.RangeExpr:
+	case *syntax.RangeExpr:
 		if err := r.walk(e.Start, false, shadowed); err != nil {
 			return err
 		}
 		return r.walk(e.End, false, shadowed)
 
-	case *ast.CaseExpr:
+	case *syntax.CaseExpr:
 		for _, br := range e.Branches {
 			if err := r.walk(br.Condition, false, shadowed); err != nil {
 				return err
@@ -283,7 +281,7 @@ func (r *exprRenamer) walk(node ast.Expr, isFieldRoot bool, shadowed map[string]
 		}
 		return nil
 
-	case *ast.FuncExpr:
+	case *syntax.FuncExpr:
 		childShadow := make(map[string]bool, len(shadowed)+len(e.Params))
 		maps.Copy(childShadow, shadowed)
 		for _, p := range e.Params {
@@ -291,7 +289,7 @@ func (r *exprRenamer) walk(node ast.Expr, isFieldRoot bool, shadowed map[string]
 		}
 		return r.walk(e.Body, false, childShadow)
 
-	case *ast.FStringExpr:
+	case *syntax.FStringExpr:
 		return r.rewriteFString(e, shadowed)
 
 	default:
@@ -299,7 +297,7 @@ func (r *exprRenamer) walk(node ast.Expr, isFieldRoot bool, shadowed map[string]
 	}
 }
 
-func (r *exprRenamer) rewriteFString(fs *ast.FStringExpr, shadowed map[string]bool) error {
+func (r *exprRenamer) rewriteFString(fs *syntax.FStringExpr, shadowed map[string]bool) error {
 	if len(fs.Parts) == 0 {
 		return nil
 	}
@@ -314,7 +312,7 @@ func (r *exprRenamer) rewriteFString(fs *ast.FStringExpr, shadowed map[string]bo
 	if bodyStart > bodyEnd {
 		return fmt.Errorf("prql: malformed f-string at offset %d", fs.Position.Offset)
 	}
-	newInterp := format.FormatIdent(r.newName)
+	newInterp := ir.FormatIdent(r.newName)
 	if isPlainFStringRenameIdent(r.newName) {
 		newInterp = r.newName
 	}
@@ -341,7 +339,7 @@ func (r *exprRenamer) rewriteFStringBody(
 	changed := false
 	for i := 0; i < len(raw); {
 		if raw[i] == '\\' {
-			_, nextI, err := lexer.DecodeEscape(raw, i)
+			_, nextI, err := syntax.DecodeEscape(raw, i)
 			if err == nil {
 				b.WriteString(raw[i:nextI])
 				i = nextI
@@ -472,7 +470,7 @@ func skipOuterEscapedQuoteString(s string, start int, outerQ, nestedQ byte) (int
 	innerEsc := false
 	for i < len(s) {
 		if s[i] == '\\' {
-			dec, nextI, err := lexer.DecodeEscape(s, i)
+			dec, nextI, err := syntax.DecodeEscape(s, i)
 			if err != nil {
 				return 0, false
 			}
@@ -525,7 +523,7 @@ func findRawInterpolationClose(raw string, start int, outerQuote byte) int {
 			}
 			i = next
 		case '\\':
-			dec, nextI, err := lexer.DecodeEscape(raw, i)
+			dec, nextI, err := syntax.DecodeEscape(raw, i)
 			if err != nil {
 				return -1
 			}
@@ -598,7 +596,7 @@ func decodeFStringOuterInterpWithMap(inner string, outerQuote byte) (string, []i
 			continue
 		}
 		if c == '\\' {
-			dec, nextI, err := lexer.DecodeEscape(inner, i)
+			dec, nextI, err := syntax.DecodeEscape(inner, i)
 			if err != nil {
 				appendSpan(i, i+1)
 				i++
@@ -610,7 +608,7 @@ func decodeFStringOuterInterpWithMap(inner string, outerQuote byte) (string, []i
 				innerEsc := false
 				for i < len(inner) {
 					if inner[i] == '\\' {
-						subDec, subNext, subErr := lexer.DecodeEscape(inner, i)
+						subDec, subNext, subErr := syntax.DecodeEscape(inner, i)
 						if subErr != nil {
 							appendSpan(i, i+1)
 							i++
@@ -700,7 +698,7 @@ func findFStringLiteralEnd(text string, start int) (end int, quote byte, delim i
 	for pos < len(text) {
 		if depth == 0 {
 			if text[pos] == '\\' {
-				_, nextPos, err := lexer.DecodeEscape(text, pos)
+				_, nextPos, err := syntax.DecodeEscape(text, pos)
 				if err != nil {
 					return 0, 0, 0, false
 				}
@@ -759,7 +757,7 @@ func findFStringLiteralEnd(text string, start int) (end int, quote byte, delim i
 			}
 			pos = next
 		case '\\':
-			dec, nextPos, err := lexer.DecodeEscape(text, pos)
+			dec, nextPos, err := syntax.DecodeEscape(text, pos)
 			if err != nil {
 				return 0, 0, 0, false
 			}

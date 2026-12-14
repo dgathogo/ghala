@@ -7,6 +7,7 @@ import (
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 )
 
 // Session tracks persistent `let` bindings and interactive transaction state
@@ -257,19 +258,19 @@ func (s *Session) stepInWriteTx(
 		return idx, nil, ExecResult{}, NormalizeQueryError(err, query)
 	}
 	switch st := lowered.(type) {
-	case *prql.LetStmt:
+	case *ir.LetStmt:
 		s.hasLets = true
 		return idx + 1, nil, ExecResult{}, nil
-	case *prql.BeginStmt:
+	case *ir.BeginStmt:
 		return idx, nil, ExecResult{}, ErrTxState
-	case *prql.VacuumStmt:
+	case *ir.VacuumStmt:
 		return idx, nil, ExecResult{}, ErrTxState
-	case *prql.ReleaseStmt:
+	case *ir.ReleaseStmt:
 		if err := s.wtx.ReleaseSavepoint(st.Name); err != nil {
 			return idx, nil, ExecResult{}, err
 		}
 		return idx + 1, nil, ExecResult{}, nil
-	case *prql.AdminStmt:
+	case *ir.AdminStmt:
 		switch st.Kind {
 		case "commit":
 			if err := s.wtx.Commit(ctx); err != nil {
@@ -323,12 +324,12 @@ func (s *Session) stepInReadTx(
 		return idx, nil, NormalizeQueryError(err, query)
 	}
 	switch st := lowered.(type) {
-	case *prql.LetStmt:
+	case *ir.LetStmt:
 		s.hasLets = true
 		return idx + 1, nil, nil
-	case *prql.BeginStmt, *prql.ReleaseStmt, *prql.VacuumStmt:
+	case *ir.BeginStmt, *ir.ReleaseStmt, *ir.VacuumStmt:
 		return idx, nil, ErrTxState
-	case *prql.AdminStmt:
+	case *ir.AdminStmt:
 		switch st.Kind {
 		case "commit", "rollback":
 			err := s.rtx.Close()
@@ -339,7 +340,7 @@ func (s *Session) stepInReadTx(
 		default:
 			return idx, nil, ErrReadOnly
 		}
-	case *prql.PipelineStmt:
+	case *ir.PipelineStmt:
 		spec := collectStmtParams(st)
 		if multiStmt && pa.isNamed {
 			markUsedNamed(spec, usedNamed)
@@ -377,10 +378,10 @@ func (s *Session) stepIdle(
 	}
 
 	switch st := lowered.(type) {
-	case *prql.LetStmt:
+	case *ir.LetStmt:
 		s.hasLets = true
 		return idx + 1, nil, ExecResult{}, nil
-	case *prql.BeginStmt:
+	case *ir.BeginStmt:
 		if st.ReadOnly {
 			rtx, err := s.engine.BeginRead(ctx)
 			if err != nil {
@@ -395,9 +396,9 @@ func (s *Session) stepIdle(
 			s.wtx = wtx
 		}
 		return idx + 1, nil, ExecResult{}, nil
-	case *prql.ReleaseStmt:
+	case *ir.ReleaseStmt:
 		return idx, nil, ExecResult{}, ErrTxState
-	case *prql.VacuumStmt:
+	case *ir.VacuumStmt:
 		if err := validateNoVacuumArgs(pa, multiStmt); err != nil {
 			return idx, nil, ExecResult{}, err
 		}
@@ -405,7 +406,7 @@ func (s *Session) stepIdle(
 			return idx, nil, ExecResult{}, err
 		}
 		return idx + 1, nil, ExecResult{}, nil
-	case *prql.AdminStmt:
+	case *ir.AdminStmt:
 		spec := collectStmtParams(st)
 		if multiStmt && pa.isNamed {
 			markUsedNamed(spec, usedNamed)
@@ -415,7 +416,7 @@ func (s *Session) stepIdle(
 			return idx, nil, ExecResult{}, aerr
 		}
 		return idx + 1, r, res, nil
-	case *prql.PipelineStmt:
+	case *ir.PipelineStmt:
 		if handled, rRows, nextComp, nextHasLets, rErr := s.engine.tryRunReadOnlyScript(
 			ctx, query, parsed[idx:], s.compiler, s.hasLets, pa, true, multiStmt, usedNamed,
 		); handled {
@@ -470,7 +471,7 @@ func (s *Session) stepIdle(
 	err = s.engine.Update(ctx, func(wtx *WriteTx) error {
 		var prevRows *Rows
 		for k := idx; k < len(parsed); k++ {
-			var curLowered prql.Statement
+			var curLowered ir.Statement
 			if k == idx && wtx.wcat.Current() == latest {
 				curLowered = lowered
 			} else {
@@ -484,23 +485,23 @@ func (s *Session) stepIdle(
 				}
 			}
 			switch st := curLowered.(type) {
-			case *prql.LetStmt:
+			case *ir.LetStmt:
 				s.hasLets = true
 				continue
-			case *prql.ReleaseStmt:
+			case *ir.ReleaseStmt:
 				if prevRows != nil {
 					_ = prevRows.Close()
 				}
 				return ErrTxState
-			case *prql.VacuumStmt:
+			case *ir.VacuumStmt:
 				segEnd = k
 				segRows = prevRows
 				return nil
-			case *prql.BeginStmt:
+			case *ir.BeginStmt:
 				segEnd = k
 				segRows = prevRows
 				return nil
-			case *prql.AdminStmt:
+			case *ir.AdminStmt:
 				switch st.Kind {
 				case "commit", "rollback", "savepoint", "rollback_to":
 					if prevRows != nil {

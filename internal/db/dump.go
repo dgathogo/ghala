@@ -16,6 +16,7 @@ import (
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/jsonb"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -227,7 +228,7 @@ func dumpSequenceWatermarks(
 			nextVal = wm + 1
 		}
 		stmt := fmt.Sprintf("alter table %s restart %s = %d",
-			prql.FormatIdent(tbl.Name), prql.FormatIdent(tbl.SequenceCol), nextVal)
+			ir.FormatIdent(tbl.Name), ir.FormatIdent(tbl.SequenceCol), nextVal)
 		if err := writeDumpStmt(bw, stmt); err != nil {
 			return err
 		}
@@ -466,7 +467,7 @@ func sortCompositesTopo(types []*catalog.CompositeDef) []*catalog.CompositeDef {
 		func(d *catalog.CompositeDef) []string {
 			var deps []string
 			for _, f := range d.Fields {
-				if f.Type == prql.TypeComposite && f.TypeName != "" {
+				if f.Type == ir.TypeComposite && f.TypeName != "" {
 					deps = append(deps, f.TypeName)
 				}
 			}
@@ -648,10 +649,10 @@ func (e *Engine) dumpTableRows(
 		}
 	}
 
-	tblIdent := prql.FormatIdent(tbl.Name)
+	tblIdent := ir.FormatIdent(tbl.Name)
 	colIdents := make([]string, len(tbl.Columns))
 	for i, c := range tbl.Columns {
-		colIdents[i] = prql.FormatIdent(c.Name)
+		colIdents[i] = ir.FormatIdent(c.Name)
 	}
 
 	recSchema := tbl.RecordSchema()
@@ -788,10 +789,10 @@ func (e *Engine) dumpRowColumnUpdates(
 	if len(idCols) == 0 || len(targetCols) == 0 {
 		return nil
 	}
-	tblIdent := prql.FormatIdent(tbl.Name)
+	tblIdent := ir.FormatIdent(tbl.Name)
 	colIdents := make([]string, len(tbl.Columns))
 	for i, c := range tbl.Columns {
-		colIdents[i] = prql.FormatIdent(c.Name)
+		colIdents[i] = ir.FormatIdent(c.Name)
 	}
 
 	recSchema := tbl.RecordSchema()
@@ -866,7 +867,7 @@ func (e *Engine) dumpRowColumnUpdates(
 
 func formatDumpValue(
 	v record.Value,
-	prqlTyp prql.Type,
+	prqlTyp ir.Type,
 	typeName string,
 	enumID int,
 	env dumpSchemaEnv,
@@ -889,32 +890,32 @@ func formatDumpValue(
 		case math.IsInf(f, -1):
 			return "(-1e308 * 10.0)", nil
 		default:
-			return prql.FormatExpr(&prql.Literal{Type: prql.TypeFloat, Value: f})
+			return ir.FormatExpr(&ir.Literal{Type: ir.TypeFloat, Value: f})
 		}
 	case record.TypeText:
-		return prql.FormatExpr(&prql.Literal{Type: prql.TypeText, Value: v.Text()})
+		return ir.FormatExpr(&ir.Literal{Type: ir.TypeText, Value: v.Text()})
 	case record.TypeBlob:
-		return prql.FormatExpr(&prql.BlobLit{Data: v.Bytes()})
+		return ir.FormatExpr(&ir.BlobLit{Data: v.Bytes()})
 	case record.TypeDate:
 		s := time.Unix(int64(v.DateDays())*86400, 0).UTC().Format("2006-01-02")
-		return prql.FormatExpr(&prql.Literal{Type: prql.TypeText, Value: s})
+		return ir.FormatExpr(&ir.Literal{Type: ir.TypeText, Value: s})
 	case record.TypeTime:
 		s := formatTimeNanos(v.TimeNanos())
-		return prql.FormatExpr(&prql.Literal{Type: prql.TypeText, Value: s})
+		return ir.FormatExpr(&ir.Literal{Type: ir.TypeText, Value: s})
 	case record.TypeTimestamp:
 		sec, nsec := v.Timestamp()
 		s := time.Unix(sec, int64(nsec)).UTC().Format(time.RFC3339Nano)
-		return prql.FormatExpr(&prql.Literal{Type: prql.TypeText, Value: s})
+		return ir.FormatExpr(&ir.Literal{Type: ir.TypeText, Value: s})
 	case record.TypeUUID:
 		u := v.UUID()
 		s := fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
-		return prql.FormatExpr(&prql.Literal{Type: prql.TypeText, Value: s})
+		return ir.FormatExpr(&ir.Literal{Type: ir.TypeText, Value: s})
 	case record.TypeJSON:
 		s, err := jsonb.ToJSONString(v.Bytes())
 		if err != nil {
 			return "", NormalizeError(err)
 		}
-		return prql.FormatExpr(&prql.Literal{Type: prql.TypeText, Value: s})
+		return ir.FormatExpr(&ir.Literal{Type: ir.TypeText, Value: s})
 	case record.TypeEnum:
 		en := env.enumByID[enumID]
 		if en == nil && typeName != "" {
@@ -926,7 +927,7 @@ func formatDumpValue(
 		ord := int64(v.Enum())
 		for _, m := range en.Members {
 			if m.Value == ord {
-				return prql.FormatIdent(en.Name) + "." + prql.FormatIdent(m.Name), nil
+				return ir.FormatIdent(en.Name) + "." + ir.FormatIdent(m.Name), nil
 			}
 		}
 		return "", fmt.Errorf("%w: enum %q ordinal %d not found", ErrCorrupt, en.Name, ord)
@@ -949,7 +950,7 @@ func formatDumpValue(
 			if err != nil {
 				return "", err
 			}
-			b.WriteString(prql.FormatIdent(f.Name))
+			b.WriteString(ir.FormatIdent(f.Name))
 			b.WriteString(" = ")
 			b.WriteString(lit)
 		}

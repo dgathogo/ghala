@@ -9,7 +9,7 @@ import (
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 )
 
@@ -18,7 +18,7 @@ func buildAggTestCatalog(t *testing.T) *catalog.Catalog {
 	b := catalog.NewBuilder(1, page.ID(1))
 	if err := b.AddEnum(catalog.EnumDef{
 		Name: "UserRole",
-		Members: []prql.EnumMember{
+		Members: []ir.EnumMember{
 			{Name: "member", Value: 0},
 			{Name: "admin", Value: 1},
 		},
@@ -31,13 +31,13 @@ func buildAggTestCatalog(t *testing.T) *catalog.Catalog {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "bio", Type: prql.TypeText, Nullable: true},
-			{Name: "age", Type: prql.TypeInt, Nullable: false},
-			{Name: "avatar", Type: prql.TypeBlob, Nullable: true},
-			{Name: "org_id", Type: prql.TypeInt, Nullable: false},
-			{Name: "score", Type: prql.TypeFloat, Nullable: true},
-			{Name: "role", Type: prql.TypeEnum, TypeName: "UserRole", Nullable: false},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "bio", Type: ir.TypeText, Nullable: true},
+			{Name: "age", Type: ir.TypeInt, Nullable: false},
+			{Name: "avatar", Type: ir.TypeBlob, Nullable: true},
+			{Name: "org_id", Type: ir.TypeInt, Nullable: false},
+			{Name: "score", Type: ir.TypeFloat, Nullable: true},
+			{Name: "role", Type: ir.TypeEnum, TypeName: "UserRole", Nullable: false},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable users: %v", err)
@@ -132,11 +132,11 @@ func TestPlanAggregate_HavingSplitAndPushdown(t *testing.T) {
 		t.Fatalf("expected org_id KeyBound, got %+v", idxScan.KeyBounds)
 	}
 	// Above HashAggregate, predicate should only reference aggregate col (Index 1 = total).
-	ref, ok := topFilter.Predicate.(*prql.Binary)
+	ref, ok := topFilter.Predicate.(*ir.Binary)
 	if !ok {
 		t.Fatalf("top filter predicate = %T, want Binary", topFilter.Predicate)
 	}
-	colRef, ok := ref.Left.(*prql.ColumnRef)
+	colRef, ok := ref.Left.(*ir.ColumnRef)
 	if !ok || colRef.Index != 1 {
 		t.Fatalf("top filter left = %+v, want ColumnRef{Index: 1}", ref.Left)
 	}
@@ -212,7 +212,7 @@ func TestPlanAggregate_TOASTPruningAndCountZeroCols(t *testing.T) {
 		t.Fatalf("count bio ProjectedCols = %v, want [1]", tsCountCol.ProjectedCols)
 	}
 	saCountCol := pCountCol.Root.(*plan.PhysicalSimpleAggregate)
-	if ref := saCountCol.Aggs[0].Args[0].Value.(*prql.ColumnRef); ref.Index != 0 {
+	if ref := saCountCol.Aggs[0].Args[0].Value.(*ir.ColumnRef); ref.Index != 0 {
 		t.Fatalf("reindexed count bio Arg index = %d, want 0", ref.Index)
 	}
 
@@ -231,13 +231,13 @@ func TestPlanAggregate_TOASTPruningAndCountZeroCols(t *testing.T) {
 	if !slices.Equal(tsGroup.ProjectedCols, []uint16{2, 4, 5}) {
 		t.Fatalf("group ProjectedCols = %v, want [2 4 5] (skipping bio/avatar TOASTs)", tsGroup.ProjectedCols)
 	}
-	if gkRef := ha.GroupKeys[0].Value.(*prql.ColumnRef); gkRef.Index != 1 {
+	if gkRef := ha.GroupKeys[0].Value.(*ir.ColumnRef); gkRef.Index != 1 {
 		t.Fatalf("reindexed GroupKey org_id index = %d, want 1", gkRef.Index)
 	}
-	if sumRef := ha.Aggs[0].Args[0].Value.(*prql.ColumnRef); sumRef.Index != 0 {
+	if sumRef := ha.Aggs[0].Args[0].Value.(*ir.ColumnRef); sumRef.Index != 0 {
 		t.Fatalf("reindexed sum(age) index = %d, want 0", sumRef.Index)
 	}
-	if maxRef := ha.Aggs[1].Args[0].Value.(*prql.ColumnRef); maxRef.Index != 2 {
+	if maxRef := ha.Aggs[1].Args[0].Value.(*ir.ColumnRef); maxRef.Index != 2 {
 		t.Fatalf("reindexed max(score) index = %d, want 2", maxRef.Index)
 	}
 
@@ -286,7 +286,7 @@ func TestPlanAggregate_CompositePostExprsAndValidation(t *testing.T) {
 	if len(sa.Aggs) != 3 || len(sa.PostExprs) != 2 {
 		t.Fatalf("Aggs=%d PostExprs=%d, want 3 and 2", len(sa.Aggs), len(sa.PostExprs))
 	}
-	if pComp.Schema[0].Type != prql.TypeFloat || pComp.Schema[1].Type != prql.TypeBool {
+	if pComp.Schema[0].Type != ir.TypeFloat || pComp.Schema[1].Type != ir.TypeBool {
 		t.Fatalf("composite schema types = [%v %v], want [float bool]", pComp.Schema[0].Type, pComp.Schema[1].Type)
 	}
 
@@ -313,7 +313,7 @@ func TestPlanAggregate_CompositePostExprsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pEnum.Schema[0].Type != prql.TypeEnum || pEnum.Schema[0].EnumID == 0 {
+	if pEnum.Schema[0].Type != ir.TypeEnum || pEnum.Schema[0].EnumID == 0 {
 		t.Fatalf("min(role) schema = %+v, want TypeEnum with non-zero EnumID", pEnum.Schema[0])
 	}
 
@@ -324,29 +324,29 @@ func TestPlanAggregate_CompositePostExprsAndValidation(t *testing.T) {
 	}
 
 	// Invalid synthetic IR: empty group keys, empty agg assignments, unknown agg func.
-	invalidPipelines := []*prql.Pipeline{
+	invalidPipelines := []*ir.Pipeline{
 		{
 			Source: "users",
-			Transforms: []prql.Transform{
-				&prql.Group{Keys: nil, Body: &prql.Aggregate{Assignments: []prql.Assignment{{
-					Name: "n", Value: &prql.Call{Func: "std.count", Type: prql.TypeInt},
+			Transforms: []ir.Transform{
+				&ir.Group{Keys: nil, Body: &ir.Aggregate{Assignments: []ir.Assignment{{
+					Name: "n", Value: &ir.Call{Func: "std.count", Type: ir.TypeInt},
 				}}}},
 			},
 		},
 		{
 			Source:     "users",
-			Transforms: []prql.Transform{&prql.Aggregate{Assignments: nil}},
+			Transforms: []ir.Transform{&ir.Aggregate{Assignments: nil}},
 		},
 		{
 			Source: "users",
-			Transforms: []prql.Transform{&prql.Aggregate{Assignments: []prql.Assignment{{
-				Name: "x", Value: &prql.Call{
+			Transforms: []ir.Transform{&ir.Aggregate{Assignments: []ir.Assignment{{
+				Name: "x", Value: &ir.Call{
 					Func: "std.sum",
-					Args: []prql.CallArg{
-						{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeInt}},
-						{Value: &prql.ColumnRef{Index: 2, Type: prql.TypeInt}},
+					Args: []ir.CallArg{
+						{Value: &ir.ColumnRef{Index: 0, Type: ir.TypeInt}},
+						{Value: &ir.ColumnRef{Index: 2, Type: ir.TypeInt}},
 					},
-					Type: prql.TypeInt,
+					Type: ir.TypeInt,
 				},
 			}}}},
 		},
@@ -358,39 +358,39 @@ func TestPlanAggregate_CompositePostExprsAndValidation(t *testing.T) {
 	}
 
 	// Synthetic IR with std.all / std.any / std.concat_array lowers as expected.
-	synAgg := &prql.Pipeline{
+	synAgg := &ir.Pipeline{
 		Source: "users",
-		Columns: []prql.Column{
-			{Name: "has_any", Type: prql.TypeBool},
-			{Name: "has_all", Type: prql.TypeBool},
-			{Name: "arr", Type: prql.TypeJSON},
+		Columns: []ir.Column{
+			{Name: "has_any", Type: ir.TypeBool},
+			{Name: "has_all", Type: ir.TypeBool},
+			{Name: "arr", Type: ir.TypeJSON},
 		},
-		Transforms: []prql.Transform{
-			&prql.Aggregate{Assignments: []prql.Assignment{
-				{Name: "has_any", Value: &prql.Call{
+		Transforms: []ir.Transform{
+			&ir.Aggregate{Assignments: []ir.Assignment{
+				{Name: "has_any", Value: &ir.Call{
 					Func: "std.any",
-					Args: []prql.CallArg{{Value: &prql.Binary{
+					Args: []ir.CallArg{{Value: &ir.Binary{
 						Op:    token.TokenGt,
-						Left:  &prql.ColumnRef{Index: 2, Name: "age", Type: prql.TypeInt},
-						Right: &prql.Literal{Value: int64(10), Type: prql.TypeInt},
-						Type:  prql.TypeBool,
+						Left:  &ir.ColumnRef{Index: 2, Name: "age", Type: ir.TypeInt},
+						Right: &ir.Literal{Value: int64(10), Type: ir.TypeInt},
+						Type:  ir.TypeBool,
 					}}},
-					Type: prql.TypeBool,
+					Type: ir.TypeBool,
 				}},
-				{Name: "has_all", Value: &prql.Call{
+				{Name: "has_all", Value: &ir.Call{
 					Func: "std.all",
-					Args: []prql.CallArg{{Value: &prql.Binary{
+					Args: []ir.CallArg{{Value: &ir.Binary{
 						Op:    token.TokenGt,
-						Left:  &prql.ColumnRef{Index: 2, Name: "age", Type: prql.TypeInt},
-						Right: &prql.Literal{Value: int64(0), Type: prql.TypeInt},
-						Type:  prql.TypeBool,
+						Left:  &ir.ColumnRef{Index: 2, Name: "age", Type: ir.TypeInt},
+						Right: &ir.Literal{Value: int64(0), Type: ir.TypeInt},
+						Type:  ir.TypeBool,
 					}}},
-					Type: prql.TypeBool,
+					Type: ir.TypeBool,
 				}},
-				{Name: "arr", Value: &prql.Call{
+				{Name: "arr", Value: &ir.Call{
 					Func: "std.concat_array",
-					Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt}}},
-					Type: prql.TypeJSON,
+					Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 0, Name: "id", Type: ir.TypeInt}}},
+					Type: ir.TypeJSON,
 				}},
 			}},
 		},
@@ -503,31 +503,31 @@ func TestPlanAggregate_ReviewRegressions(t *testing.T) {
 	}
 
 	// 5. GroupKey containing *prql.RowRef MUST NOT push post-group filter below HashAggregate.
-	rowRefGroupPipe := &prql.Pipeline{
+	rowRefGroupPipe := &ir.Pipeline{
 		Source: "users",
-		Columns: []prql.Column{
-			{Name: "row", Type: prql.TypeTuple},
-			{Name: "n", Type: prql.TypeInt},
+		Columns: []ir.Column{
+			{Name: "row", Type: ir.TypeTuple},
+			{Name: "n", Type: ir.TypeInt},
 		},
-		Transforms: []prql.Transform{
-			&prql.Group{
-				Keys: []prql.Assignment{{
+		Transforms: []ir.Transform{
+			&ir.Group{
+				Keys: []ir.Assignment{{
 					Name: "row",
-					Value: &prql.RowRef{
+					Value: &ir.RowRef{
 						Which:  "this",
 						Offset: 0,
 						Names:  []string{"id", "bio", "age", "avatar", "org_id", "score", "role"},
-						Type:   prql.TypeTuple,
+						Type:   ir.TypeTuple,
 					},
 				}},
-				Body: &prql.Aggregate{Assignments: []prql.Assignment{{
+				Body: &ir.Aggregate{Assignments: []ir.Assignment{{
 					Name:  "n",
-					Value: &prql.Call{Func: "std.count", Type: prql.TypeInt},
+					Value: &ir.Call{Func: "std.count", Type: ir.TypeInt},
 				}}},
 			},
-			&prql.Filter{
-				Predicate: &prql.IsNull{
-					Expr: &prql.ColumnRef{Index: 0, Name: "row", Type: prql.TypeTuple},
+			&ir.Filter{
+				Predicate: &ir.IsNull{
+					Expr: &ir.ColumnRef{Index: 0, Name: "row", Type: ir.TypeTuple},
 					Not:  true,
 				},
 			},
@@ -554,8 +554,8 @@ func TestPlanAggregate_ReviewRegressions(t *testing.T) {
 	if err := bStruct.AddType(catalog.CompositeDef{
 		Name: "Meta",
 		Fields: []catalog.CompositeFieldDef{
-			{FieldID: 10, Name: "rank", Type: prql.TypeInt},
-			{FieldID: 20, Name: "tag", Type: prql.TypeText},
+			{FieldID: 10, Name: "rank", Type: ir.TypeInt},
+			{FieldID: 20, Name: "tag", Type: ir.TypeText},
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -564,8 +564,8 @@ func TestPlanAggregate_ReviewRegressions(t *testing.T) {
 		Name:       "docs",
 		RootPageID: page.ID(2),
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, Nullable: false},
-			{Name: "meta", Type: prql.TypeComposite, TypeName: "Meta", Nullable: false},
+			{Name: "id", Type: ir.TypeInt, Nullable: false},
+			{Name: "meta", Type: ir.TypeComposite, TypeName: "Meta", Nullable: false},
 		},
 	}); err != nil {
 		t.Fatal(err)

@@ -11,7 +11,7 @@ import (
 	"ghala.dev/internal/fts"
 	"ghala.dev/internal/ftsindex"
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -60,7 +60,7 @@ func splitFTSProjectedCols(
 	return slots, recInts, nil
 }
 
-func ftsColumnTypes(tbl *catalog.TableDef, prqlCols []prql.Column, proj []uint16) []ColumnType {
+func ftsColumnTypes(tbl *catalog.TableDef, prqlCols []ir.Column, proj []uint16) []ColumnType {
 	out := columnTypesFromPRQL(prqlCols)
 	if len(out) != len(proj) {
 		return out
@@ -96,7 +96,7 @@ type compiledFTSSearch struct {
 	slots         []ftsProjSlot
 	recProjInts   []int
 	outSchema     []ColumnType
-	prqlCols      []prql.Column
+	prqlCols      []ir.Column
 	explainStr    string
 }
 
@@ -137,8 +137,8 @@ func compileFTSSearchNode(n *plan.PhysicalFTSSearch) (*compiledFTSSearch, error)
 	}, nil
 }
 
-func (c *compiledFTSSearch) schema() []ColumnType      { return c.outSchema }
-func (c *compiledFTSSearch) prqlSchema() []prql.Column { return c.prqlCols }
+func (c *compiledFTSSearch) schema() []ColumnType    { return c.outSchema }
+func (c *compiledFTSSearch) prqlSchema() []ir.Column { return c.prqlCols }
 func (c *compiledFTSSearch) instantiate(env *execEnv, params Params) (Operator, error) {
 	return &ftsSearchOp{
 		opBase:    newOpBase(env, c.outSchema, params),
@@ -364,7 +364,7 @@ type compiledTrigramScan struct {
 	recProjInts []int
 	rowKeyPos   int
 	outSchema   []ColumnType
-	prqlCols    []prql.Column
+	prqlCols    []ir.Column
 	explainStr  string
 }
 
@@ -407,8 +407,8 @@ func splitFTSProjectedColsToTableInts(
 	return splitProjectedCols(cols, totalCols)
 }
 
-func (c *compiledTrigramScan) schema() []ColumnType      { return c.outSchema }
-func (c *compiledTrigramScan) prqlSchema() []prql.Column { return c.prqlCols }
+func (c *compiledTrigramScan) schema() []ColumnType    { return c.outSchema }
+func (c *compiledTrigramScan) prqlSchema() []ir.Column { return c.prqlCols }
 func (c *compiledTrigramScan) instantiate(env *execEnv, params Params) (Operator, error) {
 	return &trigramScanOp{
 		opBase: newOpBase(env, c.outSchema, params),

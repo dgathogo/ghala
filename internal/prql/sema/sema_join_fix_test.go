@@ -5,13 +5,13 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 	"ghala.dev/internal/prql/token"
 )
 
 func compileJoinTest(t *testing.T, src string, tables map[string][]ir.Column) (*ir.Pipeline, error) {
 	t.Helper()
-	stmt, err := parser.ParsePipeline(src)
+	stmt, err := syntax.ParsePipeline(src)
 	if err != nil {
 		t.Fatalf("parse %q: %v", src, err)
 	}

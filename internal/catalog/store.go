@@ -15,6 +15,7 @@ import (
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -644,7 +645,7 @@ func replayEnums(cat *Catalog, b *Builder, rows []sysEnumRow) error {
 		if len(stmts) != 1 {
 			return fmt.Errorf("%w: enum %q DDL produced %d statements", ErrCorruptCatalog, r.name, len(stmts))
 		}
-		ce, ok := stmts[0].(*prql.CreateEnumStmt)
+		ce, ok := stmts[0].(*ir.CreateEnumStmt)
 		if !ok || !strings.EqualFold(ce.Name, r.name) {
 			return ErrCorruptCatalog
 		}
@@ -673,7 +674,7 @@ func replayComposites(cat *Catalog, b *Builder, rows []sysTypeRow) error {
 			if len(stmts) != 1 {
 				return fmt.Errorf("%w: type %q DDL produced %d statements", ErrCorruptCatalog, r.name, len(stmts))
 			}
-			ct, ok := stmts[0].(*prql.CreateTypeStmt)
+			ct, ok := stmts[0].(*ir.CreateTypeStmt)
 			if !ok || !strings.EqualFold(ct.Name, r.name) {
 				return ErrCorruptCatalog
 			}
@@ -743,7 +744,7 @@ func replayTables(
 		if len(stmts) != 1 {
 			return ErrCorruptCatalog
 		}
-		ct, ok := stmts[0].(*prql.CreateTableStmt)
+		ct, ok := stmts[0].(*ir.CreateTableStmt)
 		if !ok || !strings.EqualFold(ct.Name, r.name) || len(ct.Columns) != len(meta.cols) {
 			return ErrCorruptCatalog
 		}
@@ -767,7 +768,7 @@ func replayTables(
 
 func assembleTableFromDDLAndMeta(
 	cat *Catalog,
-	ct *prql.CreateTableStmt,
+	ct *ir.CreateTableStmt,
 	meta sysTableMeta,
 ) (TableDef, error) {
 	cols := make([]ColumnDef, len(ct.Columns))
@@ -787,7 +788,7 @@ func assembleTableFromDDLAndMeta(
 		var defExprText string
 		hasDef := c.Default != nil
 		if hasDef {
-			defExprText, err = prql.FormatExpr(c.Default)
+			defExprText, err = ir.FormatExpr(c.Default)
 			if err != nil {
 				return TableDef{}, ErrCorruptCatalog
 			}
@@ -853,7 +854,7 @@ func assembleTableFromDDLAndMeta(
 	expectedClustered := len(pkCols) == 1 && func() bool {
 		for _, c := range cols {
 			if strings.EqualFold(c.Name, pkCols[0]) {
-				return c.Type == prql.TypeInt
+				return c.Type == ir.TypeInt
 			}
 		}
 		return false
@@ -946,7 +947,7 @@ func replayIndexes(
 		if len(stmts) != 1 {
 			return ErrCorruptCatalog
 		}
-		ci, ok := stmts[0].(*prql.CreateIndexStmt)
+		ci, ok := stmts[0].(*ir.CreateIndexStmt)
 		if !ok || ci.IsText || !strings.EqualFold(ci.Name, r.name) ||
 			!strings.EqualFold(ci.Table, tbl.Name) || ci.Unique != r.unique {
 			return ErrCorruptCatalog
@@ -1001,7 +1002,7 @@ func replayTextIndexes(
 		if len(stmts) != 1 {
 			return ErrCorruptCatalog
 		}
-		ci, ok := stmts[0].(*prql.CreateIndexStmt)
+		ci, ok := stmts[0].(*ir.CreateIndexStmt)
 		if !ok || !ci.IsText || !strings.EqualFold(ci.Name, r.name) ||
 			!strings.EqualFold(ci.Table, tbl.Name) || ci.Tokenizer != r.tokenizer {
 			return ErrCorruptCatalog
@@ -1041,7 +1042,7 @@ func replayViews(cat *Catalog, b *Builder, rows []sysViewRow) error {
 			if len(stmts) != 1 {
 				return ErrCorruptCatalog
 			}
-			cv, ok := stmts[0].(*prql.CreateViewStmt)
+			cv, ok := stmts[0].(*ir.CreateViewStmt)
 			if !ok || cv.Pipeline == nil || !strings.EqualFold(cv.Name, r.name) {
 				return ErrCorruptCatalog
 			}
@@ -1229,16 +1230,16 @@ func FormatIndexDDL(idx *IndexDef) (string, error) {
 	if idx == nil || idx.IsPKBacking {
 		return "", nil
 	}
-	keys := make([]prql.IndexKey, len(idx.Keys))
+	keys := make([]ir.IndexKey, len(idx.Keys))
 	for i, k := range idx.Keys {
-		keys[i] = prql.IndexKey{
+		keys[i] = ir.IndexKey{
 			Column:   k.ColumnName,
 			Segments: slices.Clone(k.Segments),
 			Expr:     k.Expr,
 			ExprText: k.ExprText,
 		}
 	}
-	return prql.FormatCanonicalDDL(&prql.CreateIndexStmt{
+	return ir.FormatCanonicalDDL(&ir.CreateIndexStmt{
 		Name:          idx.Name,
 		Table:         idx.TableName,
 		TableSegments: []string{idx.TableName},
@@ -1253,11 +1254,11 @@ func FormatTextIndexDDL(tidx *TextIndexDef) (string, error) {
 	if tidx == nil {
 		return "", nil
 	}
-	keys := make([]prql.IndexKey, len(tidx.Columns))
+	keys := make([]ir.IndexKey, len(tidx.Columns))
 	for i, c := range tidx.Columns {
-		keys[i] = prql.IndexKey{Column: c, Segments: []string{c}}
+		keys[i] = ir.IndexKey{Column: c, Segments: []string{c}}
 	}
-	return prql.FormatCanonicalDDL(&prql.CreateIndexStmt{
+	return ir.FormatCanonicalDDL(&ir.CreateIndexStmt{
 		Name:          tidx.Name,
 		Table:         tidx.TableName,
 		TableSegments: []string{tidx.TableName},
@@ -1287,13 +1288,13 @@ func FormatTableWithDeferredFKs(
 	if len(stmts) != 1 {
 		return "", nil, fmt.Errorf("%w: unexpected DDL statement count %d", ErrCorruptCatalog, len(stmts))
 	}
-	ct, ok := stmts[0].(*prql.CreateTableStmt)
+	ct, ok := stmts[0].(*ir.CreateTableStmt)
 	if !ok {
 		return "", nil, fmt.Errorf("%w: expected CreateTableStmt, got %T", ErrCorruptCatalog, stmts[0])
 	}
 
-	var kept []prql.ColumnDef
-	var deferred []prql.ColumnDef
+	var kept []ir.ColumnDef
+	var deferred []ir.ColumnDef
 	for _, c := range ct.Columns {
 		if deferCols[strings.ToLower(c.Name)] {
 			deferred = append(deferred, c)
@@ -1301,7 +1302,7 @@ func FormatTableWithDeferredFKs(
 			kept = append(kept, c)
 		}
 	}
-	createDDL, err = prql.FormatCanonicalDDL(&prql.CreateTableStmt{
+	createDDL, err = ir.FormatCanonicalDDL(&ir.CreateTableStmt{
 		Name:               ct.Name,
 		Columns:            kept,
 		PrimaryKeySegments: ct.PrimaryKeySegments,
@@ -1309,11 +1310,11 @@ func FormatTableWithDeferredFKs(
 	if err != nil {
 		return "", nil, err
 	}
-	tblIdent := prql.FormatIdent(ct.Name)
+	tblIdent := ir.FormatIdent(ct.Name)
 	for _, dc := range deferred {
-		wrapDDL, werr := prql.FormatCanonicalDDL(&prql.CreateTableStmt{
+		wrapDDL, werr := ir.FormatCanonicalDDL(&ir.CreateTableStmt{
 			Name:    "_t",
-			Columns: []prql.ColumnDef{dc},
+			Columns: []ir.ColumnDef{dc},
 		})
 		if werr != nil {
 			return "", nil, werr

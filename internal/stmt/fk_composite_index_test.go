@@ -14,6 +14,7 @@ import (
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/vfs"
 )
@@ -22,7 +23,7 @@ func TestFindLeadingColIndex_RankingAndFilters(t *testing.T) {
 	metaType := catalog.CompositeDef{
 		Name: "Meta",
 		Fields: []catalog.CompositeFieldDef{
-			{FieldID: 1, Name: "sub", Type: prql.TypeText},
+			{FieldID: 1, Name: "sub", Type: ir.TypeText},
 		},
 	}
 	b := catalog.NewBuilder(1, page.ID(1))
@@ -35,11 +36,11 @@ func TestFindLeadingColIndex_RankingAndFilters(t *testing.T) {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "pid", Type: prql.TypeText, Nullable: true},
-			{Name: "tag", Type: prql.TypeText, Nullable: true},
-			{Name: "seq", Type: prql.TypeInt, Nullable: true},
-			{Name: "meta", Type: prql.TypeComposite, TypeName: "Meta", Nullable: true},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "pid", Type: ir.TypeText, Nullable: true},
+			{Name: "tag", Type: ir.TypeText, Nullable: true},
+			{Name: "seq", Type: ir.TypeInt, Nullable: true},
+			{Name: "meta", Type: ir.TypeComposite, TypeName: "Meta", Nullable: true},
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -56,10 +57,10 @@ func TestFindLeadingColIndex_RankingAndFilters(t *testing.T) {
 			TableName:  "child",
 			RootPageID: page.ID(11),
 			Keys: []catalog.IndexKeyDef{{
-				Expr: &prql.Call{
+				Expr: &ir.Call{
 					Func: "std.text.lower",
-					Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 1, Name: "pid", Type: prql.TypeText}}},
-					Type: prql.TypeText,
+					Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 1, Name: "pid", Type: ir.TypeText}}},
+					Type: ir.TypeText,
 				},
 				ExprText: "text.lower pid",
 			}},
@@ -505,9 +506,9 @@ func TestFKCompositeLeadingIndex_CascadeSetNullRestrictAndPrefixSafety(t *testin
 			ClusteredPK: true,
 			PKColumns:   []string{"id"},
 			Columns: []catalog.ColumnDef{
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-				{Name: "pid", Type: prql.TypeText, Nullable: true},
-				{Name: "seq", Type: prql.TypeInt, Nullable: false},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+				{Name: "pid", Type: ir.TypeText, Nullable: true},
+				{Name: "seq", Type: ir.TypeInt, Nullable: false},
 			},
 		}); err != nil {
 			t.Fatal(err)

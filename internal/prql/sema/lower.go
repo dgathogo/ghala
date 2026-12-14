@@ -7,9 +7,8 @@ import (
 	"sort"
 	"strings"
 
-	"ghala.dev/internal/prql/ast"
-	"ghala.dev/internal/prql/format"
 	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/syntax"
 )
 
 const (
@@ -51,14 +50,14 @@ func unknownTransform(name string) error {
 // compilation environment. It is the backend gate: the switch below is the
 // single source of truth for what the engine can execute, and every other
 // statement is reported unimplemented.
-func LowerStatement(stmt ast.Statement, provider SchemaProvider) (ir.Statement, error) {
+func LowerStatement(stmt syntax.Statement, provider SchemaProvider) (ir.Statement, error) {
 	return LowerStatementEnv(stmt, provider, NewEnv())
 }
 
 // LowerStatementEnv lowers a parsed statement against env, so `let` bindings
 // declared by earlier statements resolve. A nil env behaves as an empty one.
 func LowerStatementEnv(
-	stmt ast.Statement,
+	stmt syntax.Statement,
 	provider SchemaProvider,
 	env *Env,
 ) (ir.Statement, error) {
@@ -67,72 +66,72 @@ func LowerStatementEnv(
 	}
 	inlineCount := new(int)
 	switch st := stmt.(type) {
-	case *ast.PipelineStmt:
+	case *syntax.PipelineStmt:
 		p, err := resolvePipelineWithCount(st, provider, env, inlineCount)
 		if err != nil {
 			return nil, err
 		}
 		return &ir.PipelineStmt{Pipeline: p}, nil
 
-	case *ast.LetStmt:
+	case *syntax.LetStmt:
 		return lowerLet(st, provider, env, inlineCount)
 
-	case *ast.CreateTypeStmt:
+	case *syntax.CreateTypeStmt:
 		return lowerCreateType(st, provider)
-	case *ast.CreateEnumStmt:
+	case *syntax.CreateEnumStmt:
 		return lowerCreateEnum(st)
-	case *ast.CreateTableStmt:
+	case *syntax.CreateTableStmt:
 		return lowerCreateTable(st, provider)
-	case *ast.ImportTableStmt:
+	case *syntax.ImportTableStmt:
 		return lowerImportTable(st)
-	case *ast.CreateViewStmt:
+	case *syntax.CreateViewStmt:
 		return lowerCreateView(st, provider, env, inlineCount)
-	case *ast.CreateIndexStmt:
+	case *syntax.CreateIndexStmt:
 		return lowerCreateIndex(st, provider, env, inlineCount)
-	case *ast.AlterTableStmt:
+	case *syntax.AlterTableStmt:
 		return lowerAlterTable(st, provider)
 
-	case *ast.DropTableStmt:
+	case *syntax.DropTableStmt:
 		return &ir.DropStmt{Kind: "table", Name: st.Name, IfExists: st.IfExists}, nil
-	case *ast.DropViewStmt:
+	case *syntax.DropViewStmt:
 		return &ir.DropViewStmt{Name: st.Name, IfExists: st.IfExists}, nil
-	case *ast.DropIndexStmt:
+	case *syntax.DropIndexStmt:
 		return &ir.DropStmt{Kind: "index", Name: st.Name, IfExists: st.IfExists}, nil
-	case *ast.DropTypeStmt:
+	case *syntax.DropTypeStmt:
 		return &ir.DropStmt{Kind: "type", Name: st.Name, IfExists: st.IfExists}, nil
-	case *ast.DropEnumStmt:
+	case *syntax.DropEnumStmt:
 		return &ir.DropStmt{Kind: "enum", Name: st.Name, IfExists: st.IfExists}, nil
 
-	case *ast.InsertStmt:
+	case *syntax.InsertStmt:
 		return lowerInsert(st, provider, env, inlineCount)
-	case *ast.UpdateStmt:
+	case *syntax.UpdateStmt:
 		return lowerUpdate(st, provider, env, inlineCount)
-	case *ast.DeleteStmt:
+	case *syntax.DeleteStmt:
 		return lowerDelete(st, provider, env, inlineCount)
 
-	case *ast.CheckpointStmt:
+	case *syntax.CheckpointStmt:
 		return &ir.AdminStmt{Kind: "checkpoint"}, nil
-	case *ast.BackupStmt:
+	case *syntax.BackupStmt:
 		return &ir.AdminStmt{
 			Kind:       "backup",
 			Name:       st.Path,
 			ParamIndex: st.ParamIndex,
 			ParamName:  st.ParamName,
 		}, nil
-	case *ast.VacuumStmt:
+	case *syntax.VacuumStmt:
 		return &ir.VacuumStmt{}, nil
-	case *ast.BeginStmt:
+	case *syntax.BeginStmt:
 		return &ir.BeginStmt{ReadOnly: st.ReadOnly}, nil
-	case *ast.CommitStmt:
+	case *syntax.CommitStmt:
 		return &ir.AdminStmt{Kind: "commit"}, nil
-	case *ast.RollbackStmt:
+	case *syntax.RollbackStmt:
 		if st.To != "" {
 			return &ir.AdminStmt{Kind: "rollback_to", Name: st.To}, nil
 		}
 		return &ir.AdminStmt{Kind: "rollback"}, nil
-	case *ast.SavepointStmt:
+	case *syntax.SavepointStmt:
 		return &ir.AdminStmt{Kind: "savepoint", Name: st.Name}, nil
-	case *ast.ReleaseStmt:
+	case *syntax.ReleaseStmt:
 		return &ir.ReleaseStmt{Name: st.Name}, nil
 
 	default:
@@ -141,19 +140,19 @@ func LowerStatementEnv(
 }
 
 // describeStmt names a statement node for an unimplemented error.
-func describeStmt(stmt ast.Statement) string {
+func describeStmt(stmt syntax.Statement) string {
 	return fmt.Sprintf("statement %T", stmt)
 }
 
 // lowerLet lowers a `let` binding into the compilation environment and returns a
 // marker statement.
 func lowerLet(
-	st *ast.LetStmt,
+	st *syntax.LetStmt,
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
 ) (ir.Statement, error) {
-	if fn, ok := st.Value.(*ast.FuncExpr); ok {
+	if fn, ok := st.Value.(*syntax.FuncExpr); ok {
 		return lowerFuncLet(st.Name, fn, env)
 	}
 
@@ -181,7 +180,7 @@ func lowerLet(
 }
 
 // lowerFuncLet binds a user-defined function.
-func lowerFuncLet(name string, fn *ast.FuncExpr, env *Env) (ir.Statement, error) {
+func lowerFuncLet(name string, fn *syntax.FuncExpr, env *Env) (ir.Statement, error) {
 	if _, ok := lookupFunc(name); ok {
 		return nil, fmt.Errorf(
 			"%w: function %q shadows a standard library function",
@@ -210,12 +209,12 @@ func lowerFuncLet(name string, fn *ast.FuncExpr, env *Env) (ir.Statement, error)
 // relationValue reports whether a `let` value is a relation, returning its
 // resolved pipeline.
 func relationValue(
-	e ast.Expr,
+	e syntax.Expr,
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
 ) (*ir.Pipeline, bool, error) {
-	if call, ok := e.(*ast.CallExpr); ok && env != nil {
+	if call, ok := e.(*syntax.CallExpr); ok && env != nil {
 		if _, isUF := env.lookupUserFunc(call.Func); isUF {
 			helper := &scope{provider: provider, env: env, inlineCount: inlineCount}
 			expanded, err := helper.expandUserFuncsAST(call)
@@ -224,7 +223,7 @@ func relationValue(
 			}
 			e = expanded
 		}
-	} else if id, ok := e.(*ast.IdentExpr); ok && !id.Quoted && env != nil {
+	} else if id, ok := e.(*syntax.IdentExpr); ok && !id.Quoted && env != nil {
 		if _, isRel := env.relation(id.Name); !isRel {
 			if uf, isUF := env.lookupUserFunc(id.Name); isUF && len(uf.params) == 0 {
 				helper := &scope{provider: provider, env: env, inlineCount: inlineCount}
@@ -238,11 +237,11 @@ func relationValue(
 	}
 
 	switch v := e.(type) {
-	case *ast.ArrayExpr:
+	case *syntax.ArrayExpr:
 		if len(v.Items) == 0 {
 			return nil, false, nil
 		}
-		if _, isTuple := v.Items[0].(*ast.TupleExpr); !isTuple {
+		if _, isTuple := v.Items[0].(*syntax.TupleExpr); !isTuple {
 			return nil, false, nil
 		}
 		rel, err := resolveRelationWithCount(v.Items, env, inlineCount)
@@ -251,7 +250,7 @@ func relationValue(
 		}
 		return &ir.Pipeline{Relation: rel, Columns: rel.Columns}, true, nil
 
-	case *ast.IdentExpr:
+	case *syntax.IdentExpr:
 		if !v.Quoted && env != nil {
 			if rel, ok := env.relation(v.Name); ok {
 				return rel, true, nil
@@ -259,10 +258,10 @@ func relationValue(
 		}
 		return nil, false, nil
 
-	case *ast.CallExpr:
+	case *syntax.CallExpr:
 		calls, err := flattenPipelineExprWithScope(v, &scope{provider: provider, env: env, inlineCount: inlineCount})
 		if err == nil && len(calls) > 0 {
-			if head, ok := calls[0].(*ast.CallExpr); ok && isFromCall(head) {
+			if head, ok := calls[0].(*syntax.CallExpr); ok && isFromCall(head) {
 				p, err := resolvePipelineCallsWithCount(calls, provider, env, inlineCount)
 				if err != nil {
 					return nil, false, err
@@ -277,8 +276,8 @@ func relationValue(
 	}
 }
 
-func lowerCreateType(st *ast.CreateTypeStmt, provider SchemaProvider) (ir.Statement, error) {
-	tup, ok := st.Type.(*ast.TupleType)
+func lowerCreateType(st *syntax.CreateTypeStmt, provider SchemaProvider) (ir.Statement, error) {
+	tup, ok := st.Type.(*syntax.TupleType)
 	if !ok {
 		return nil, fmt.Errorf("%w: create type %q requires a struct body", ErrInvalidArgument, st.Name)
 	}
@@ -342,8 +341,8 @@ func checkTypeCycle(typeName string, provider SchemaProvider, visited map[string
 }
 
 // lowerTypeFields resolves the fields of a composite type body.
-func lowerTypeFields(typ ast.TypeExpr) ([]ir.TypeField, error) {
-	tup, ok := typ.(*ast.TupleType)
+func lowerTypeFields(typ syntax.TypeExpr) ([]ir.TypeField, error) {
+	tup, ok := typ.(*syntax.TupleType)
 	if !ok {
 		return nil, nil
 	}
@@ -363,21 +362,21 @@ func lowerTypeFields(typ ast.TypeExpr) ([]ir.TypeField, error) {
 }
 
 // columnTypeName resolves a column or composite-field type expression.
-func columnTypeName(column string, typ ast.TypeExpr) (ir.Type, string, error) {
+func columnTypeName(column string, typ syntax.TypeExpr) (ir.Type, string, error) {
 	switch typ.(type) {
-	case *ast.ArrayType:
+	case *syntax.ArrayType:
 		return ir.TypeUnknown, "", fmt.Errorf(
 			"%w: column %q is an array; arrays are not supported as column types, use a json column",
 			ErrUnsupportedColumnType,
 			column,
 		)
-	case *ast.TupleType:
+	case *syntax.TupleType:
 		return ir.TypeUnknown, "", fmt.Errorf(
 			"%w: column %q is a tuple; declare a composite type with `create type` and use it by name",
 			ErrUnsupportedColumnType,
 			column,
 		)
-	case *ast.FuncType:
+	case *syntax.FuncType:
 		return ir.TypeUnknown, "", fmt.Errorf(
 			"%w: column %q is a function type; functions are not column types",
 			ErrUnsupportedColumnType,
@@ -388,7 +387,7 @@ func columnTypeName(column string, typ ast.TypeExpr) (ir.Type, string, error) {
 	}
 }
 
-func lowerCreateEnum(st *ast.CreateEnumStmt) (ir.Statement, error) {
+func lowerCreateEnum(st *syntax.CreateEnumStmt) (ir.Statement, error) {
 	if len(st.Members) > MaxEnumMembers {
 		return nil, fmt.Errorf(
 			"%w: %d members, maximum is %d",
@@ -420,7 +419,7 @@ func lowerCreateEnum(st *ast.CreateEnumStmt) (ir.Statement, error) {
 
 // lowerColumnDef resolves one column definition: its type, default expression,
 // and foreign key.
-func lowerColumnDef(c ast.ColumnDef, provider SchemaProvider) (ir.ColumnDef, ir.Type, error) {
+func lowerColumnDef(c syntax.ColumnDef, provider SchemaProvider) (ir.ColumnDef, ir.Type, error) {
 	typ, typeName, err := columnTypeName(c.Name, c.Type)
 	if err != nil {
 		return ir.ColumnDef{}, ir.TypeUnknown, err
@@ -479,7 +478,7 @@ func lowerColumnDef(c ast.ColumnDef, provider SchemaProvider) (ir.ColumnDef, ir.
 	}, typ, nil
 }
 
-func lowerAlterTable(st *ast.AlterTableStmt, provider SchemaProvider) (ir.Statement, error) {
+func lowerAlterTable(st *syntax.AlterTableStmt, provider SchemaProvider) (ir.Statement, error) {
 	tblSegs := []string{st.Table}
 	if st.Rename != nil {
 		var colSegs []string
@@ -565,7 +564,7 @@ func lowerAlterTable(st *ast.AlterTableStmt, provider SchemaProvider) (ir.Statem
 	return &ir.AlterTableStmt{Table: st.Table, TableSegments: tblSegs, Add: &col}, nil
 }
 
-func lowerCreateTable(st *ast.CreateTableStmt, provider SchemaProvider) (ir.Statement, error) {
+func lowerCreateTable(st *syntax.CreateTableStmt, provider SchemaProvider) (ir.Statement, error) {
 	if len(st.Columns) == 0 {
 		return nil, fmt.Errorf("%w: create table %q requires at least one column", ErrInvalidArgument, st.Name)
 	}
@@ -663,7 +662,7 @@ func lowerCreateTable(st *ast.CreateTableStmt, provider SchemaProvider) (ir.Stat
 }
 
 func lowerCreateView(
-	st *ast.CreateViewStmt,
+	st *syntax.CreateViewStmt,
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
@@ -684,7 +683,7 @@ func lowerCreateView(
 	if err != nil {
 		return nil, err
 	}
-	canonQuery, err := format.FormatPipeline(p)
+	canonQuery, err := ir.FormatPipeline(p)
 	if err != nil {
 		return nil, err
 	}
@@ -698,7 +697,7 @@ func lowerCreateView(
 }
 
 func lowerCreateIndex(
-	st *ast.CreateIndexStmt,
+	st *syntax.CreateIndexStmt,
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
@@ -810,7 +809,7 @@ func lowerCreateIndex(
 			if err := validateIndexExpr(resolved); err != nil {
 				return nil, err
 			}
-			exprText, err := format.FormatExpr(resolved)
+			exprText, err := ir.FormatExpr(resolved)
 			if err != nil {
 				return nil, err
 			}
@@ -1027,7 +1026,7 @@ func sanitizeIdentPart(s string) string {
 }
 
 func lowerInsert(
-	st *ast.InsertStmt,
+	st *syntax.InsertStmt,
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
@@ -1168,7 +1167,7 @@ func lowerInsert(
 // lowerInsertConflict resolves an insert's optional `on conflict` clause into
 // out.Conflict.
 func lowerInsertConflict(
-	st *ast.InsertStmt,
+	st *syntax.InsertStmt,
 	s *scope,
 	tableCols []ir.Column,
 	out *ir.InsertStmt,
@@ -1216,7 +1215,7 @@ func lowerInsertConflict(
 
 // lowerConflictAssignments resolves the `do update { … }` body.
 func (s *scope) lowerConflictAssignments(
-	assignments []ast.Assignment,
+	assignments []syntax.Assignment,
 	tableCols []ir.Column,
 	tableName string,
 ) ([]ir.Assignment, error) {
@@ -1261,7 +1260,7 @@ func (s *scope) lowerConflictAssignments(
 // lowerConflictWhere resolves the optional `filter` guard on a `do update`
 // clause.
 func (s *scope) lowerConflictWhere(
-	where ast.Expr,
+	where syntax.Expr,
 	tableCols []ir.Column,
 	tableName string,
 ) (ir.Expr, error) {
@@ -1427,7 +1426,7 @@ func constraintSetMatches(constraint, targetKeys []string) bool {
 func validateInsertFieldSegments(
 	segs []string,
 	displayName string,
-	expr ast.Expr,
+	expr syntax.Expr,
 	tableCols []ir.Column,
 	tableName string,
 	provider SchemaProvider,
@@ -1439,7 +1438,7 @@ func validateInsertFieldSegments(
 	if idx, col, err := lookupColumnSegments(tableCols, segs); err != nil {
 		return nil, err
 	} else if idx >= 0 {
-		if tup, ok := expr.(*ast.TupleExpr); ok {
+		if tup, ok := expr.(*syntax.TupleExpr); ok {
 			if len(col.Fields) == 0 && col.TypeName != "" && provider != nil {
 				if fields, ok := provider.Composite(col.TypeName); ok {
 					col.Fields = fields
@@ -1512,7 +1511,7 @@ func validateInsertFieldSegments(
 }
 
 func lowerUpdate(
-	st *ast.UpdateStmt,
+	st *syntax.UpdateStmt,
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
@@ -1559,7 +1558,7 @@ func lowerUpdate(
 
 func resolveTargetColumnIfPresent(
 	segs []string,
-	expr ast.Expr,
+	expr syntax.Expr,
 	cols []ir.Column,
 	provider SchemaProvider,
 ) (*ir.Column, error) {
@@ -1578,7 +1577,7 @@ func resolveTargetColumnIfPresent(
 }
 
 func lowerDelete(
-	st *ast.DeleteStmt,
+	st *syntax.DeleteStmt,
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
@@ -1622,7 +1621,7 @@ func checkColumnFromDef(col ir.ColumnDef, t ir.Type, provider SchemaProvider) ir
 	}
 }
 
-func validateColumnCheck(col ast.ColumnDef, checkCols []ir.Column, provider SchemaProvider) (string, error) {
+func validateColumnCheck(col syntax.ColumnDef, checkCols []ir.Column, provider SchemaProvider) (string, error) {
 	if col.Check == nil {
 		return "", nil
 	}
@@ -1646,7 +1645,7 @@ func validateColumnCheck(col ast.ColumnDef, checkCols []ir.Column, provider Sche
 			ErrInvalidArgument, col.Name, err,
 		)
 	}
-	return format.FormatExpr(resolved)
+	return ir.FormatExpr(resolved)
 }
 
 func (s *scope) coerceAndCheckTargetType(
@@ -1681,7 +1680,7 @@ func (s *scope) coerceAndCheckTargetType(
 // lowerReturning resolves a DML statement's `returning` projection against the
 // affected row's columns.
 func lowerReturning(
-	assigns []ast.Assignment,
+	assigns []syntax.Assignment,
 	cols []ir.Column,
 	provider SchemaProvider,
 	env *Env,

@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/syntax"
 	"ghala.dev/internal/prql/token"
 )
 
@@ -55,7 +55,7 @@ func chargeBudget(budget *int, cost int) error {
 // expandUserFuncsAST macro-expands user-defined `let` function calls inside an
 // AST expression so window/aggregate calls and relation-producing functions
 // inline before transform classification.
-func (s *scope) expandUserFuncsAST(e ast.Expr) (ast.Expr, error) {
+func (s *scope) expandUserFuncsAST(e syntax.Expr) (syntax.Expr, error) {
 	if e == nil || s.env == nil || len(s.env.funcs) == 0 {
 		return e, nil
 	}
@@ -68,7 +68,7 @@ func (s *scope) isShadowedFunc(name string) bool {
 	return len(s.shadowedFuncs) > 0 && s.shadowedFuncs[strings.ToLower(name)]
 }
 
-func (s *scope) expandUserFuncsASTWithWeight(e ast.Expr, budget *int) (ast.Expr, int, error) {
+func (s *scope) expandUserFuncsASTWithWeight(e syntax.Expr, budget *int) (syntax.Expr, int, error) {
 	if e == nil {
 		return nil, 0, nil
 	}
@@ -76,7 +76,7 @@ func (s *scope) expandUserFuncsASTWithWeight(e ast.Expr, budget *int) (ast.Expr,
 		return nil, 0, err
 	}
 	switch ex := e.(type) {
-	case *ast.CallExpr:
+	case *syntax.CallExpr:
 		if !s.isShadowedFunc(ex.Func) {
 			if uf, ok := s.env.lookupUserFunc(ex.Func); ok {
 				if slices.Contains(s.activeFuncs, ex.Func) {
@@ -91,7 +91,7 @@ func (s *scope) expandUserFuncsASTWithWeight(e ast.Expr, budget *int) (ast.Expr,
 						ErrInvalidArgument, ex.Func, len(uf.params), len(ex.Args),
 					)
 				}
-				subst := make(map[string]ast.Expr, len(uf.params))
+				subst := make(map[string]syntax.Expr, len(uf.params))
 				weights := make(map[string]int, len(uf.params))
 				for i, a := range ex.Args {
 					if a.Name != "" {
@@ -115,7 +115,7 @@ func (s *scope) expandUserFuncsASTWithWeight(e ast.Expr, budget *int) (ast.Expr,
 		}
 		changed := false
 		totalW := 1
-		newArgs := make([]ast.CallArg, len(ex.Args))
+		newArgs := make([]syntax.CallArg, len(ex.Args))
 		for i, a := range ex.Args {
 			v, w, err := s.expandUserFuncsASTWithWeight(a.Value, budget)
 			if err != nil {
@@ -135,7 +135,7 @@ func (s *scope) expandUserFuncsASTWithWeight(e ast.Expr, budget *int) (ast.Expr,
 		cp.Args = newArgs
 		return &cp, totalW, nil
 
-	case *ast.FieldAccessExpr:
+	case *syntax.FieldAccessExpr:
 		p, w, err := s.expandUserFuncsASTWithWeight(ex.Parent, budget)
 		if err != nil {
 			return nil, 0, err
@@ -147,7 +147,7 @@ func (s *scope) expandUserFuncsASTWithWeight(e ast.Expr, budget *int) (ast.Expr,
 		cp.Parent = p
 		return &cp, 1 + w, nil
 
-	case *ast.BinaryExpr:
+	case *syntax.BinaryExpr:
 		l, lw, err := s.expandUserFuncsASTWithWeight(ex.Left, budget)
 		if err != nil {
 			return nil, 0, err
@@ -164,7 +164,7 @@ func (s *scope) expandUserFuncsASTWithWeight(e ast.Expr, budget *int) (ast.Expr,
 		cp.Right = r
 		return &cp, 1 + lw + rw, nil
 
-	case *ast.UnaryExpr:
+	case *syntax.UnaryExpr:
 		sub, w, err := s.expandUserFuncsASTWithWeight(ex.Expr, budget)
 		if err != nil {
 			return nil, 0, err
@@ -176,7 +176,7 @@ func (s *scope) expandUserFuncsASTWithWeight(e ast.Expr, budget *int) (ast.Expr,
 		cp.Expr = sub
 		return &cp, 1 + w, nil
 
-	case *ast.RangeExpr:
+	case *syntax.RangeExpr:
 		st, sw, err := s.expandUserFuncsASTWithWeight(ex.Start, budget)
 		if err != nil {
 			return nil, 0, err
@@ -193,10 +193,10 @@ func (s *scope) expandUserFuncsASTWithWeight(e ast.Expr, budget *int) (ast.Expr,
 		cp.End = en
 		return &cp, 1 + sw + ew, nil
 
-	case *ast.CaseExpr:
+	case *syntax.CaseExpr:
 		changed := false
 		totalW := 1
-		branches := make([]ast.CaseBranch, len(ex.Branches))
+		branches := make([]syntax.CaseBranch, len(ex.Branches))
 		for i, br := range ex.Branches {
 			c, cw, err := s.expandUserFuncsASTWithWeight(br.Condition, budget)
 			if err != nil {
@@ -210,7 +210,7 @@ func (s *scope) expandUserFuncsASTWithWeight(e ast.Expr, budget *int) (ast.Expr,
 			if c != br.Condition || v != br.Value {
 				changed = true
 			}
-			branches[i] = ast.CaseBranch{Condition: c, Value: v}
+			branches[i] = syntax.CaseBranch{Condition: c, Value: v}
 		}
 		if !changed {
 			return ex, totalW, nil
@@ -219,10 +219,10 @@ func (s *scope) expandUserFuncsASTWithWeight(e ast.Expr, budget *int) (ast.Expr,
 		cp.Branches = branches
 		return &cp, totalW, nil
 
-	case *ast.TupleExpr:
+	case *syntax.TupleExpr:
 		changed := false
 		totalW := 1
-		fields := make([]ast.TupleField, len(ex.Fields))
+		fields := make([]syntax.TupleField, len(ex.Fields))
 		for i, f := range ex.Fields {
 			v, w, err := s.expandUserFuncsASTWithWeight(f.Value, budget)
 			if err != nil {
@@ -242,10 +242,10 @@ func (s *scope) expandUserFuncsASTWithWeight(e ast.Expr, budget *int) (ast.Expr,
 		cp.Fields = fields
 		return &cp, totalW, nil
 
-	case *ast.ArrayExpr:
+	case *syntax.ArrayExpr:
 		changed := false
 		totalW := 1
-		items := make([]ast.Expr, len(ex.Items))
+		items := make([]syntax.Expr, len(ex.Items))
 		for i, it := range ex.Items {
 			v, w, err := s.expandUserFuncsASTWithWeight(it, budget)
 			if err != nil {
@@ -264,10 +264,10 @@ func (s *scope) expandUserFuncsASTWithWeight(e ast.Expr, budget *int) (ast.Expr,
 		cp.Items = items
 		return &cp, totalW, nil
 
-	case *ast.FStringExpr:
+	case *syntax.FStringExpr:
 		changed := false
 		totalW := 1
-		parts := make([]ast.FStringPart, len(ex.Parts))
+		parts := make([]syntax.FStringPart, len(ex.Parts))
 		for i, p := range ex.Parts {
 			if p.Expr != nil {
 				v, w, err := s.expandUserFuncsASTWithWeight(p.Expr, budget)
@@ -291,7 +291,7 @@ func (s *scope) expandUserFuncsASTWithWeight(e ast.Expr, budget *int) (ast.Expr,
 		cp.Parts = parts
 		return &cp, totalW, nil
 
-	case *ast.FuncExpr:
+	case *syntax.FuncExpr:
 		child := *s
 		if len(ex.Params) > 0 {
 			shadow := make(map[string]bool, len(s.shadowedFuncs)+len(ex.Params))
@@ -312,7 +312,7 @@ func (s *scope) expandUserFuncsASTWithWeight(e ast.Expr, budget *int) (ast.Expr,
 		cp.Body = b
 		return &cp, 1 + w, nil
 
-	case *ast.IdentExpr:
+	case *syntax.IdentExpr:
 		if !ex.Quoted && s.env != nil && !s.isShadowedFunc(ex.Name) {
 			idx, _, err := lookupColumnSegments(s.columns, []string{ex.Name})
 			if err != nil {
@@ -340,11 +340,11 @@ func (s *scope) expandUserFuncsASTWithWeight(e ast.Expr, budget *int) (ast.Expr,
 }
 
 func substituteParamsASTWithWeight(
-	e ast.Expr,
-	subst map[string]ast.Expr,
+	e syntax.Expr,
+	subst map[string]syntax.Expr,
 	weights map[string]int,
 	budget *int,
-) (ast.Expr, int, error) {
+) (syntax.Expr, int, error) {
 	if e == nil {
 		return nil, 0, nil
 	}
@@ -355,7 +355,7 @@ func substituteParamsASTWithWeight(
 		return nil, 0, err
 	}
 	switch ex := e.(type) {
-	case *ast.IdentExpr:
+	case *syntax.IdentExpr:
 		if rep, ok := subst[ex.Name]; ok {
 			w := max(weights[ex.Name], 1)
 			if err := chargeBudget(budget, w-1); err != nil {
@@ -364,7 +364,7 @@ func substituteParamsASTWithWeight(
 			return rep, w, nil
 		}
 		return ex, 1, nil
-	case *ast.FieldAccessExpr:
+	case *syntax.FieldAccessExpr:
 		p, w, err := substituteParamsASTWithWeight(ex.Parent, subst, weights, budget)
 		if err != nil {
 			return nil, 0, err
@@ -375,7 +375,7 @@ func substituteParamsASTWithWeight(
 		cp := *ex
 		cp.Parent = p
 		return &cp, 1 + w, nil
-	case *ast.UnaryExpr:
+	case *syntax.UnaryExpr:
 		sub, w, err := substituteParamsASTWithWeight(ex.Expr, subst, weights, budget)
 		if err != nil {
 			return nil, 0, err
@@ -386,7 +386,7 @@ func substituteParamsASTWithWeight(
 		cp := *ex
 		cp.Expr = sub
 		return &cp, 1 + w, nil
-	case *ast.BinaryExpr:
+	case *syntax.BinaryExpr:
 		l, lw, err := substituteParamsASTWithWeight(ex.Left, subst, weights, budget)
 		if err != nil {
 			return nil, 0, err
@@ -402,8 +402,8 @@ func substituteParamsASTWithWeight(
 		cp.Left = l
 		cp.Right = r
 		return &cp, 1 + lw + rw, nil
-	case *ast.CallExpr:
-		args := make([]ast.CallArg, len(ex.Args))
+	case *syntax.CallExpr:
+		args := make([]syntax.CallArg, len(ex.Args))
 		changed := false
 		totalW := 1
 		for i, a := range ex.Args {
@@ -424,8 +424,8 @@ func substituteParamsASTWithWeight(
 		cp := *ex
 		cp.Args = args
 		return &cp, totalW, nil
-	case *ast.TupleExpr:
-		fields := make([]ast.TupleField, len(ex.Fields))
+	case *syntax.TupleExpr:
+		fields := make([]syntax.TupleField, len(ex.Fields))
 		changed := false
 		totalW := 1
 		for i, f := range ex.Fields {
@@ -446,8 +446,8 @@ func substituteParamsASTWithWeight(
 		cp := *ex
 		cp.Fields = fields
 		return &cp, totalW, nil
-	case *ast.ArrayExpr:
-		items := make([]ast.Expr, len(ex.Items))
+	case *syntax.ArrayExpr:
+		items := make([]syntax.Expr, len(ex.Items))
 		changed := false
 		totalW := 1
 		for i, it := range ex.Items {
@@ -467,7 +467,7 @@ func substituteParamsASTWithWeight(
 		cp := *ex
 		cp.Items = items
 		return &cp, totalW, nil
-	case *ast.RangeExpr:
+	case *syntax.RangeExpr:
 		st, sw, err := substituteParamsASTWithWeight(ex.Start, subst, weights, budget)
 		if err != nil {
 			return nil, 0, err
@@ -483,8 +483,8 @@ func substituteParamsASTWithWeight(
 		cp.Start = st
 		cp.End = en
 		return &cp, 1 + sw + ew, nil
-	case *ast.CaseExpr:
-		branches := make([]ast.CaseBranch, len(ex.Branches))
+	case *syntax.CaseExpr:
+		branches := make([]syntax.CaseBranch, len(ex.Branches))
 		changed := false
 		totalW := 1
 		for i, br := range ex.Branches {
@@ -500,7 +500,7 @@ func substituteParamsASTWithWeight(
 			if c != br.Condition || v != br.Value {
 				changed = true
 			}
-			branches[i] = ast.CaseBranch{Condition: c, Value: v}
+			branches[i] = syntax.CaseBranch{Condition: c, Value: v}
 		}
 		if !changed {
 			return ex, totalW, nil
@@ -508,8 +508,8 @@ func substituteParamsASTWithWeight(
 		cp := *ex
 		cp.Branches = branches
 		return &cp, totalW, nil
-	case *ast.FStringExpr:
-		parts := make([]ast.FStringPart, len(ex.Parts))
+	case *syntax.FStringExpr:
+		parts := make([]syntax.FStringPart, len(ex.Parts))
 		changed := false
 		totalW := 1
 		for i, p := range ex.Parts {
@@ -534,8 +534,8 @@ func substituteParamsASTWithWeight(
 		cp := *ex
 		cp.Parts = parts
 		return &cp, totalW, nil
-	case *ast.FuncExpr:
-		filtered := make(map[string]ast.Expr, len(subst))
+	case *syntax.FuncExpr:
+		filtered := make(map[string]syntax.Expr, len(subst))
 		maps.Copy(filtered, subst)
 		for _, p := range ex.Params {
 			delete(filtered, p.Name)
@@ -622,7 +622,7 @@ func chargeIRExpr(e ir.Expr, budget *int) error {
 // The body is resolved in a child scope that keeps the caller's columns (late
 // binding) and adds the parameter bindings, so a parameter shadows a column of
 // the same name.
-func (s *scope) inlineFunc(name string, uf *userFunc, call *ast.CallExpr) (ir.Expr, error) {
+func (s *scope) inlineFunc(name string, uf *userFunc, call *syntax.CallExpr) (ir.Expr, error) {
 	if slices.Contains(s.activeFuncs, name) {
 		return nil, fmt.Errorf(
 			"%w: recursive function %q",
@@ -670,22 +670,22 @@ func (s *scope) inlineFunc(name string, uf *userFunc, call *ast.CallExpr) (ir.Ex
 	return res, nil
 }
 
-func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
+func (s *scope) resolveExpr(e syntax.Expr) (ir.Expr, error) {
 	switch ex := e.(type) {
-	case *ast.LiteralExpr:
+	case *syntax.LiteralExpr:
 		return literal(ex)
 
-	case *ast.ParamExpr:
+	case *syntax.ParamExpr:
 		return &ir.Param{Name: ex.Name, Index: ex.Index}, nil
 
-	case *ast.IdentExpr:
+	case *syntax.IdentExpr:
 		// A function parameter shadows everything else while its body is inlined.
 		if v, ok := s.params[ex.Name]; ok {
 			return v, nil
 		}
 		// A visible column shadows a `let` binding of the same name; only when
 		// no column matches does a bound scalar substitute.
-		if res, err := s.resolveColumnIdents([]ast.Ident{{Name: ex.Name, Quoted: ex.Quoted}}); err == nil {
+		if res, err := s.resolveColumnIdents([]syntax.Ident{{Name: ex.Name, Quoted: ex.Quoted}}); err == nil {
 			return res, nil
 		} else if !ex.Quoted && errors.Is(err, ErrColumnNotFound) {
 			if bound, ok := s.env.scalar(ex.Name); ok {
@@ -697,14 +697,14 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 				return bound, nil
 			}
 			if uf, ok := s.env.lookupUserFunc(ex.Name); ok && len(uf.params) == 0 {
-				return s.inlineFunc(ex.Name, uf, &ast.CallExpr{Func: ex.Name})
+				return s.inlineFunc(ex.Name, uf, &syntax.CallExpr{Func: ex.Name})
 			}
 			return nil, err
 		} else {
 			return nil, err
 		}
 
-	case *ast.FieldAccessExpr:
+	case *syntax.FieldAccessExpr:
 		idents, ok := fieldAccessIdents(ex)
 		if !ok {
 			expanded, eerr := s.expandUserFuncsAST(ex)
@@ -741,14 +741,14 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		// A nullary stdlib function is written bare (`date.now`), so the parser
 		// yields a field access rather than a call. Resolve it as a call.
 		if path := dottedPath(ex); nullaryFuncs[strings.ToLower(path)] {
-			return s.resolveExpr(&ast.CallExpr{Func: path, Position: ex.Pos()})
+			return s.resolveExpr(&syntax.CallExpr{Func: path, Position: ex.Pos()})
 		}
 		if errors.Is(colErr, errScalarFieldAccess) {
 			return nil, fmt.Errorf("%w: %q", ErrFieldNotFound, dottedPath(ex))
 		}
 		return nil, colErr
 
-	case *ast.UnaryExpr:
+	case *syntax.UnaryExpr:
 		if ex.Op == token.TokenEq {
 			return s.resolveSelfEquality(ex)
 		}
@@ -758,10 +758,10 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		}
 		return &ir.Unary{Op: ex.Op, Expr: sub, Type: unaryType(ex.Op, sub)}, nil
 
-	case *ast.BinaryExpr:
+	case *syntax.BinaryExpr:
 		return s.resolveBinaryWith(ex, s.resolveExpr)
 
-	case *ast.CallExpr:
+	case *syntax.CallExpr:
 		// A user-defined function is inlined at its call site before stdlib
 		// resolution, so a user function may shadow a stdlib name.
 		if !s.isShadowedFunc(ex.Func) {
@@ -771,19 +771,19 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 		}
 		return s.resolveBuiltinCallWith(ex, s.resolveExpr)
 
-	case *ast.FStringExpr:
+	case *syntax.FStringExpr:
 		return s.resolveInterpolatedStringWith(ex.Parts, s.resolveExpr)
 
-	case *ast.ArrayExpr:
+	case *syntax.ArrayExpr:
 		return s.resolveArrayWith(ex, s.resolveExpr)
 
-	case *ast.TupleExpr:
+	case *syntax.TupleExpr:
 		return s.resolveTupleWith(ex, s.resolveExpr)
 
-	case *ast.RangeExpr:
+	case *syntax.RangeExpr:
 		return s.resolveRangeWith(ex, s.resolveExpr)
 
-	case *ast.CaseExpr:
+	case *syntax.CaseExpr:
 		return s.resolveCaseWith(ex, s.resolveExpr)
 
 	default:
@@ -792,8 +792,8 @@ func (s *scope) resolveExpr(e ast.Expr) (ir.Expr, error) {
 }
 
 func (s *scope) resolveBuiltinCallWith(
-	ex *ast.CallExpr,
-	resolveChild func(ast.Expr) (ir.Expr, error),
+	ex *syntax.CallExpr,
+	resolveChild func(syntax.Expr) (ir.Expr, error),
 ) (ir.Expr, error) {
 	fn, ok := lookupFunc(ex.Func)
 	if !ok {
@@ -965,8 +965,8 @@ func (s *scope) resolveBuiltinCallWith(
 }
 
 func (s *scope) resolveArrayWith(
-	ex *ast.ArrayExpr,
-	resolveChild func(ast.Expr) (ir.Expr, error),
+	ex *syntax.ArrayExpr,
+	resolveChild func(syntax.Expr) (ir.Expr, error),
 ) (ir.Expr, error) {
 	items := make([]ir.Expr, len(ex.Items))
 	for i, it := range ex.Items {
@@ -980,8 +980,8 @@ func (s *scope) resolveArrayWith(
 }
 
 func (s *scope) resolveTupleWith(
-	ex *ast.TupleExpr,
-	resolveChild func(ast.Expr) (ir.Expr, error),
+	ex *syntax.TupleExpr,
+	resolveChild func(syntax.Expr) (ir.Expr, error),
 ) (ir.Expr, error) {
 	fields := make([]ir.TupleField, len(ex.Fields))
 	for i, f := range ex.Fields {
@@ -1009,8 +1009,8 @@ func (s *scope) resolveTupleWith(
 // resolveInterpolatedStringWith resolves f-strings using resolveChild for each
 // interpolated part.
 func (s *scope) resolveInterpolatedStringWith(
-	raw []ast.FStringPart,
-	resolveChild func(ast.Expr) (ir.Expr, error),
+	raw []syntax.FStringPart,
+	resolveChild func(syntax.Expr) (ir.Expr, error),
 ) (ir.Expr, error) {
 	parts := make([]ir.FStringPart, len(raw))
 	for i, p := range raw {
@@ -1029,8 +1029,8 @@ func (s *scope) resolveInterpolatedStringWith(
 
 // resolveDateDiffArgsWith resolves `date.diff unit start end` using resolveChild.
 func (s *scope) resolveDateDiffArgsWith(
-	ex *ast.CallExpr,
-	resolveChild func(ast.Expr) (ir.Expr, error),
+	ex *syntax.CallExpr,
+	resolveChild func(syntax.Expr) (ir.Expr, error),
 ) ([]ir.CallArg, error) {
 	if len(ex.Args) != 3 {
 		return nil, fmt.Errorf(
@@ -1054,8 +1054,8 @@ func (s *scope) resolveDateDiffArgsWith(
 }
 
 // dateDiffUnit lowers the unit argument of `date.diff` from a string literal.
-func dateDiffUnit(e ast.Expr) (ir.Expr, error) {
-	if lit, ok := e.(*ast.LiteralExpr); ok && lit.Type == token.TokenString {
+func dateDiffUnit(e syntax.Expr) (ir.Expr, error) {
+	if lit, ok := e.(*syntax.LiteralExpr); ok && lit.Type == token.TokenString {
 		return &ir.Literal{Value: lit.Value, Type: ir.TypeText}, nil
 	}
 	return nil, fmt.Errorf(
@@ -1068,11 +1068,11 @@ func dateDiffUnit(e ast.Expr) (ir.Expr, error) {
 // the result type. A typ of TypeUnknown means "the argument's type", used by
 // `abs`, which preserves the argument's integer or float kind.
 func (s *scope) resolveMathCallWith(
-	ex *ast.CallExpr,
+	ex *syntax.CallExpr,
 	name string,
 	arity int,
 	typ ir.Type,
-	resolveChild func(ast.Expr) (ir.Expr, error),
+	resolveChild func(syntax.Expr) (ir.Expr, error),
 ) (ir.Expr, error) {
 	args, err := s.resolveCallArgsWith(ex, resolveChild)
 	if err != nil {
@@ -1092,8 +1092,8 @@ func (s *scope) resolveMathCallWith(
 
 // resolveCallArgsWith resolves a call's arguments in order using resolveChild.
 func (s *scope) resolveCallArgsWith(
-	ex *ast.CallExpr,
-	resolveChild func(ast.Expr) (ir.Expr, error),
+	ex *syntax.CallExpr,
+	resolveChild func(syntax.Expr) (ir.Expr, error),
 ) ([]ir.CallArg, error) {
 	args := make([]ir.CallArg, len(ex.Args))
 	for i, a := range ex.Args {
@@ -1107,9 +1107,9 @@ func (s *scope) resolveCallArgsWith(
 }
 
 // describeExprNode names an expression node for an unimplemented error.
-func describeExprNode(e ast.Expr) string {
+func describeExprNode(e syntax.Expr) string {
 	switch e.(type) {
-	case *ast.FuncExpr:
+	case *syntax.FuncExpr:
 		return "function definitions"
 	default:
 		return fmt.Sprintf("expression %T", e)
@@ -1118,12 +1118,12 @@ func describeExprNode(e ast.Expr) string {
 
 // resolveSelfEquality lowers PRQL's self-equality operator `==col` (used in join
 // conditions) into `this.col == that.col`.
-func (s *scope) resolveSelfEquality(ex *ast.UnaryExpr) (ir.Expr, error) {
+func (s *scope) resolveSelfEquality(ex *syntax.UnaryExpr) (ir.Expr, error) {
 	idents, ok := exprIdents(ex.Expr)
 	if !ok {
 		return nil, fmt.Errorf("%w: `==` expects a column name", ErrInvalidArgument)
 	}
-	thisIdents := append([]ast.Ident{{Name: "this"}}, idents...)
+	thisIdents := append([]syntax.Ident{{Name: "this"}}, idents...)
 	left, err := s.resolveColumnIdents(thisIdents)
 	if err != nil {
 		if errors.Is(err, ErrColumnNotFound) && len(idents) == 1 {
@@ -1137,7 +1137,7 @@ func (s *scope) resolveSelfEquality(ex *ast.UnaryExpr) (ir.Expr, error) {
 			return nil, err
 		}
 	}
-	thatIdents := append([]ast.Ident{{Name: "that"}}, idents...)
+	thatIdents := append([]syntax.Ident{{Name: "that"}}, idents...)
 	right, err := s.resolveColumnIdents(thatIdents)
 	if err != nil {
 		return nil, err
@@ -1191,8 +1191,8 @@ func resolveUniqueSuffix(cols []ir.Column, name string, provider SchemaProvider)
 
 // resolveCaseWith lowers a `case [ cond => value, ... ]` expression using resolveChild.
 func (s *scope) resolveCaseWith(
-	ex *ast.CaseExpr,
-	resolveChild func(ast.Expr) (ir.Expr, error),
+	ex *syntax.CaseExpr,
+	resolveChild func(syntax.Expr) (ir.Expr, error),
 ) (ir.Expr, error) {
 	if len(ex.Branches) == 0 {
 		return nil, fmt.Errorf("%w: case requires at least one branch", ErrInvalidArgument)
@@ -1273,9 +1273,9 @@ func (s *scope) unifyCaseBranches(branches []ir.CaseBranch) (ir.Type, error) {
 // window leaves (provided by leafFn), applying PRQL's null normalization,
 // type-identity coercions, and case branch unification uniformly.
 func (s *scope) resolveCompositeExpr(
-	e ast.Expr,
-	leafFn func(ast.Expr) (ir.Expr, bool, error),
-	fallbackFn func(ast.Expr) (ir.Expr, bool, error),
+	e syntax.Expr,
+	leafFn func(syntax.Expr) (ir.Expr, bool, error),
+	fallbackFn func(syntax.Expr) (ir.Expr, bool, error),
 ) (ir.Expr, bool, error) {
 	if leaf, handled, err := leafFn(e); err != nil {
 		return nil, false, err
@@ -1283,7 +1283,7 @@ func (s *scope) resolveCompositeExpr(
 		return leaf, true, nil
 	}
 	has := false
-	subResolve := func(child ast.Expr) (ir.Expr, error) {
+	subResolve := func(child syntax.Expr) (ir.Expr, error) {
 		r, childHas, err := s.resolveCompositeExpr(child, leafFn, fallbackFn)
 		if err != nil {
 			return nil, err
@@ -1299,9 +1299,9 @@ func (s *scope) resolveCompositeExpr(
 		err error
 	)
 	switch ex := e.(type) {
-	case *ast.BinaryExpr:
+	case *syntax.BinaryExpr:
 		out, err = s.resolveBinaryWith(ex, subResolve)
-	case *ast.UnaryExpr:
+	case *syntax.UnaryExpr:
 		if ex.Op == token.TokenEq {
 			return fallbackFn(e)
 		}
@@ -1310,17 +1310,17 @@ func (s *scope) resolveCompositeExpr(
 		if err == nil {
 			out = &ir.Unary{Op: ex.Op, Expr: inner, Type: unaryType(ex.Op, inner)}
 		}
-	case *ast.CaseExpr:
+	case *syntax.CaseExpr:
 		out, err = s.resolveCaseWith(ex, subResolve)
-	case *ast.CallExpr:
+	case *syntax.CallExpr:
 		out, err = s.resolveBuiltinCallWith(ex, subResolve)
-	case *ast.FStringExpr:
+	case *syntax.FStringExpr:
 		out, err = s.resolveInterpolatedStringWith(ex.Parts, subResolve)
-	case *ast.ArrayExpr:
+	case *syntax.ArrayExpr:
 		out, err = s.resolveArrayWith(ex, subResolve)
-	case *ast.TupleExpr:
+	case *syntax.TupleExpr:
 		out, err = s.resolveTupleWith(ex, subResolve)
-	case *ast.RangeExpr:
+	case *syntax.RangeExpr:
 		out, err = s.resolveRangeWith(ex, subResolve)
 	default:
 		return fallbackFn(e)
@@ -1333,8 +1333,8 @@ func (s *scope) resolveCompositeExpr(
 
 // resolveRangeWith lowers a range literal `start..end` using resolveChild.
 func (s *scope) resolveRangeWith(
-	ex *ast.RangeExpr,
-	resolveChild func(ast.Expr) (ir.Expr, error),
+	ex *syntax.RangeExpr,
+	resolveChild func(syntax.Expr) (ir.Expr, error),
 ) (ir.Expr, error) {
 	r := &ir.Range{Type: ir.TypeRange}
 	if ex.Start != nil {
@@ -1357,8 +1357,8 @@ func (s *scope) resolveRangeWith(
 // resolveBinaryWith resolves a binary expression using resolveChild, applying
 // PRQL's null-as-value normalization and comparison coercions.
 func (s *scope) resolveBinaryWith(
-	ex *ast.BinaryExpr,
-	resolveChild func(ast.Expr) (ir.Expr, error),
+	ex *syntax.BinaryExpr,
+	resolveChild func(syntax.Expr) (ir.Expr, error),
 ) (ir.Expr, error) {
 	if ex.Op == token.TokenEq || ex.Op == token.TokenNeq {
 		lNull := isNullLiteral(ex.Left)
@@ -1423,7 +1423,7 @@ func segsNeedsRootQuoted(segs []string, provider SchemaProvider) bool {
 	return isBuiltinPrefix(segs[0]) || isDeclaredEnum(provider, segs[0])
 }
 
-func pathNeedsRootQuoted(idents []ast.Ident, provider SchemaProvider) bool {
+func pathNeedsRootQuoted(idents []syntax.Ident, provider SchemaProvider) bool {
 	if len(idents) < 2 {
 		return false
 	}
@@ -1432,7 +1432,7 @@ func pathNeedsRootQuoted(idents []ast.Ident, provider SchemaProvider) bool {
 }
 
 // resolveColumnIdents resolves discrete identifier segments against the scope.
-func (s *scope) resolveColumnIdents(idents []ast.Ident) (ir.Expr, error) {
+func (s *scope) resolveColumnIdents(idents []syntax.Ident) (ir.Expr, error) {
 	if len(idents) == 0 {
 		return nil, fmt.Errorf("%w: empty column path", ErrColumnNotFound)
 	}
@@ -1542,8 +1542,8 @@ func (s *scope) resolveColumnIdents(idents []ast.Ident) (ir.Expr, error) {
 // an enum member value. It reports ok=false when the parent is not a declared
 // enum type, so the caller falls through to ordinary column resolution. A
 // declared enum whose member is unknown is a hard error.
-func (s *scope) resolveEnumRef(ex *ast.FieldAccessExpr) (ir.Expr, bool, error) {
-	parent, ok := ex.Parent.(*ast.IdentExpr)
+func (s *scope) resolveEnumRef(ex *syntax.FieldAccessExpr) (ir.Expr, bool, error) {
+	parent, ok := ex.Parent.(*syntax.IdentExpr)
 	if !ok || s.provider == nil {
 		return nil, false, nil
 	}

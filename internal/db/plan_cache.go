@@ -10,14 +10,14 @@ import (
 	"unicode/utf8"
 
 	"ghala.dev/internal/exec"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/stmt"
 )
 
 type constantFolder struct{}
 
-func (constantFolder) FoldConst(expr prql.Expr) (record.Value, bool, error) {
+func (constantFolder) FoldConst(expr ir.Expr) (record.Value, bool, error) {
 	return exec.FoldConstant(expr)
 }
 
@@ -200,12 +200,12 @@ func isAllASCIIDigits(s string) bool {
 	return true
 }
 
-func collectStmtParams(s prql.Statement) stmtParamSpec {
+func collectStmtParams(s ir.Statement) stmtParamSpec {
 	var spec stmtParamSpec
 	switch v := s.(type) {
-	case *prql.PipelineStmt:
+	case *ir.PipelineStmt:
 		collectPipelineParams(v.Pipeline, &spec)
-	case *prql.InsertStmt:
+	case *ir.InsertStmt:
 		collectPipelineParams(v.Source, &spec)
 		for _, row := range v.Rows {
 			for _, ex := range row {
@@ -221,7 +221,7 @@ func collectStmtParams(s prql.Statement) stmtParamSpec {
 		for _, a := range v.Returning {
 			collectExprParams(a.Value, &spec)
 		}
-	case *prql.UpdateStmt:
+	case *ir.UpdateStmt:
 		collectPipelineParams(v.Pipeline, &spec)
 		for _, a := range v.Assignments {
 			collectExprParams(a.Value, &spec)
@@ -229,12 +229,12 @@ func collectStmtParams(s prql.Statement) stmtParamSpec {
 		for _, a := range v.Returning {
 			collectExprParams(a.Value, &spec)
 		}
-	case *prql.DeleteStmt:
+	case *ir.DeleteStmt:
 		collectPipelineParams(v.Pipeline, &spec)
 		for _, a := range v.Returning {
 			collectExprParams(a.Value, &spec)
 		}
-	case *prql.AdminStmt:
+	case *ir.AdminStmt:
 		if v.ParamIndex > 0 {
 			spec.record(v.ParamIndex, v.ParamName)
 		}
@@ -242,7 +242,7 @@ func collectStmtParams(s prql.Statement) stmtParamSpec {
 	return spec
 }
 
-func collectPipelineParams(p *prql.Pipeline, spec *stmtParamSpec) {
+func collectPipelineParams(p *ir.Pipeline, spec *stmtParamSpec) {
 	if p == nil {
 		return
 	}
@@ -256,40 +256,40 @@ func collectPipelineParams(p *prql.Pipeline, spec *stmtParamSpec) {
 	collectPipelineParams(p.Subquery, spec)
 	for _, tr := range p.Transforms {
 		switch t := tr.(type) {
-		case *prql.Filter:
+		case *ir.Filter:
 			collectExprParams(t.Predicate, spec)
-		case *prql.Select:
+		case *ir.Select:
 			for _, f := range t.Fields {
 				collectExprParams(f, spec)
 			}
-		case *prql.Derive:
+		case *ir.Derive:
 			for _, a := range t.Assignments {
 				collectExprParams(a.Value, spec)
 			}
-		case *prql.Sort:
+		case *ir.Sort:
 			for _, sf := range t.Fields {
 				collectExprParams(sf.Expr, spec)
 			}
-		case *prql.Take:
+		case *ir.Take:
 			collectExprParams(t.Start, spec)
 			collectExprParams(t.End, spec)
-		case *prql.Join:
+		case *ir.Join:
 			collectPipelineParams(t.Relation, spec)
 			collectExprParams(t.On, spec)
-		case *prql.Aggregate:
+		case *ir.Aggregate:
 			for _, a := range t.Assignments {
 				collectExprParams(a.Value, spec)
 			}
-		case *prql.Group:
+		case *ir.Group:
 			for _, k := range t.Keys {
 				collectExprParams(k.Value, spec)
 			}
 			switch b := t.Body.(type) {
-			case *prql.Aggregate:
+			case *ir.Aggregate:
 				for _, a := range b.Assignments {
 					collectExprParams(a.Value, spec)
 				}
-			case *prql.Window:
+			case *ir.Window:
 				for _, a := range b.Assignments {
 					collectExprParams(a.Value, spec)
 				}
@@ -297,55 +297,55 @@ func collectPipelineParams(p *prql.Pipeline, spec *stmtParamSpec) {
 					collectExprParams(sf.Expr, spec)
 				}
 			}
-		case *prql.SetOp:
+		case *ir.SetOp:
 			collectPipelineParams(t.Relation, spec)
-		case *prql.Window:
+		case *ir.Window:
 			for _, a := range t.Assignments {
 				collectExprParams(a.Value, spec)
 			}
 			for _, sf := range t.Order {
 				collectExprParams(sf.Expr, spec)
 			}
-		case *prql.SearchTransform:
+		case *ir.SearchTransform:
 			collectExprParams(t.Query, spec)
 		}
 	}
 }
 
-func collectExprParams(e prql.Expr, spec *stmtParamSpec) {
+func collectExprParams(e ir.Expr, spec *stmtParamSpec) {
 	if e == nil {
 		return
 	}
 	switch ex := e.(type) {
-	case *prql.Param:
+	case *ir.Param:
 		spec.record(ex.Index, ex.Name)
-	case *prql.Unary:
+	case *ir.Unary:
 		collectExprParams(ex.Expr, spec)
-	case *prql.Binary:
+	case *ir.Binary:
 		collectExprParams(ex.Left, spec)
 		collectExprParams(ex.Right, spec)
-	case *prql.IsNull:
+	case *ir.IsNull:
 		collectExprParams(ex.Expr, spec)
-	case *prql.Call:
+	case *ir.Call:
 		for _, a := range ex.Args {
 			collectExprParams(a.Value, spec)
 		}
-	case *prql.FString:
+	case *ir.FString:
 		for _, part := range ex.Parts {
 			collectExprParams(part.Expr, spec)
 		}
-	case *prql.Array:
+	case *ir.Array:
 		for _, item := range ex.Items {
 			collectExprParams(item, spec)
 		}
-	case *prql.Tuple:
+	case *ir.Tuple:
 		for _, f := range ex.Fields {
 			collectExprParams(f.Value, spec)
 		}
-	case *prql.Range:
+	case *ir.Range:
 		collectExprParams(ex.Start, spec)
 		collectExprParams(ex.End, spec)
-	case *prql.Case:
+	case *ir.Case:
 		for _, br := range ex.Branches {
 			collectExprParams(br.Condition, spec)
 			collectExprParams(br.Value, spec)
@@ -517,11 +517,11 @@ func validateNamedArgsUsed(pa parsedArgs, used map[string]bool) error {
 	return nil
 }
 
-func clonePRQLCols(cols []prql.Column) []prql.Column {
+func clonePRQLCols(cols []ir.Column) []ir.Column {
 	if len(cols) == 0 {
 		return nil
 	}
-	out := make([]prql.Column, len(cols))
+	out := make([]ir.Column, len(cols))
 	for i, c := range cols {
 		c.Segments = slices.Clone(c.Segments)
 		c.Fields = clonePRQLCols(c.Fields)

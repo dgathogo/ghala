@@ -6,6 +6,7 @@ import (
 
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
@@ -15,12 +16,12 @@ func TestPRQLAndRecordLiteralCorpusParity(t *testing.T) {
 		Name:       "lit",
 		RootPageID: 2,
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
-			{Name: "d", Type: prql.TypeDate, Nullable: true},
-			{Name: "tm", Type: prql.TypeTime, Nullable: true},
-			{Name: "ts", Type: prql.TypeTimestamp, Nullable: true},
-			{Name: "u", Type: prql.TypeUUID, Nullable: true},
-			{Name: "j", Type: prql.TypeJSON, Nullable: true},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+			{Name: "d", Type: ir.TypeDate, Nullable: true},
+			{Name: "tm", Type: ir.TypeTime, Nullable: true},
+			{Name: "ts", Type: ir.TypeTimestamp, Nullable: true},
+			{Name: "u", Type: ir.TypeUUID, Nullable: true},
+			{Name: "j", Type: ir.TypeJSON, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatalf("AddTable: %v", err)

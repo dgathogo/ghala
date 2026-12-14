@@ -19,7 +19,7 @@ cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/st
 | `internal/valcmp` | Three-valued logic, exact mixed-numeric (`2^53`) comparators, and index bound normalization |
 | `internal/btree` | Clustered `int64` Table B+Trees, secondary/unique/`INCLUDE` Index B+Trees, `BulkLoader`, and `Verify` |
 | `internal/catalog` | `sys_schema` B+Tree, immutable MVCC `*Catalog` snapshots, and DDL catalog mutations |
-| `internal/prql` | PRQL front-end: `token`, `lexer`, `ast`, `parser`, `ir`, `format`, `sema`, and the `prql` facade |
+| `internal/prql` | PRQL front-end: `token`, `syntax`, `ir`, `sema`, and the `prql` facade |
 | `internal/plan` | Logical/physical query planner, constant folding, filter pushdown, index selection, and join ordering |
 | `internal/exec` | Columnar `Chunk` runtime, `WorkMem` accounting, expression evaluator, and Volcano operators |
 | `internal/stmt` | Transactional DML, `CHECK`/`UNIQUE`/`FK` enforcement, `ON CONFLICT`, `RETURNING`, CSV import, and index builds |
@@ -33,7 +33,7 @@ cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/st
 ## Front-end boundary
 
 - The parser accepts the PRQL grammar; `internal/prql/sema` lowers the supported dialect to `ir` and reports `ErrUnimplemented` for unsupported constructs (`docs/PRQL_GRAMMAR.md`).
-- The backend consumes only the `internal/prql` facade and shared leaf `internal/prql/token`, never `prql/ast`, `prql/lexer`, `prql/parser`, `prql/sema`, `prql/ir`, or `prql/format`.
+- The backend consumes the `internal/prql` facade plus shared leaves `internal/prql/ir` and `internal/prql/token`, never `prql/syntax` or `prql/sema`.
 - The front-end is **storage-free and I/O-free** (no storage imports and no `os` filesystem access).
 - `create table [if not exists] <name> from_csv "<path>"` and `… from_text format:csv "<data>"` validate arguments in the front-end and infer/load rows in the engine via `internal/stmt`.
 
@@ -61,7 +61,7 @@ cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/st
 
 ## Package boundaries (enforced by `depguard` in `.golangci.yml`)
 
-- Every internal package uses strict unidirectional `depguard` allow-lists (`vfs-stdlib-only`, `page-stdlib-only`, `pager-layering`, `record-layering`, `btree-layering`, `catalog-layering`, `valcmp-layering`, `plan-layering`, `exec-layering`, `stmt-layering`, `db-layering`, `driver-layering`, `ghala-layering`, `cmd-ghala-public-only`).
+- Every internal package uses strict unidirectional `depguard` allow-lists (`token-layering`, `syntax-layering`, `ir-layering`, `sema-layering`, `vfs-stdlib-only`, `page-stdlib-only`, `pager-layering`, `record-layering`, `btree-layering`, `catalog-layering`, `valcmp-layering`, `plan-layering`, `exec-layering`, `stmt-layering`, `db-layering`, `driver-layering`, `ghala-layering`, `cmd-ghala-public-only`).
 - `internal/driver` imports only `$gostd`, `ghala.dev/internal/vfs`, and `ghala.dev/internal/db` (never root `ghala.dev`).
 - All JSON encoding/decoding uses `encoding/json/v2` / `encoding/json/jsontext` (`json-v2-only`).
 

@@ -17,7 +17,7 @@ import (
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/valcmp"
 )
@@ -58,9 +58,9 @@ func buildStartsWithExecDB(t *testing.T) *testDB {
 		ClusteredPK: false,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeText, PrimaryKey: true, Nullable: false},
-			{Name: "country", Type: prql.TypeText, Nullable: false},
-			{Name: "name", Type: prql.TypeText, Nullable: true},
+			{Name: "id", Type: ir.TypeText, PrimaryKey: true, Nullable: false},
+			{Name: "country", Type: ir.TypeText, Nullable: false},
+			{Name: "name", Type: ir.TypeText, Nullable: true},
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -94,10 +94,10 @@ func buildStartsWithExecDB(t *testing.T) *testDB {
 			TableName:  "stations",
 			RootPageID: lowerIdxRoot,
 			Keys: []catalog.IndexKeyDef{{
-				Expr: &prql.Call{
+				Expr: &ir.Call{
 					Func: "std.text.lower",
-					Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 2, Name: "name", Type: prql.TypeText}}},
-					Type: prql.TypeText,
+					Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 2, Name: "name", Type: ir.TypeText}}},
+					Type: ir.TypeText,
 				},
 				ExprText: "text.lower name",
 			}},
@@ -216,26 +216,26 @@ func runAllStartsWithOracle(t *testing.T, db *testDB, prefix string, descSort bo
 	if err != nil {
 		t.Fatal(err)
 	}
-	pipe := &prql.Pipeline{
+	pipe := &ir.Pipeline{
 		Source:  "stations",
 		Columns: tCols,
-		Transforms: []prql.Transform{
-			&prql.Filter{
-				Predicate: &prql.Call{
+		Transforms: []ir.Transform{
+			&ir.Filter{
+				Predicate: &ir.Call{
 					Func: "std.text.starts_with",
-					Args: []prql.CallArg{
-						{Value: &prql.Literal{Type: prql.TypeText, Value: prefix}},
-						{Value: &prql.ColumnRef{Index: 2, Name: "name", Type: prql.TypeText}},
+					Args: []ir.CallArg{
+						{Value: &ir.Literal{Type: ir.TypeText, Value: prefix}},
+						{Value: &ir.ColumnRef{Index: 2, Name: "name", Type: ir.TypeText}},
 					},
-					Type: prql.TypeBool,
+					Type: ir.TypeBool,
 				},
 			},
-			&prql.Sort{Fields: []prql.SortField{{
-				Expr: &prql.ColumnRef{Index: 2, Name: "name", Type: prql.TypeText},
+			&ir.Sort{Fields: []ir.SortField{{
+				Expr: &ir.ColumnRef{Index: 2, Name: "name", Type: ir.TypeText},
 				Desc: descSort,
 			}}},
-			&prql.Select{
-				Fields: []prql.Expr{&prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeText}},
+			&ir.Select{
+				Fields: []ir.Expr{&ir.ColumnRef{Index: 0, Name: "id", Type: ir.TypeText}},
 				Names:  []string{"id"},
 			},
 		},
@@ -390,20 +390,20 @@ func TestStartsWith_ExecOracle(t *testing.T) {
 	}
 }
 
-func makeInCall(items []prql.Expr, needle prql.Expr) *prql.Call {
-	return &prql.Call{
+func makeInCall(items []ir.Expr, needle ir.Expr) *ir.Call {
+	return &ir.Call{
 		Func: "std.in",
-		Args: []prql.CallArg{
-			{Value: &prql.Array{Items: items}},
+		Args: []ir.CallArg{
+			{Value: &ir.Array{Items: items}},
 			{Value: needle},
 		},
-		Type: prql.TypeBool,
+		Type: ir.TypeBool,
 	}
 }
 
 func evalScalarAndBatchSingleRow(
 	t *testing.T,
-	expr prql.Expr,
+	expr ir.Expr,
 	colType exec.ColumnType,
 	val record.Value,
 	allNull bool,
@@ -457,16 +457,16 @@ func evalScalarAndBatchSingleRow(
 }
 
 func TestInHashSet_3VLAndAllTypes(t *testing.T) {
-	colInt := &prql.ColumnRef{Index: 0, Name: "x", Type: prql.TypeInt}
-	colFloat := &prql.ColumnRef{Index: 0, Name: "x", Type: prql.TypeFloat}
-	colText := &prql.ColumnRef{Index: 0, Name: "x", Type: prql.TypeText}
-	colBool := &prql.ColumnRef{Index: 0, Name: "x", Type: prql.TypeBool}
-	colBlob := &prql.ColumnRef{Index: 0, Name: "x", Type: prql.TypeBlob}
-	colDate := &prql.ColumnRef{Index: 0, Name: "x", Type: prql.TypeDate}
-	colTime := &prql.ColumnRef{Index: 0, Name: "x", Type: prql.TypeTime}
-	colTS := &prql.ColumnRef{Index: 0, Name: "x", Type: prql.TypeTimestamp}
-	colUUID := &prql.ColumnRef{Index: 0, Name: "x", Type: prql.TypeUUID}
-	colEnum1 := &prql.ColumnRef{Index: 0, Name: "x", Type: prql.TypeEnum, EnumID: 1}
+	colInt := &ir.ColumnRef{Index: 0, Name: "x", Type: ir.TypeInt}
+	colFloat := &ir.ColumnRef{Index: 0, Name: "x", Type: ir.TypeFloat}
+	colText := &ir.ColumnRef{Index: 0, Name: "x", Type: ir.TypeText}
+	colBool := &ir.ColumnRef{Index: 0, Name: "x", Type: ir.TypeBool}
+	colBlob := &ir.ColumnRef{Index: 0, Name: "x", Type: ir.TypeBlob}
+	colDate := &ir.ColumnRef{Index: 0, Name: "x", Type: ir.TypeDate}
+	colTime := &ir.ColumnRef{Index: 0, Name: "x", Type: ir.TypeTime}
+	colTS := &ir.ColumnRef{Index: 0, Name: "x", Type: ir.TypeTimestamp}
+	colUUID := &ir.ColumnRef{Index: 0, Name: "x", Type: ir.TypeUUID}
+	colEnum1 := &ir.ColumnRef{Index: 0, Name: "x", Type: ir.TypeEnum, EnumID: 1}
 
 	t.Run("empty array always false even on NULL or wrong type", func(t *testing.T) {
 		e := makeInCall(nil, colInt)
@@ -491,9 +491,9 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 	})
 
 	t.Run("all-null array always NULL even on wrong type", func(t *testing.T) {
-		items := []prql.Expr{
-			&prql.Literal{Type: prql.TypeNull},
-			&prql.Literal{Type: prql.TypeNull},
+		items := []ir.Expr{
+			&ir.Literal{Type: ir.TypeNull},
+			&ir.Literal{Type: ir.TypeNull},
 		}
 		got, err := evalScalarAndBatchSingleRow(
 			t,
@@ -508,10 +508,10 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 	})
 
 	t.Run("hasNull hit=true miss=NULL null-needle=NULL", func(t *testing.T) {
-		items := []prql.Expr{
-			&prql.Literal{Type: prql.TypeText, Value: "US"},
-			&prql.Literal{Type: prql.TypeNull},
-			&prql.Literal{Type: prql.TypeText, Value: "DE"},
+		items := []ir.Expr{
+			&ir.Literal{Type: ir.TypeText, Value: "US"},
+			&ir.Literal{Type: ir.TypeNull},
+			&ir.Literal{Type: ir.TypeText, Value: "DE"},
 		}
 		expr := makeInCall(items, colText)
 		ct := exec.ColumnType{Type: record.TypeText, Nullable: true}
@@ -531,21 +531,21 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 	})
 
 	t.Run("cross-type numeric edge cases including >2^53 and NaN and -0.0", func(t *testing.T) {
-		items := []prql.Expr{
-			&prql.Literal{Type: prql.TypeInt, Value: int64(1)},
-			&prql.Literal{Type: prql.TypeFloat, Value: math.Copysign(0, -1)},
-			&prql.Literal{Type: prql.TypeInt, Value: int64(math.MinInt64)},
-			&prql.Literal{Type: prql.TypeFloat, Value: float64(int64(1 << 53))},
-			&prql.Literal{Type: prql.TypeInt, Value: int64((1 << 53) + 1)},
-			&prql.Literal{Type: prql.TypeFloat, Value: math.NaN()},
-			&prql.Literal{Type: prql.TypeFloat, Value: math.Inf(1)},
+		items := []ir.Expr{
+			&ir.Literal{Type: ir.TypeInt, Value: int64(1)},
+			&ir.Literal{Type: ir.TypeFloat, Value: math.Copysign(0, -1)},
+			&ir.Literal{Type: ir.TypeInt, Value: int64(math.MinInt64)},
+			&ir.Literal{Type: ir.TypeFloat, Value: float64(int64(1 << 53))},
+			&ir.Literal{Type: ir.TypeInt, Value: int64((1 << 53) + 1)},
+			&ir.Literal{Type: ir.TypeFloat, Value: math.NaN()},
+			&ir.Literal{Type: ir.TypeFloat, Value: math.Inf(1)},
 		}
 		eInt := makeInCall(items, colInt)
 		eFlt := makeInCall(items, colFloat)
 		ctI := exec.ColumnType{Type: record.TypeInt, Nullable: true}
 		ctF := exec.ColumnType{Type: record.TypeFloat, Nullable: true}
 
-		check := func(expr prql.Expr, ct exec.ColumnType, v record.Value, want bool) {
+		check := func(expr ir.Expr, ct exec.ColumnType, v record.Value, want bool) {
 			t.Helper()
 			got, err := evalScalarAndBatchSingleRow(t, expr, ct, v, false)
 			if err != nil || got.IsNull() || got.Bool() != want {
@@ -566,18 +566,18 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 		check(eInt, ctI, record.IntValue(999), false)
 
 		// +0x1p63 != math.MaxInt64, and -Inf == -Inf != +Inf.
-		edgeNums := makeInCall([]prql.Expr{
-			&prql.Literal{Type: prql.TypeFloat, Value: float64(0x1p63)},
-			&prql.Literal{Type: prql.TypeFloat, Value: math.Inf(-1)},
+		edgeNums := makeInCall([]ir.Expr{
+			&ir.Literal{Type: ir.TypeFloat, Value: float64(0x1p63)},
+			&ir.Literal{Type: ir.TypeFloat, Value: math.Inf(-1)},
 		}, colInt)
 		check(edgeNums, ctI, record.IntValue(math.MaxInt64), false)
-		check(makeInCall([]prql.Expr{
-			&prql.Literal{Type: prql.TypeFloat, Value: float64(0x1p63)},
-			&prql.Literal{Type: prql.TypeFloat, Value: math.Inf(-1)},
+		check(makeInCall([]ir.Expr{
+			&ir.Literal{Type: ir.TypeFloat, Value: float64(0x1p63)},
+			&ir.Literal{Type: ir.TypeFloat, Value: math.Inf(-1)},
 		}, colFloat), ctF, record.FloatValue(math.Inf(-1)), true)
-		check(makeInCall([]prql.Expr{
-			&prql.Literal{Type: prql.TypeFloat, Value: float64(0x1p63)},
-			&prql.Literal{Type: prql.TypeFloat, Value: math.Inf(-1)},
+		check(makeInCall([]ir.Expr{
+			&ir.Literal{Type: ir.TypeFloat, Value: float64(0x1p63)},
+			&ir.Literal{Type: ir.TypeFloat, Value: math.Inf(-1)},
 		}, colFloat), ctF, record.FloatValue(math.Inf(1)), false)
 
 		if _, err := evalScalarAndBatchSingleRow(
@@ -598,9 +598,9 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 	})
 
 	t.Run("enum mismatch vs NULL, same-EnumID hit/miss, and mixed enum items fallback", func(t *testing.T) {
-		sameEnum := makeInCall([]prql.Expr{
-			&prql.EnumRef{EnumID: 1, Value: 5, Type: prql.TypeEnum},
-			&prql.EnumRef{EnumID: 1, Value: 8, Type: prql.TypeEnum},
+		sameEnum := makeInCall([]ir.Expr{
+			&ir.EnumRef{EnumID: 1, Value: 5, Type: ir.TypeEnum},
+			&ir.EnumRef{EnumID: 1, Value: 8, Type: ir.TypeEnum},
 		}, colEnum1)
 		ctEnum := exec.ColumnType{Type: record.TypeEnum, Nullable: true}
 		sameHit, err := evalScalarAndBatchSingleRow(t, sameEnum, ctEnum, record.EnumValue(5), false)
@@ -612,8 +612,8 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 			t.Fatalf("same enum miss = (%v, %v)", sameMiss, err)
 		}
 
-		items := []prql.Expr{
-			&prql.EnumRef{EnumID: 2, Value: 7, Type: prql.TypeEnum},
+		items := []ir.Expr{
+			&ir.EnumRef{EnumID: 2, Value: 7, Type: ir.TypeEnum},
 		}
 		exprMismatch := makeInCall(items, colEnum1)
 		if _, err := evalScalarAndBatchSingleRow(t, exprMismatch, ctEnum, record.EnumValue(7), false); !errors.Is(
@@ -626,9 +626,9 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 			t.Fatalf("enum mismatch NULL got (%v, %v), want NULL", gotNull, err)
 		}
 
-		mixedExpr := makeInCall([]prql.Expr{
-			&prql.EnumRef{EnumID: 1, Value: 5, Type: prql.TypeEnum},
-			&prql.EnumRef{EnumID: 2, Value: 7, Type: prql.TypeEnum},
+		mixedExpr := makeInCall([]ir.Expr{
+			&ir.EnumRef{EnumID: 1, Value: 5, Type: ir.TypeEnum},
+			&ir.EnumRef{EnumID: 2, Value: 7, Type: ir.TypeEnum},
 		}, colEnum1)
 		hit, err := evalScalarAndBatchSingleRow(t, mixedExpr, ctEnum, record.EnumValue(5), false)
 		if err != nil || !hit.Bool() {
@@ -642,9 +642,9 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 	})
 
 	t.Run("heterogeneous, param, and faulting short-circuit preservation", func(t *testing.T) {
-		hetero := makeInCall([]prql.Expr{
-			&prql.Literal{Type: prql.TypeInt, Value: int64(1)},
-			&prql.Literal{Type: prql.TypeText, Value: "bad"},
+		hetero := makeInCall([]ir.Expr{
+			&ir.Literal{Type: ir.TypeInt, Value: int64(1)},
+			&ir.Literal{Type: ir.TypeText, Value: "bad"},
 		}, colInt)
 		ctInt := exec.ColumnType{Type: record.TypeInt, Nullable: true}
 		hit, err := evalScalarAndBatchSingleRow(t, hetero, ctInt, record.IntValue(1), false)
@@ -657,15 +657,15 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 			t.Fatalf("hetero miss err = %v, want ErrTypeMismatch", err)
 		}
 
-		faultItem := makeInCall([]prql.Expr{
-			&prql.Literal{Type: prql.TypeInt, Value: int64(1)},
-			&prql.Call{
+		faultItem := makeInCall([]ir.Expr{
+			&ir.Literal{Type: ir.TypeInt, Value: int64(1)},
+			&ir.Call{
 				Func: "std.div_i",
-				Args: []prql.CallArg{
-					{Value: &prql.Literal{Type: prql.TypeInt, Value: int64(1)}},
-					{Value: &prql.Literal{Type: prql.TypeInt, Value: int64(0)}},
+				Args: []ir.CallArg{
+					{Value: &ir.Literal{Type: ir.TypeInt, Value: int64(1)}},
+					{Value: &ir.Literal{Type: ir.TypeInt, Value: int64(0)}},
 				},
-				Type: prql.TypeInt,
+				Type: ir.TypeInt,
 			},
 		}, colInt)
 		hit2, err := evalScalarAndBatchSingleRow(t, faultItem, ctInt, record.IntValue(1), false)
@@ -678,9 +678,9 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 			t.Fatalf("fault miss err = %v, want ErrDivisionByZero", err)
 		}
 
-		paramItem := makeInCall([]prql.Expr{
-			&prql.Literal{Type: prql.TypeInt, Value: int64(1)},
-			&prql.Param{Index: 1, Type: prql.TypeInt},
+		paramItem := makeInCall([]ir.Expr{
+			&ir.Literal{Type: ir.TypeInt, Value: int64(1)},
+			&ir.Param{Index: 1, Type: ir.TypeInt},
 		}, colInt)
 		res, err := exec.EvalScalar(
 			paramItem,
@@ -691,7 +691,7 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 		}
 
 		// TOAST needle rejection on compiled IN set.
-		toastExpr := makeInCall([]prql.Expr{&prql.Literal{Type: prql.TypeText, Value: "abc"}}, colText)
+		toastExpr := makeInCall([]ir.Expr{&ir.Literal{Type: ir.TypeText, Value: "abc"}}, colText)
 		tv, err := record.ToastValue(record.TypeText, record.ToastPointer{
 			FirstPageID:  page.ID(99),
 			TotalByteLen: 2048,
@@ -710,11 +710,11 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 
 	t.Run("batch sub-expr, dynamic TypeNull json.get, and n=0 empty sel", func(t *testing.T) {
 		subExpr := makeInCall(
-			[]prql.Expr{
-				&prql.Literal{Type: prql.TypeText, Value: "us"},
-				&prql.Literal{Type: prql.TypeText, Value: "de"},
+			[]ir.Expr{
+				&ir.Literal{Type: ir.TypeText, Value: "us"},
+				&ir.Literal{Type: ir.TypeText, Value: "de"},
 			},
-			&prql.Call{Func: "std.text.lower", Args: []prql.CallArg{{Value: colText}}, Type: prql.TypeText},
+			&ir.Call{Func: "std.text.lower", Args: []ir.CallArg{{Value: colText}}, Type: ir.TypeText},
 		)
 		ctText := exec.ColumnType{Type: record.TypeText, Nullable: true}
 		gotHit, err := evalScalarAndBatchSingleRow(t, subExpr, ctText, record.TextValue("US"), false)
@@ -730,8 +730,8 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 		ctInt := exec.ColumnType{Type: record.TypeInt, Nullable: true}
 		evEmptySel, err := exec.NewExprEvaluator(
 			makeInCall(
-				[]prql.Expr{&prql.Literal{Type: prql.TypeInt, Value: int64(1)}},
-				&prql.ColumnRef{Index: 99, Type: prql.TypeInt},
+				[]ir.Expr{&ir.Literal{Type: ir.TypeInt, Value: int64(1)}},
+				&ir.ColumnRef{Index: 99, Type: ir.TypeInt},
 			),
 			[]exec.ColumnType{ctInt},
 			nil,
@@ -753,16 +753,16 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 		emptyVec.Close()
 
 		// Dynamic json.get needle exercises TypeNull batch fallback.
-		colJSON := &prql.ColumnRef{Index: 0, Name: "doc", Type: prql.TypeJSON}
+		colJSON := &ir.ColumnRef{Index: 0, Name: "doc", Type: ir.TypeJSON}
 		jsonIn := makeInCall(
-			[]prql.Expr{
-				&prql.Literal{Type: prql.TypeText, Value: "go"},
-				&prql.Literal{Type: prql.TypeText, Value: "rust"},
+			[]ir.Expr{
+				&ir.Literal{Type: ir.TypeText, Value: "go"},
+				&ir.Literal{Type: ir.TypeText, Value: "rust"},
 			},
-			&prql.Call{
+			&ir.Call{
 				Func: "std.json.get",
-				Args: []prql.CallArg{{Value: &prql.Literal{Type: prql.TypeText, Value: "$.tag"}}, {Value: colJSON}},
-				Type: prql.TypeUnknown,
+				Args: []ir.CallArg{{Value: &ir.Literal{Type: ir.TypeText, Value: "$.tag"}}, {Value: colJSON}},
+				Type: ir.TypeUnknown,
 			},
 		)
 		jb, err := jsonb.Encode([]byte(`{"tag":"go"}`))
@@ -784,41 +784,41 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 		ts1 := time.Unix(1700000000, 123456000).UTC()
 
 		checks := []struct {
-			expr prql.Expr
+			expr ir.Expr
 			ct   exec.ColumnType
 			hit  record.Value
 			miss record.Value
 		}{
 			{
-				makeInCall([]prql.Expr{&prql.Literal{Type: prql.TypeBool, Value: true}}, colBool),
+				makeInCall([]ir.Expr{&ir.Literal{Type: ir.TypeBool, Value: true}}, colBool),
 				exec.ColumnType{Type: record.TypeBool, Nullable: true},
 				record.BoolValue(true), record.BoolValue(false),
 			},
 			{
-				makeInCall([]prql.Expr{&prql.BlobLit{Data: []byte{1, 2, 3}}}, colBlob),
+				makeInCall([]ir.Expr{&ir.BlobLit{Data: []byte{1, 2, 3}}}, colBlob),
 				exec.ColumnType{Type: record.TypeBlob, Nullable: true},
 				record.BlobValue([]byte{1, 2, 3}), record.BlobValue([]byte{4}),
 			},
 			{
-				makeInCall([]prql.Expr{&prql.Literal{Type: prql.TypeDate, Value: dt1}}, colDate),
+				makeInCall([]ir.Expr{&ir.Literal{Type: ir.TypeDate, Value: dt1}}, colDate),
 				exec.ColumnType{Type: record.TypeDate, Nullable: true},
 				record.DateValue(dt1), record.DateValue(dt1 + 1),
 			},
 			{
-				makeInCall([]prql.Expr{&prql.Literal{Type: prql.TypeTime, Value: tm1}}, colTime),
+				makeInCall([]ir.Expr{&ir.Literal{Type: ir.TypeTime, Value: tm1}}, colTime),
 				exec.ColumnType{Type: record.TypeTime, Nullable: true},
 				mustTimeVal(t, tm1), mustTimeVal(t, tm1+1),
 			},
 			{
 				makeInCall(
-					[]prql.Expr{&prql.Literal{Type: prql.TypeTimestamp, Value: ts1.Format(time.RFC3339Nano)}},
+					[]ir.Expr{&ir.Literal{Type: ir.TypeTimestamp, Value: ts1.Format(time.RFC3339Nano)}},
 					colTS,
 				),
 				exec.ColumnType{Type: record.TypeTimestamp, Nullable: true},
 				mustTSVal(t, ts1.Unix(), uint32(ts1.Nanosecond())), mustTSVal(t, ts1.Unix()+1, 0),
 			},
 			{
-				makeInCall([]prql.Expr{&prql.Literal{Type: prql.TypeUUID, Value: u1}}, colUUID),
+				makeInCall([]ir.Expr{&ir.Literal{Type: ir.TypeUUID, Value: u1}}, colUUID),
 				exec.ColumnType{Type: record.TypeUUID, Nullable: true},
 				record.UUIDValue(u1), record.UUIDValue(u2),
 			},
@@ -836,13 +836,13 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 	})
 
 	t.Run("batch TypeText IN zero per-row allocs and concurrent -race", func(t *testing.T) {
-		items := []prql.Expr{
-			&prql.Literal{Type: prql.TypeText, Value: "US"},
-			&prql.Literal{Type: prql.TypeText, Value: "DE"},
-			&prql.Literal{Type: prql.TypeText, Value: "FR"},
-			&prql.Literal{Type: prql.TypeText, Value: "GB"},
-			&prql.Literal{Type: prql.TypeText, Value: "BR"},
-			&prql.Literal{Type: prql.TypeText, Value: "JP"},
+		items := []ir.Expr{
+			&ir.Literal{Type: ir.TypeText, Value: "US"},
+			&ir.Literal{Type: ir.TypeText, Value: "DE"},
+			&ir.Literal{Type: ir.TypeText, Value: "FR"},
+			&ir.Literal{Type: ir.TypeText, Value: "GB"},
+			&ir.Literal{Type: ir.TypeText, Value: "BR"},
+			&ir.Literal{Type: ir.TypeText, Value: "JP"},
 		}
 		expr := makeInCall(items, colText)
 		ct := exec.ColumnType{Type: record.TypeText, Nullable: true}

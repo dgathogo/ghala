@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // numericProvider is a two-integer table for late-binding arithmetic tests.
@@ -133,7 +133,7 @@ func TestUserFuncArityMismatch(t *testing.T) {
 	env := NewEnv()
 	lowerInEnv(t, env, usersProvider(), "let f = x -> x")
 
-	stmt, err := parser.ParseStatement("from users | derive { y = (f id id) }")
+	stmt, err := syntax.ParseStatement("from users | derive { y = (f id id) }")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -147,7 +147,7 @@ func TestUserFuncNamedArgRejected(t *testing.T) {
 	env := NewEnv()
 	lowerInEnv(t, env, usersProvider(), "let f = x -> x")
 
-	stmt, err := parser.ParseStatement("from users | derive { y = (f x:1) }")
+	stmt, err := syntax.ParseStatement("from users | derive { y = (f x:1) }")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestUserFuncNamedArgRejected(t *testing.T) {
 // supported.
 func TestUserFuncDefaultParamRejected(t *testing.T) {
 	env := NewEnv()
-	stmt, err := parser.ParseStatement("let f = func x:1 -> x")
+	stmt, err := syntax.ParseStatement("let f = func x:1 -> x")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestUserFuncRecursionRejected(t *testing.T) {
 	env := NewEnv()
 	lowerInEnv(t, env, usersProvider(), "let f = x -> (f x)")
 
-	stmt, err := parser.ParseStatement("from users | derive { y = (f id) }")
+	stmt, err := syntax.ParseStatement("from users | derive { y = (f id) }")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestUserFuncRecursionRejected(t *testing.T) {
 // TestUserFuncUnknownStillUnknown confirms an unbound name is still reported as
 // an unknown function, not silently ignored.
 func TestUserFuncUnknownStillUnknown(t *testing.T) {
-	stmt, err := parser.ParseStatement("from users | derive { y = (nope id) }")
+	stmt, err := syntax.ParseStatement("from users | derive { y = (nope id) }")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}

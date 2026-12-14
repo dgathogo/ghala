@@ -1,14 +1,14 @@
 package plan
 
-import "ghala.dev/internal/prql"
+import "ghala.dev/internal/prql/ir"
 
 // OptimizeQuery lowers and optimizes a resolved PRQL pipeline into a physical query plan.
-func OptimizeQuery(p *prql.Pipeline, opts OptimizeOptions) (*PhysicalPlan, error) {
+func OptimizeQuery(p *ir.Pipeline, opts OptimizeOptions) (*PhysicalPlan, error) {
 	if p == nil {
 		return nil, ErrInvalidPlan
 	}
 
-	logical, err := lowerPipeline(p, opts, lowerState{visited: make(map[*prql.Pipeline]bool)})
+	logical, err := lowerPipeline(p, opts, lowerState{visited: make(map[*ir.Pipeline]bool)})
 	if err != nil {
 		return nil, err
 	}

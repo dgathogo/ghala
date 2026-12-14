@@ -14,6 +14,7 @@ import (
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/vfs"
@@ -24,14 +25,14 @@ func TestComputeAffectedIndexes_KeysIncludeAndExpr(t *testing.T) {
 	if err := b.AddEnum(catalog.EnumDef{
 		ID:      1,
 		Name:    "Role",
-		Members: []prql.EnumMember{{Name: "admin", Value: 1}},
+		Members: []ir.EnumMember{{Name: "admin", Value: 1}},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.AddType(catalog.CompositeDef{
 		Name: "Addr",
 		Fields: []catalog.CompositeFieldDef{
-			{FieldID: 1, Name: "city", Type: prql.TypeText},
+			{FieldID: 1, Name: "city", Type: ir.TypeText},
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -42,15 +43,15 @@ func TestComputeAffectedIndexes_KeysIncludeAndExpr(t *testing.T) {
 		ClusteredPK: true,
 		PKColumns:   []string{"id"},
 		Columns: []catalog.ColumnDef{
-			{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
-			{Name: "score", Type: prql.TypeInt, Nullable: false},
-			{Name: "dept", Type: prql.TypeText, Nullable: false},
-			{Name: "tag", Type: prql.TypeText, Nullable: false},
-			{Name: "name", Type: prql.TypeText, Nullable: false},
-			{Name: "notes", Type: prql.TypeText, Nullable: false},
-			{Name: "addr", Type: prql.TypeComposite, TypeName: "Addr", Nullable: true},
-			{Name: "ratio", Type: prql.TypeFloat, Nullable: false},
-			{Name: "role", Type: prql.TypeEnum, TypeName: "Role", EnumID: 1, Nullable: false},
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
+			{Name: "score", Type: ir.TypeInt, Nullable: false},
+			{Name: "dept", Type: ir.TypeText, Nullable: false},
+			{Name: "tag", Type: ir.TypeText, Nullable: false},
+			{Name: "name", Type: ir.TypeText, Nullable: false},
+			{Name: "notes", Type: ir.TypeText, Nullable: false},
+			{Name: "addr", Type: ir.TypeComposite, TypeName: "Addr", Nullable: true},
+			{Name: "ratio", Type: ir.TypeFloat, Nullable: false},
+			{Name: "role", Type: ir.TypeEnum, TypeName: "Role", EnumID: 1, Nullable: false},
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -75,10 +76,10 @@ func TestComputeAffectedIndexes_KeysIncludeAndExpr(t *testing.T) {
 			TableName:  "t",
 			RootPageID: page.ID(5),
 			Keys: []catalog.IndexKeyDef{{
-				Expr: &prql.Call{
+				Expr: &ir.Call{
 					Func: "std.text.lower",
-					Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 4, Name: "name", Type: prql.TypeText}}},
-					Type: prql.TypeText,
+					Args: []ir.CallArg{{Value: &ir.ColumnRef{Index: 4, Name: "name", Type: ir.TypeText}}},
+					Type: ir.TypeText,
 				},
 				ExprText: "text.lower name",
 			}},
@@ -146,70 +147,70 @@ func TestComputeAffectedIndexes_KeysIncludeAndExpr(t *testing.T) {
 
 	// Verify matchPointLookup acceptance & rejection rules.
 	pCols := tablePRQLColumns(cat, tbl)
-	mkFilter := func(pred prql.Expr) *prql.Pipeline {
-		return &prql.Pipeline{
+	mkFilter := func(pred ir.Expr) *ir.Pipeline {
+		return &ir.Pipeline{
 			Source:     "t",
 			Columns:    pCols,
-			Transforms: []prql.Transform{&prql.Filter{Predicate: pred}},
+			Transforms: []ir.Transform{&ir.Filter{Predicate: pred}},
 		}
 	}
-	if pl := matchPointLookup(tbl, mkFilter(&prql.Binary{
+	if pl := matchPointLookup(tbl, mkFilter(&ir.Binary{
 		Op:    token.TokenEq,
-		Left:  &prql.ColumnRef{Index: 0, Name: "id", Type: prql.TypeInt},
-		Right: &prql.Param{Index: 1, Type: prql.TypeInt},
+		Left:  &ir.ColumnRef{Index: 0, Name: "id", Type: ir.TypeInt},
+		Right: &ir.Param{Index: 1, Type: ir.TypeInt},
 	})); pl == nil || !pl.clusteredPK {
 		t.Fatalf("expected clusteredPK point lookup, got %+v", pl)
 	}
-	if pl := matchPointLookup(tbl, mkFilter(&prql.Binary{
+	if pl := matchPointLookup(tbl, mkFilter(&ir.Binary{
 		Op:    token.TokenEq,
-		Left:  &prql.Literal{Type: prql.TypeInt, Value: int64(10)},
-		Right: &prql.ColumnRef{Index: 1, Name: "score", Type: prql.TypeInt},
+		Left:  &ir.Literal{Type: ir.TypeInt, Value: int64(10)},
+		Right: &ir.ColumnRef{Index: 1, Name: "score", Type: ir.TypeInt},
 	})); pl == nil || pl.clusteredPK || pl.uniqueIdxPos != 0 {
 		t.Fatalf("expected uniqueIdxPos=0 point lookup, got %+v", pl)
 	}
 	// Reject: float, enum, non-unique (dept), col == col, compound &&, multi-transform (Take).
-	for name, pipe := range map[string]*prql.Pipeline{
-		"float": mkFilter(&prql.Binary{
+	for name, pipe := range map[string]*ir.Pipeline{
+		"float": mkFilter(&ir.Binary{
 			Op:    token.TokenEq,
-			Left:  &prql.ColumnRef{Index: 7, Name: "ratio", Type: prql.TypeFloat},
-			Right: &prql.Param{Index: 1},
+			Left:  &ir.ColumnRef{Index: 7, Name: "ratio", Type: ir.TypeFloat},
+			Right: &ir.Param{Index: 1},
 		}),
-		"enum": mkFilter(&prql.Binary{
+		"enum": mkFilter(&ir.Binary{
 			Op:    token.TokenEq,
-			Left:  &prql.ColumnRef{Index: 8, Name: "role", Type: prql.TypeEnum, EnumID: 1},
-			Right: &prql.Param{Index: 1},
+			Left:  &ir.ColumnRef{Index: 8, Name: "role", Type: ir.TypeEnum, EnumID: 1},
+			Right: &ir.Param{Index: 1},
 		}),
-		"non_unique": mkFilter(&prql.Binary{
+		"non_unique": mkFilter(&ir.Binary{
 			Op:    token.TokenEq,
-			Left:  &prql.ColumnRef{Index: 2, Name: "dept", Type: prql.TypeText},
-			Right: &prql.Literal{Type: prql.TypeText, Value: "x"},
+			Left:  &ir.ColumnRef{Index: 2, Name: "dept", Type: ir.TypeText},
+			Right: &ir.Literal{Type: ir.TypeText, Value: "x"},
 		}),
-		"col_eq_col": mkFilter(&prql.Binary{
+		"col_eq_col": mkFilter(&ir.Binary{
 			Op:    token.TokenEq,
-			Left:  &prql.ColumnRef{Index: 0, Name: "id"},
-			Right: &prql.ColumnRef{Index: 1, Name: "score"},
+			Left:  &ir.ColumnRef{Index: 0, Name: "id"},
+			Right: &ir.ColumnRef{Index: 1, Name: "score"},
 		}),
-		"compound": mkFilter(&prql.Binary{
+		"compound": mkFilter(&ir.Binary{
 			Op: token.TokenAnd,
-			Left: &prql.Binary{
+			Left: &ir.Binary{
 				Op:    token.TokenEq,
-				Left:  &prql.ColumnRef{Index: 0, Name: "id"},
-				Right: &prql.Param{Index: 1},
+				Left:  &ir.ColumnRef{Index: 0, Name: "id"},
+				Right: &ir.Param{Index: 1},
 			},
-			Right: &prql.Binary{
+			Right: &ir.Binary{
 				Op:    token.TokenGt,
-				Left:  &prql.ColumnRef{Index: 1, Name: "score"},
-				Right: &prql.Literal{Type: prql.TypeInt, Value: int64(0)},
+				Left:  &ir.ColumnRef{Index: 1, Name: "score"},
+				Right: &ir.Literal{Type: ir.TypeInt, Value: int64(0)},
 			},
 		}),
 		"multi_transform": {
 			Source:  "t",
 			Columns: pCols,
-			Transforms: []prql.Transform{
-				&prql.Filter{Predicate: &prql.Binary{
-					Op: token.TokenEq, Left: &prql.ColumnRef{Index: 0, Name: "id"}, Right: &prql.Param{Index: 1},
+			Transforms: []ir.Transform{
+				&ir.Filter{Predicate: &ir.Binary{
+					Op: token.TokenEq, Left: &ir.ColumnRef{Index: 0, Name: "id"}, Right: &ir.Param{Index: 1},
 				}},
-				&prql.Take{End: &prql.Literal{Type: prql.TypeInt, Value: int64(1)}},
+				&ir.Take{End: &ir.Literal{Type: ir.TypeInt, Value: int64(1)}},
 			},
 		},
 	} {
@@ -222,7 +223,7 @@ func TestComputeAffectedIndexes_KeysIncludeAndExpr(t *testing.T) {
 	// must fail closed (mark affected = true) instead of falsely skipping index maintenance.
 	var emptyNeeded [2]bool
 	needAll := false
-	collectReferencedCols(&prql.ColumnRef{Index: 99, Name: "ghost"}, emptyNeeded[:], &needAll)
+	collectReferencedCols(&ir.ColumnRef{Index: 99, Name: "ghost"}, emptyNeeded[:], &needAll)
 	if !needAll {
 		t.Fatalf("out-of-range ColumnRef in collectReferencedCols did not set needAll = true")
 	}

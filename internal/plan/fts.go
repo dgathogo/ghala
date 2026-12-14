@@ -8,7 +8,7 @@ import (
 
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/fts"
-	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/token"
 	"ghala.dev/internal/record"
 )
@@ -21,16 +21,16 @@ type LogicalFTSSearch struct {
 	Table         *catalog.TableDef
 	TextIndex     *catalog.TextIndexDef
 	Alias         string
-	Query         prql.Expr
+	Query         ir.Expr
 	AllowedFields []bool
 	Weights       []float64
 	Mode          string
 	ScoreColIdx   int
-	Columns       []prql.Column
+	Columns       []ir.Column
 	ProjectedCols []uint16
 }
 
-func (n *LogicalFTSSearch) Schema() []prql.Column   { return n.Columns }
+func (n *LogicalFTSSearch) Schema() []ir.Column     { return n.Columns }
 func (n *LogicalFTSSearch) Children() []LogicalNode { return nil }
 func (*LogicalFTSSearch) logicalNode()              {}
 
@@ -40,17 +40,17 @@ type PhysicalFTSSearch struct {
 	Table         *catalog.TableDef
 	TextIndex     *catalog.TextIndexDef
 	Alias         string
-	Query         prql.Expr
+	Query         ir.Expr
 	AllowedFields []bool
 	Weights       []float64
 	Mode          string
 	TopK          int
 	ScoreColIdx   int
-	Columns       []prql.Column
+	Columns       []ir.Column
 	ProjectedCols []uint16
 }
 
-func (n *PhysicalFTSSearch) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalFTSSearch) Schema() []ir.Column      { return n.Columns }
 func (n *PhysicalFTSSearch) Children() []PhysicalNode { return nil }
 func (*PhysicalFTSSearch) physicalNode()              {}
 func (n *PhysicalFTSSearch) Explain() string {
@@ -79,13 +79,13 @@ type PhysicalTrigramScan struct {
 	TextIndex     *catalog.TextIndexDef
 	Alias         string
 	Trigrams      []string
-	PatternExpr   prql.Expr
+	PatternExpr   ir.Expr
 	IsRegex       bool
-	Columns       []prql.Column
+	Columns       []ir.Column
 	ProjectedCols []uint16
 }
 
-func (n *PhysicalTrigramScan) Schema() []prql.Column    { return n.Columns }
+func (n *PhysicalTrigramScan) Schema() []ir.Column      { return n.Columns }
 func (n *PhysicalTrigramScan) Children() []PhysicalNode { return nil }
 func (*PhysicalTrigramScan) physicalNode()              {}
 func (n *PhysicalTrigramScan) Explain() string {
@@ -113,12 +113,12 @@ func textIndexNameOrEmpty(idx *catalog.TextIndexDef) string {
 	return idx.Name
 }
 
-func lowerSearchTransform(input LogicalNode, s *prql.SearchTransform) (LogicalNode, error) {
+func lowerSearchTransform(input LogicalNode, s *ir.SearchTransform) (LogicalNode, error) {
 	if s == nil {
 		return nil, fmt.Errorf("%w: nil search transform", ErrInvalidPlan)
 	}
 
-	var pulledFilters []prql.Expr
+	var pulledFilters []ir.Expr
 	cur := input
 	for {
 		f, isFilter := cur.(*LogicalFilter)
@@ -179,10 +179,10 @@ func lowerSearchTransform(input LogicalNode, s *prql.SearchTransform) (LogicalNo
 
 	scoreColIdx := -1
 	if s.Score != "" {
-		scoreCol := prql.Column{
+		scoreCol := ir.Column{
 			Name:     s.Score,
 			Segments: []string{s.Score},
-			Type:     prql.TypeFloat,
+			Type:     ir.TypeFloat,
 		}
 		replacedIdx := -1
 		for i := range userLen {
@@ -252,7 +252,7 @@ func lowerSearchTransform(input LogicalNode, s *prql.SearchTransform) (LogicalNo
 
 func resolveSearchTextIndex(
 	tbl *catalog.TableDef,
-	s *prql.SearchTransform,
+	s *ir.SearchTransform,
 ) (*catalog.TextIndexDef, []bool, error) {
 	if len(tbl.TextIndexes) == 0 {
 		return nil, nil, fmt.Errorf("%w: table %q has no text index", ErrNotFound, tbl.Name)
@@ -363,7 +363,7 @@ func findIndexColumnFold(cols []string, target string) int {
 	return -1
 }
 
-func ftsSearchMatchesSort(ftsNode *LogicalFTSSearch, orderBy []prql.SortField) bool {
+func ftsSearchMatchesSort(ftsNode *LogicalFTSSearch, orderBy []ir.SortField) bool {
 	if ftsNode == nil || len(orderBy) == 0 || ftsNode.ScoreColIdx < 0 {
 		return false
 	}
@@ -371,7 +371,7 @@ func ftsSearchMatchesSort(ftsNode *LogicalFTSSearch, orderBy []prql.SortField) b
 	if !first.Desc {
 		return false
 	}
-	scRef, ok := first.Expr.(*prql.ColumnRef)
+	scRef, ok := first.Expr.(*ir.ColumnRef)
 	if !ok || len(scRef.Path) != 0 || scRef.Index != ftsNode.ScoreColIdx {
 		return false
 	}
@@ -385,7 +385,7 @@ func ftsSearchMatchesSort(ftsNode *LogicalFTSSearch, orderBy []prql.SortField) b
 	if second.Desc {
 		return false
 	}
-	pkRef, ok := second.Expr.(*prql.ColumnRef)
+	pkRef, ok := second.Expr.(*ir.ColumnRef)
 	if !ok || len(pkRef.Path) != 0 || pkRef.Index < 0 || pkRef.Index >= len(ftsNode.ProjectedCols) {
 		return false
 	}
@@ -414,7 +414,7 @@ func unwrapFTSTopKTarget(node PhysicalNode) (*PhysicalFTSSearch, bool) {
 
 func addTrigramAccessCandidates(
 	tbl *catalog.TableDef,
-	conjuncts []prql.Expr,
+	conjuncts []ir.Expr,
 	folder ConstantFolder,
 	out []accessCand,
 ) []accessCand {
@@ -433,12 +433,12 @@ func addTrigramAccessCandidates(
 	}
 
 	for _, conj := range conjuncts {
-		bin, ok := conj.(*prql.Binary)
+		bin, ok := conj.(*ir.Binary)
 		if !ok || (bin.Op != token.TokenTilde && bin.Op != token.TokenRegex) {
 			continue
 		}
 		isRegex := bin.Op == token.TokenRegex
-		ref, ok := bin.Left.(*prql.ColumnRef)
+		ref, ok := bin.Left.(*ir.ColumnRef)
 		if !ok || len(ref.Path) != 0 || ref.Index < 0 || ref.Index >= len(tbl.Columns) {
 			continue
 		}
@@ -483,7 +483,7 @@ func addTrigramAccessCandidates(
 	return out
 }
 
-func physicalFTSToSortedCols(n *PhysicalFTSSearch, keptCols []prql.Column, projOrdinals []uint16) int {
+func physicalFTSToSortedCols(n *PhysicalFTSSearch, keptCols []ir.Column, projOrdinals []uint16) int {
 	if n.ScoreColIdx < 0 {
 		return -1
 	}

@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // Contract: the text.* scalar functions lower to ir.Call with the right result
@@ -64,7 +64,7 @@ func TestResolveTextFunctionsArgCount(t *testing.T) {
 		{`from users | derive { x = text.extract 1 name }`, ErrInvalidArgument},
 		{`from users | derive { x = text.search "a" }`, ErrUnknownFunction},
 	} {
-		stmt, err := parser.ParsePipeline(tc.query)
+		stmt, err := syntax.ParsePipeline(tc.query)
 		if err != nil {
 			t.Fatalf("parse %q: %v", tc.query, err)
 		}

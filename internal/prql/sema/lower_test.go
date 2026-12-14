@@ -4,9 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/ir"
-	"ghala.dev/internal/prql/parser"
+	"ghala.dev/internal/prql/syntax"
 	"ghala.dev/internal/prql/token"
 )
 
@@ -17,7 +16,7 @@ import (
 
 func lower(t *testing.T, input string) ir.Statement {
 	t.Helper()
-	stmt, err := parser.ParseStatement(input)
+	stmt, err := syntax.ParseStatement(input)
 	if err != nil {
 		t.Fatalf("parse %q: %v", input, err)
 	}
@@ -101,7 +100,7 @@ func TestLowerCreateTableAutoIncrement(t *testing.T) {
 		`create table playlists { id = int autoincrement }`,
 		`create table playlists { id = text primary_key autoincrement }`,
 	} {
-		stmt, err := parser.ParseStatement(query)
+		stmt, err := syntax.ParseStatement(query)
 		if err != nil {
 			t.Fatalf("parse %q: %v", query, err)
 		}
@@ -138,7 +137,7 @@ func TestLowerCreateTableDefault(t *testing.T) {
 		t.Errorf("count default = %#v, want 0", out.Columns[3].Default)
 	}
 
-	stmt, err := parser.ParseStatement(`create table t { a = int, b = int default a }`)
+	stmt, err := syntax.ParseStatement(`create table t { a = int, b = int default a }`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -191,7 +190,7 @@ func TestLowerAlterRestart(t *testing.T) {
 		`alter table items restart id = 0`,
 		`alter table items restart id = -1`,
 	} {
-		stmt, err := parser.ParseStatement(invalid)
+		stmt, err := syntax.ParseStatement(invalid)
 		if err != nil {
 			t.Fatalf("parse %q: %v", invalid, err)
 		}
@@ -219,7 +218,7 @@ func TestLowerCreateTableCompositePrimaryKey(t *testing.T) {
 		`create table t { a = text, primary_key {b} }`,
 		`create table t { a = text primary_key, primary_key {a} }`,
 	} {
-		stmt, err := parser.ParseStatement(query)
+		stmt, err := syntax.ParseStatement(query)
 		if err != nil {
 			t.Fatalf("parse %q: %v", query, err)
 		}
@@ -343,7 +342,7 @@ func TestLowerStatementUnimplemented(t *testing.T) {
 		"let f = func x:1 -> x",
 		"from users | loop (take 1)",
 	} {
-		stmt, err := parser.ParseStatement(input)
+		stmt, err := syntax.ParseStatement(input)
 		if err != nil {
 			t.Fatalf("parse %q: %v", input, err)
 		}
@@ -361,7 +360,7 @@ func TestResolveUnimplementedIsSentinel(t *testing.T) {
 		`from users | derive { r = concat_array id }`,
 		`from users | derive { r = tuple_reverse name }`,
 	} {
-		stmt, err := parser.ParsePipeline(query)
+		stmt, err := syntax.ParsePipeline(query)
 		if err != nil {
 			t.Fatalf("parse %q: %v", query, err)
 		}
@@ -374,8 +373,8 @@ func TestResolveUnimplementedIsSentinel(t *testing.T) {
 
 func TestResolveExprUnimplementedNodes(t *testing.T) {
 	pos := token.Pos{Line: 1, Column: 1}
-	exprs := []ast.Expr{
-		&ast.FuncExpr{Position: pos},
+	exprs := []syntax.Expr{
+		&syntax.FuncExpr{Position: pos},
 	}
 	for _, e := range exprs {
 		_, err := ResolveExpr(e, nil)

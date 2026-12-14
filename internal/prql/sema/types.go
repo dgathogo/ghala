@@ -3,8 +3,8 @@ package sema
 import (
 	"strings"
 
-	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/prql/syntax"
 )
 
 // typeRegistry maps a PRQL type name to the front-end type. It mirrors the
@@ -56,8 +56,8 @@ func lookupType(name string) (ir.Type, bool) {
 // resolveTypeName maps a type expression to the front-end type. A named type
 // resolves through the registry; any other type expression (array, tuple, func)
 // has no single front-end type.
-func resolveTypeName(typ ast.TypeExpr) ir.Type {
-	named, ok := typ.(*ast.NamedType)
+func resolveTypeName(typ syntax.TypeExpr) ir.Type {
+	named, ok := typ.(*syntax.NamedType)
 	if !ok {
 		return ir.TypeUnknown
 	}
@@ -70,8 +70,8 @@ func resolveTypeName(typ ast.TypeExpr) ir.Type {
 // typeNameOf returns the declared name of a named type expression, or the empty
 // string for any other type expression. It is carried across the seam so the
 // backend can resolve user-defined types by identity without re-parsing.
-func typeNameOf(typ ast.TypeExpr) string {
-	if named, ok := typ.(*ast.NamedType); ok {
+func typeNameOf(typ syntax.TypeExpr) string {
+	if named, ok := typ.(*syntax.NamedType); ok {
 		return named.Name
 	}
 	return ""

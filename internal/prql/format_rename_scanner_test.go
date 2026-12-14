@@ -7,15 +7,16 @@ import (
 	"testing"
 
 	"ghala.dev/internal/prql"
+	"ghala.dev/internal/prql/ir"
 )
 
 type roundTripSchema struct {
-	tables map[string][]prql.Column
-	enums  map[string]prql.EnumType
-	comps  map[string][]prql.Column
+	tables map[string][]ir.Column
+	enums  map[string]ir.EnumType
+	comps  map[string][]ir.Column
 }
 
-func (s *roundTripSchema) Schema(name string) ([]prql.Column, error) {
+func (s *roundTripSchema) Schema(name string) ([]ir.Column, error) {
 	if cols, ok := s.tables[name]; ok {
 		return cols, nil
 	}
@@ -24,48 +25,48 @@ func (s *roundTripSchema) Schema(name string) ([]prql.Column, error) {
 
 func (s *roundTripSchema) UniqueConstraints(string) ([][]string, bool) { return nil, false }
 
-func (s *roundTripSchema) Enum(name string) (prql.EnumType, bool) {
+func (s *roundTripSchema) Enum(name string) (ir.EnumType, bool) {
 	e, ok := s.enums[strings.ToLower(name)]
 	return e, ok
 }
 
-func (s *roundTripSchema) Composite(name string) ([]prql.Column, bool) {
+func (s *roundTripSchema) Composite(name string) ([]ir.Column, bool) {
 	c, ok := s.comps[strings.ToLower(name)]
 	return c, ok
 }
 
 func TestCanonicalDDLIdempotenceAndRootQuotedCollision(t *testing.T) {
-	addrFields := []prql.Column{
-		{Name: "city", Type: prql.TypeText, FieldID: 1},
-		{Name: "zip", Type: prql.TypeInt, FieldID: 2},
+	addrFields := []ir.Column{
+		{Name: "city", Type: ir.TypeText, FieldID: 1},
+		{Name: "zip", Type: ir.TypeInt, FieldID: 2},
 	}
-	dateFields := []prql.Column{
-		{Name: "day", Type: prql.TypeInt, FieldID: 1},
-		{Name: "now", Type: prql.TypeInt, FieldID: 2},
+	dateFields := []ir.Column{
+		{Name: "day", Type: ir.TypeInt, FieldID: 1},
+		{Name: "now", Type: ir.TypeInt, FieldID: 2},
 	}
 	schema := &roundTripSchema{
-		tables: map[string][]prql.Column{
+		tables: map[string][]ir.Column{
 			"users": {
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
-				{Name: "email", Type: prql.TypeText, Unique: true},
-				{Name: "title", Type: prql.TypeText},
-				{Name: "body", Type: prql.TypeText},
-				{Name: "addr", Type: prql.TypeComposite, TypeName: "address", Fields: addrFields},
-				{Name: "date", Type: prql.TypeComposite, TypeName: "datebox", Fields: dateFields},
-				{Name: "UserName", Type: prql.TypeText},
-				{Name: "UserID", Type: prql.TypeInt},
-				{Name: "first name", Type: prql.TypeText},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+				{Name: "email", Type: ir.TypeText, Unique: true},
+				{Name: "title", Type: ir.TypeText},
+				{Name: "body", Type: ir.TypeText},
+				{Name: "addr", Type: ir.TypeComposite, TypeName: "address", Fields: addrFields},
+				{Name: "date", Type: ir.TypeComposite, TypeName: "datebox", Fields: dateFields},
+				{Name: "UserName", Type: ir.TypeText},
+				{Name: "UserID", Type: ir.TypeInt},
+				{Name: "first name", Type: ir.TypeText},
 			},
 			"docs": {
-				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
-				{Name: "title", Type: prql.TypeText},
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+				{Name: "title", Type: ir.TypeText},
 			},
 		},
-		enums: map[string]prql.EnumType{
-			"userrole":   {ID: 1, Members: []prql.EnumMember{{Name: "admin", Value: 0}}},
-			"quotedenum": {ID: 2, Members: []prql.EnumMember{{Name: "active", Value: 0}, {Name: "inactive", Value: 1}}},
+		enums: map[string]ir.EnumType{
+			"userrole":   {ID: 1, Members: []ir.EnumMember{{Name: "admin", Value: 0}}},
+			"quotedenum": {ID: 2, Members: []ir.EnumMember{{Name: "active", Value: 0}, {Name: "inactive", Value: 1}}},
 		},
-		comps: map[string][]prql.Column{
+		comps: map[string][]ir.Column{
 			"address": addrFields,
 			"datebox": dateFields,
 		},
@@ -142,7 +143,7 @@ func TestCanonicalDDLIdempotenceAndRootQuotedCollision(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Lower1(%q): %v", src, err)
 			}
-			canon1, err := prql.FormatCanonicalDDL(lowered1)
+			canon1, err := ir.FormatCanonicalDDL(lowered1)
 			if err != nil {
 				t.Fatalf("FormatCanonicalDDL1(%q): %v", src, err)
 			}
@@ -155,28 +156,28 @@ func TestCanonicalDDLIdempotenceAndRootQuotedCollision(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Lower2(%q): %v", canon1, err)
 			}
-			canon2, err := prql.FormatCanonicalDDL(lowered2)
+			canon2, err := ir.FormatCanonicalDDL(lowered2)
 			if err != nil {
 				t.Fatalf("FormatCanonicalDDL2(%q): %v", canon1, err)
 			}
 			if canon1 != canon2 {
 				t.Errorf("non-idempotent canonical DDL:\ncanon1: %s\ncanon2: %s", canon1, canon2)
 			}
-			if cv1, ok := lowered1.(*prql.CreateViewStmt); ok {
-				cv2 := lowered2.(*prql.CreateViewStmt)
+			if cv1, ok := lowered1.(*ir.CreateViewStmt); ok {
+				cv2 := lowered2.(*ir.CreateViewStmt)
 				for ti, tr := range cv1.Pipeline.Transforms {
-					j1, ok := tr.(*prql.Join)
+					j1, ok := tr.(*ir.Join)
 					if !ok {
 						continue
 					}
-					j2 := cv2.Pipeline.Transforms[ti].(*prql.Join)
-					b1, ok1 := j1.On.(*prql.Binary)
-					b2, ok2 := j2.On.(*prql.Binary)
+					j2 := cv2.Pipeline.Transforms[ti].(*ir.Join)
+					b1, ok1 := j1.On.(*ir.Binary)
+					b2, ok2 := j2.On.(*ir.Binary)
 					if ok1 && ok2 {
-						l1, lok1 := b1.Left.(*prql.ColumnRef)
-						l2, lok2 := b2.Left.(*prql.ColumnRef)
-						r1, rok1 := b1.Right.(*prql.ColumnRef)
-						r2, rok2 := b2.Right.(*prql.ColumnRef)
+						l1, lok1 := b1.Left.(*ir.ColumnRef)
+						l2, lok2 := b2.Left.(*ir.ColumnRef)
+						r1, rok1 := b1.Right.(*ir.ColumnRef)
+						r2, rok2 := b2.Right.(*ir.ColumnRef)
 						if lok1 && lok2 && l1.Index != l2.Index {
 							t.Errorf("join[%d] left Index mismatch: %d vs %d", ti, l1.Index, l2.Index)
 						}
@@ -203,8 +204,8 @@ func TestCanonicalDDLIdempotenceAndRootQuotedCollision(t *testing.T) {
 		if err != nil {
 			t.Fatalf("lower %q: %v", s, err)
 		}
-		if cv, ok := st.(*prql.CreateViewStmt); ok {
-			canon, err := prql.FormatCanonicalDDL(cv)
+		if cv, ok := st.(*ir.CreateViewStmt); ok {
+			canon, err := ir.FormatCanonicalDDL(cv)
 			if err != nil {
 				t.Fatalf("FormatCanonicalDDL: %v", err)
 			}
@@ -216,7 +217,7 @@ func TestCanonicalDDLIdempotenceAndRootQuotedCollision(t *testing.T) {
 			if err != nil {
 				t.Fatalf("relower %q: %v", canon, err)
 			}
-			canon2, err := prql.FormatCanonicalDDL(st2)
+			canon2, err := ir.FormatCanonicalDDL(st2)
 			if err != nil {
 				t.Fatalf("reformat: %v", err)
 			}
@@ -231,9 +232,9 @@ func TestCanonicalDDLIdempotenceAndRootQuotedCollision(t *testing.T) {
 	// preservation and safe re-lowering of prior unquoted views.
 	reloaded := &roundTripSchema{
 		tables: schema.tables,
-		enums: map[string]prql.EnumType{
+		enums: map[string]ir.EnumType{
 			"userrole": schema.enums["userrole"],
-			"addr":     {ID: 99, Members: []prql.EnumMember{{Name: "zip", Value: 1}}},
+			"addr":     {ID: 99, Members: []ir.EnumMember{{Name: "zip", Value: 1}}},
 		},
 		comps: schema.comps,
 	}
@@ -249,7 +250,7 @@ func TestCanonicalDDLIdempotenceAndRootQuotedCollision(t *testing.T) {
 		if err != nil {
 			t.Fatalf("lower1 %q: %v", viewSrc, err)
 		}
-		c1, err := prql.FormatCanonicalDDL(l1)
+		c1, err := ir.FormatCanonicalDDL(l1)
 		if err != nil {
 			t.Fatalf("format1 %q: %v", viewSrc, err)
 		}
@@ -261,7 +262,7 @@ func TestCanonicalDDLIdempotenceAndRootQuotedCollision(t *testing.T) {
 		if err != nil {
 			t.Fatalf("lower2 against reloaded %q: %v", c1, err)
 		}
-		c2, err := prql.FormatCanonicalDDL(l2)
+		c2, err := ir.FormatCanonicalDDL(l2)
 		if err != nil {
 			t.Fatalf("format2 %q: %v", c1, err)
 		}
@@ -273,7 +274,7 @@ func TestCanonicalDDLIdempotenceAndRootQuotedCollision(t *testing.T) {
 		if err != nil {
 			t.Fatalf("lower3 %q: %v", c2, err)
 		}
-		c3, err := prql.FormatCanonicalDDL(l3)
+		c3, err := ir.FormatCanonicalDDL(l3)
 		if err != nil {
 			t.Fatalf("format3 %q: %v", c2, err)
 		}
@@ -297,12 +298,12 @@ func TestCanonicalDDLIdempotenceAndRootQuotedCollision(t *testing.T) {
 		if err != nil {
 			t.Fatalf("lower %q: %v", s, err)
 		}
-		if cv, ok := st.(*prql.CreateViewStmt); ok {
+		if cv, ok := st.(*ir.CreateViewStmt); ok {
 			if cv.CanonicalQuery == "" || strings.Contains(cv.CanonicalQuery, "min_id") ||
 				strings.Contains(cv.CanonicalQuery, "from active |") {
 				t.Errorf("CanonicalQuery not self-contained: %q", cv.CanonicalQuery)
 			}
-			canon, err := prql.FormatCanonicalDDL(cv)
+			canon, err := ir.FormatCanonicalDDL(cv)
 			if err != nil {
 				t.Fatalf("FormatCanonicalDDL(view): %v", err)
 			}
@@ -438,11 +439,11 @@ func TestRenameColumnInExprASTSafe(t *testing.T) {
 	if _, err := prql.RenameColumnInExpr("invalid ===", "a", "b"); err == nil {
 		t.Error("expected error for invalid expression")
 	}
-	s, err := prql.FormatExpr(&prql.Literal{Value: int64(7), Type: prql.TypeInt})
+	s, err := ir.FormatExpr(&ir.Literal{Value: int64(7), Type: ir.TypeInt})
 	if err != nil || s != "7" {
 		t.Errorf("prql.FormatExpr = %q, err=%v", s, err)
 	}
-	ce, err := prql.CompileExpr("age > 0", []prql.Column{{Name: "age", Type: prql.TypeInt}})
+	ce, err := prql.CompileExpr("age > 0", []ir.Column{{Name: "age", Type: ir.TypeInt}})
 	if err != nil || ce == nil {
 		t.Errorf("prql.CompileExpr err=%v", err)
 	}
@@ -558,8 +559,8 @@ insert t [ { id = 4, ` + "`a;b`" + ` = x"00ff" } ]
 		t.Fatalf("nested fstring scan = (%q, %v)", nestedStmts, scNested.Err())
 	}
 	cat := &roundTripSchema{
-		tables: map[string][]prql.Column{
-			"users": {{Name: "name", Type: prql.TypeText}},
+		tables: map[string][]ir.Column{
+			"users": {{Name: "name", Type: ir.TypeText}},
 		},
 	}
 	if _, err := prql.CompileQuery(nestedStmts[0], cat); err != nil {
@@ -605,7 +606,7 @@ func TestFormatAndRenameConcurrencyRace(t *testing.T) {
 	for range 8 {
 		go func() {
 			for range 20 {
-				if id := prql.FormatIdent("UserRole"); id != "`UserRole`" {
+				if id := ir.FormatIdent("UserRole"); id != "`UserRole`" {
 					errs <- errors.New("unexpected FormatIdent: " + id)
 					return
 				}
