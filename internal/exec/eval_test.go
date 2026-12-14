@@ -2424,3 +2424,461 @@ func mustNewChunk(t *testing.T, types []exec.ColumnType, cap int) *exec.Chunk {
 	}
 	return c
 }
+
+func TestEvalBatch_LogicalBinaryShortCircuitAnd3VL(t *testing.T) {
+	ctx := context.Background()
+	mem := exec.NewMemoryAccount(1<<20, nil)
+	schema := []exec.ColumnType{
+		{Type: record.TypeBool, Nullable: true},
+		{Type: record.TypeBool, Nullable: true},
+		{Type: record.TypeInt, Nullable: true},
+	}
+
+	bVal := func(v *bool) record.Value {
+		if v == nil {
+			return record.NullValue()
+		}
+		return record.BoolValue(*v)
+	}
+	ptrB := func(b bool) *bool { return &b }
+	T, F := ptrB(true), ptrB(false)
+
+	type ttCase struct {
+		l, r    *bool
+		wantAnd *bool
+		wantOr  *bool
+	}
+	cases := []ttCase{
+		{T, T, T, T},
+		{T, F, F, T},
+		{T, nil, nil, T},
+		{F, T, F, T},
+		{F, F, F, F},
+		{F, nil, F, nil},
+		{nil, T, nil, T},
+		{nil, F, F, nil},
+		{nil, nil, nil, nil},
+	}
+
+	ch := mustNewChunk(t, schema, len(cases))
+	defer ch.Close()
+	for _, tc := range cases {
+		if err := ch.AppendRow([]record.Value{bVal(tc.l), bVal(tc.r), record.IntValue(1)}); err != nil {
+			t.Fatalf("AppendRow: %v", err)
+		}
+	}
+
+	colL := &prql.ColumnRef{Index: 0, Type: prql.TypeBool}
+	colR := &prql.ColumnRef{Index: 1, Type: prql.TypeBool}
+	colDiv := &prql.ColumnRef{Index: 2, Type: prql.TypeInt}
+
+	checkBoolVec := func(name string, op token.Type, tcIdx int, want *bool, vec *exec.Vector) {
+		t.Helper()
+		if want == nil {
+			if !vec.IsNull(tcIdx) {
+				t.Fatalf("%s[%d] (%v): got %v, want NULL", name, tcIdx, op, vec.GetValue(tcIdx))
+			}
+			return
+		}
+		if vec.IsNull(tcIdx) || vec.Bools()[tcIdx] != *want {
+			t.Fatalf("%s[%d] (%v): got %v, want %v", name, tcIdx, op, vec.GetValue(tcIdx), *want)
+		}
+	}
+
+	for _, op := range []token.Type{token.TokenAnd, token.TokenOr} {
+		ev, err := exec.NewExprEvaluator(&prql.Binary{Op: op, Left: colL, Right: colR}, schema, nil)
+		if err != nil {
+			t.Fatalf("NewExprEvaluator(%v): %v", op, err)
+		}
+		vec, err := ev.EvalBatch(ctx, ch, mem, nil)
+		if err != nil {
+			t.Fatalf("EvalBatch(%v): %v", op, err)
+		}
+		for i, tc := range cases {
+			want := tc.wantAnd
+			if op == token.TokenOr {
+				want = tc.wantOr
+			}
+			checkBoolVec("3VL", op, i, want, vec)
+		}
+		vec.Close()
+	}
+
+	// Short-circuit skipping RHS errors: (1 / colDiv) == 0 fails if evaluated when colDiv == 0.
+	rhsDiv := &prql.Binary{
+		Op: token.TokenEq,
+		Left: &prql.Binary{
+			Op:    token.TokenSlash,
+			Left:  &prql.Literal{Type: prql.TypeInt, Value: int64(1)},
+			Right: colDiv,
+		},
+		Right: &prql.Literal{Type: prql.TypeFloat, Value: 1.0},
+	}
+
+	for _, scCase := range []struct {
+		name string
+		op   token.Type
+		lhs  record.Value
+		want bool
+	}{
+		{"all_false_and", token.TokenAnd, record.BoolValue(false), false},
+		{"all_true_or", token.TokenOr, record.BoolValue(true), true},
+	} {
+		scChunk := mustNewChunk(t, schema, 2)
+		for range 2 {
+			if err := scChunk.AppendRow([]record.Value{
+				scCase.lhs,
+				record.NullValue(),
+				record.IntValue(0),
+			}); err != nil {
+				scChunk.Close()
+				t.Fatalf("AppendRow: %v", err)
+			}
+		}
+		ev, err := exec.NewExprEvaluator(&prql.Binary{Op: scCase.op, Left: colL, Right: rhsDiv}, schema, nil)
+		if err != nil {
+			scChunk.Close()
+			t.Fatalf("NewExprEvaluator(%s): %v", scCase.name, err)
+		}
+		vec, err := ev.EvalBatch(ctx, scChunk, mem, nil)
+		scChunk.Close()
+		if err != nil {
+			t.Fatalf("EvalBatch(%s) unexpected error: %v", scCase.name, err)
+		}
+		for i := range vec.Len() {
+			if vec.IsNull(i) || vec.Bools()[i] != scCase.want {
+				vec.Close()
+				t.Fatalf("%s[%d] = %v, want %v", scCase.name, i, vec.GetValue(i), scCase.want)
+			}
+		}
+		vec.Close()
+	}
+
+	// Partial short-circuit chunk: row 0 short-circuits with colDiv=0, row 1 evaluates RHS with colDiv=1.
+	partChunk := mustNewChunk(t, schema, 3)
+	defer partChunk.Close()
+	if err := partChunk.AppendRow([]record.Value{
+		record.BoolValue(false),
+		record.NullValue(),
+		record.IntValue(0),
+	}); err != nil {
+		t.Fatalf("AppendRow 0: %v", err)
+	}
+	if err := partChunk.AppendRow([]record.Value{
+		record.BoolValue(true),
+		record.NullValue(),
+		record.IntValue(1),
+	}); err != nil {
+		t.Fatalf("AppendRow 1: %v", err)
+	}
+	partChunk.HasSel = true
+	partChunk.Sel = []uint32{1, 0}
+
+	evPart, err := exec.NewExprEvaluator(&prql.Binary{Op: token.TokenAnd, Left: colL, Right: rhsDiv}, schema, nil)
+	if err != nil {
+		t.Fatalf("NewExprEvaluator(part): %v", err)
+	}
+	vPart, err := evPart.EvalBatch(ctx, partChunk, mem, nil)
+	if err != nil {
+		t.Fatalf("EvalBatch(part): %v", err)
+	}
+	defer vPart.Close()
+	if vPart.IsNull(0) || !vPart.Bools()[0] {
+		t.Fatalf("part[0] = %v, want true (1/1 == 1.0)", vPart.GetValue(0))
+	}
+	if vPart.IsNull(1) || vPart.Bools()[1] {
+		t.Fatalf("part[1] = %v, want false", vPart.GetValue(1))
+	}
+}
+
+func TestEvalCompiledInSet_BatchAndFilterParity(t *testing.T) {
+	ctx := context.Background()
+	mem := exec.NewMemoryAccount(1<<20, nil)
+	u1 := [16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	u2 := [16]byte{9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9}
+	tm1, _ := record.TimeValue(3600 * 1e9)
+	tm2, _ := record.TimeValue(7200 * 1e9)
+	ts1, _ := record.TimestampValue(1700000000, 500)
+	ts2, _ := record.TimestampValue(1700000100, 999)
+	jsonRaw, err := record.JSONTextValue([]byte(`{"k":"bravo"}`))
+	if err != nil {
+		t.Fatalf("JSONTextValue: %v", err)
+	}
+
+	schema := []exec.ColumnType{
+		{Type: record.TypeBool, Nullable: true},
+		{Type: record.TypeInt, Nullable: true},
+		{Type: record.TypeFloat, Nullable: true},
+		{Type: record.TypeText, Nullable: true},
+		{Type: record.TypeBlob, Nullable: true},
+		{Type: record.TypeDate, Nullable: true},
+		{Type: record.TypeTime, Nullable: true},
+		{Type: record.TypeTimestamp, Nullable: true},
+		{Type: record.TypeUUID, Nullable: true},
+		{Type: record.TypeEnum, Nullable: true, EnumID: 3},
+		{Type: record.TypeJSON, Nullable: true},
+	}
+
+	ch := mustNewChunk(t, schema, 3)
+	defer ch.Close()
+	// Row 0: hits across all 10 IN types.
+	if err := ch.AppendRow([]record.Value{
+		record.BoolValue(true),
+		record.IntValue(10),
+		record.FloatValue(2.5),
+		record.TextValue("alpha"),
+		record.BlobValue([]byte{0x01, 0x02}),
+		record.DateValue(100),
+		tm1,
+		ts1,
+		record.UUIDValue(u1),
+		record.EnumValue(4),
+		jsonRaw,
+	}); err != nil {
+		t.Fatalf("AppendRow 0: %v", err)
+	}
+	// Row 1: misses (including NaN for float!).
+	if err := ch.AppendRow([]record.Value{
+		record.BoolValue(false),
+		record.IntValue(99),
+		record.FloatValue(math.NaN()),
+		record.TextValue("omega"),
+		record.BlobValue([]byte{0xff}),
+		record.DateValue(200),
+		tm2,
+		ts2,
+		record.UUIDValue(u2),
+		record.EnumValue(8),
+		jsonRaw,
+	}); err != nil {
+		t.Fatalf("AppendRow 1: %v", err)
+	}
+	// Row 2: all NULLs.
+	nullRow := make([]record.Value, len(schema))
+	for i := range nullRow {
+		nullRow[i] = record.NullValue()
+	}
+	if err := ch.AppendRow(nullRow); err != nil {
+		t.Fatalf("AppendRow 2: %v", err)
+	}
+
+	type inCase struct {
+		name     string
+		colIdx   int
+		colType  prql.Type
+		needle   prql.Expr
+		arrElems []prql.Expr
+		row1Want *bool
+	}
+	fPtr := func(b bool) *bool { return &b }
+	arr := func(elems ...prql.Expr) *prql.Array { return &prql.Array{Items: elems} }
+
+	inCases := []inCase{
+		{
+			name:     "bool",
+			colIdx:   0,
+			colType:  prql.TypeBool,
+			arrElems: []prql.Expr{&prql.Literal{Type: prql.TypeBool, Value: true}},
+			row1Want: fPtr(false),
+		},
+		{
+			name:     "int",
+			colIdx:   1,
+			colType:  prql.TypeInt,
+			arrElems: []prql.Expr{&prql.Literal{Type: prql.TypeInt, Value: int64(10)}},
+			row1Want: fPtr(false),
+		},
+		{
+			name:   "int_computed_with_null_set",
+			colIdx: 1,
+			needle: &prql.Binary{
+				Op:    token.TokenPlus,
+				Left:  &prql.ColumnRef{Index: 1, Type: prql.TypeInt},
+				Right: &prql.Literal{Type: prql.TypeInt, Value: int64(0)},
+			},
+			arrElems: []prql.Expr{
+				&prql.Literal{Type: prql.TypeInt, Value: int64(10)},
+				&prql.Literal{Type: prql.TypeNull},
+			},
+			row1Want: nil,
+		},
+		{
+			name:    "float_nan_miss",
+			colIdx:  2,
+			colType: prql.TypeFloat,
+			arrElems: []prql.Expr{
+				&prql.Literal{Type: prql.TypeFloat, Value: 2.5},
+				&prql.Literal{Type: prql.TypeFloat, Value: 3.0},
+			},
+			row1Want: fPtr(false),
+		},
+		{
+			name:     "text",
+			colIdx:   3,
+			colType:  prql.TypeText,
+			arrElems: []prql.Expr{&prql.Literal{Type: prql.TypeText, Value: "alpha"}},
+			row1Want: fPtr(false),
+		},
+		{
+			name:     "blob",
+			colIdx:   4,
+			colType:  prql.TypeBlob,
+			arrElems: []prql.Expr{&prql.Literal{Type: prql.TypeBlob, Value: []byte{0x01, 0x02}}},
+			row1Want: fPtr(false),
+		},
+		{
+			name:     "date",
+			colIdx:   5,
+			colType:  prql.TypeDate,
+			arrElems: []prql.Expr{&prql.Literal{Type: prql.TypeDate, Value: "1970-04-11"}},
+			row1Want: fPtr(false),
+		},
+		{
+			name:     "time",
+			colIdx:   6,
+			colType:  prql.TypeTime,
+			arrElems: []prql.Expr{&prql.Literal{Type: prql.TypeTime, Value: "01:00:00"}},
+			row1Want: fPtr(false),
+		},
+		{
+			name:     "timestamp",
+			colIdx:   7,
+			colType:  prql.TypeTimestamp,
+			arrElems: []prql.Expr{&prql.Literal{Type: prql.TypeTimestamp, Value: "2023-11-14T22:13:20.000000500Z"}},
+			row1Want: fPtr(false),
+		},
+		{
+			name:    "uuid",
+			colIdx:  8,
+			colType: prql.TypeUUID,
+			arrElems: []prql.Expr{
+				&prql.Literal{Type: prql.TypeUUID, Value: "01020304-0506-0708-090a-0b0c0d0e0f10"},
+			},
+			row1Want: fPtr(false),
+		},
+		{
+			name:    "enum",
+			colIdx:  9,
+			colType: prql.TypeEnum,
+			needle:  &prql.ColumnRef{Index: 9, Type: prql.TypeEnum, EnumID: 3},
+			arrElems: []prql.Expr{
+				&prql.EnumRef{EnumID: 3, Member: "a", Value: 4, Type: prql.TypeEnum},
+			},
+			row1Want: fPtr(false),
+		},
+	}
+
+	for _, tc := range inCases {
+		t.Run(tc.name, func(t *testing.T) {
+			needle := tc.needle
+			if needle == nil {
+				needle = &prql.ColumnRef{Index: tc.colIdx, Type: tc.colType}
+			}
+			call := &prql.Call{
+				Func: "std.in",
+				Args: []prql.CallArg{
+					{Value: arr(tc.arrElems...)},
+					{Value: needle},
+				},
+			}
+			ev, err := exec.NewExprEvaluator(call, schema, nil)
+			if err != nil {
+				t.Fatalf("NewExprEvaluator(%s): %v", tc.name, err)
+			}
+
+			// Verify both un-selected and non-identity HasSel chunks match across EvalBatch and EvalFilter.
+			for _, useSel := range []bool{false, true} {
+				var hitLog, missLog, nullLog int
+				if useSel {
+					ch.HasSel = true
+					ch.Sel = []uint32{2, 0, 1}
+					nullLog, hitLog, missLog = 0, 1, 2
+				} else {
+					ch.HasSel = false
+					ch.Sel = nil
+					hitLog, missLog, nullLog = 0, 1, 2
+				}
+				vec, err := ev.EvalBatch(ctx, ch, mem, nil)
+				if err != nil {
+					t.Fatalf("EvalBatch(%s, sel=%v): %v", tc.name, useSel, err)
+				}
+				if vec.IsNull(hitLog) || !vec.Bools()[hitLog] {
+					got := vec.GetValue(hitLog)
+					vec.Close()
+					t.Fatalf("%s hit row = %v, want true", tc.name, got)
+				}
+				if tc.row1Want == nil {
+					if !vec.IsNull(missLog) {
+						got := vec.GetValue(missLog)
+						vec.Close()
+						t.Fatalf("%s miss row = %v, want NULL", tc.name, got)
+					}
+				} else if vec.IsNull(missLog) || vec.Bools()[missLog] != *tc.row1Want {
+					got := vec.GetValue(missLog)
+					vec.Close()
+					t.Fatalf("%s miss row = %v, want %v", tc.name, got, *tc.row1Want)
+				}
+				if !vec.IsNull(nullLog) {
+					got := vec.GetValue(nullLog)
+					vec.Close()
+					t.Fatalf("%s null row = %v, want NULL", tc.name, got)
+				}
+				vec.Close()
+
+				selOut, err := ev.EvalFilter(ctx, ch, nil, nil)
+				if err != nil {
+					t.Fatalf("EvalFilter(%s, sel=%v): %v", tc.name, useSel, err)
+				}
+				if len(selOut) != 1 || selOut[0] != 0 {
+					t.Fatalf("EvalFilter(%s, sel=%v) = %v, want [0]", tc.name, useSel, selOut)
+				}
+			}
+		})
+	}
+
+	// Verify text ordering (<) and json.get param comparison with nil and populated EvalContext.
+	ch.HasSel = false
+	ch.Sel = nil
+	txtLt := &prql.Binary{
+		Op:    token.TokenLt,
+		Left:  &prql.ColumnRef{Index: 3, Type: prql.TypeText},
+		Right: &prql.Literal{Type: prql.TypeText, Value: "charlie"},
+	}
+	evTxt, err := exec.NewExprEvaluator(txtLt, schema, nil)
+	if err != nil {
+		t.Fatalf("NewExprEvaluator(txtLt): %v", err)
+	}
+	selTxt, err := evTxt.EvalFilter(ctx, ch, nil, nil)
+	if err != nil || len(selTxt) != 1 || selTxt[0] != 0 {
+		t.Fatalf("EvalFilter(txtLt) = (%v, %v), want ([0], nil)", selTxt, err)
+	}
+
+	jsonCmp := &prql.Binary{
+		Op: token.TokenLt,
+		Left: &prql.Call{
+			Func: "std.json.get",
+			Args: []prql.CallArg{
+				{Value: &prql.Literal{Type: prql.TypeText, Value: "$.k"}},
+				{Value: &prql.ColumnRef{Index: 10, Type: prql.TypeJSON}},
+			},
+		},
+		Right: &prql.Param{Index: 1},
+	}
+	evJSON, err := exec.NewExprEvaluator(jsonCmp, schema, nil)
+	if err != nil {
+		t.Fatalf("NewExprEvaluator(jsonCmp): %v", err)
+	}
+	vecJSON, err := evJSON.EvalBatch(ctx, ch, mem, &exec.EvalContext{
+		Params: exec.Params{record.TextValue("charlie")},
+	})
+	if err != nil {
+		t.Fatalf("EvalBatch(jsonCmp): %v", err)
+	}
+	defer vecJSON.Close()
+	if vecJSON.IsNull(0) || !vecJSON.Bools()[0] || !vecJSON.IsNull(2) {
+		t.Fatalf("jsonCmp rows = [%v, %v]", vecJSON.GetValue(0), vecJSON.GetValue(2))
+	}
+	if _, err := evJSON.EvalBatch(ctx, ch, mem, nil); err == nil {
+		t.Fatal("jsonCmp nil ectx expected error, got nil")
+	}
+}

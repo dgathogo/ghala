@@ -2053,9 +2053,9 @@ func evalBinaryBatch(
 ) (*Vector, error) {
 	switch ex.Op {
 	case token.TokenAnd:
-		return evalLogicalAndBatch(ctx, node.children[0], node.children[1], chunk, sel, mem, ectx, rc)
+		return evalLogicalBinaryBatch(ctx, true, node.children[0], node.children[1], chunk, sel, mem, ectx, rc)
 	case token.TokenOr:
-		return evalLogicalOrBatch(ctx, node.children[0], node.children[1], chunk, sel, mem, ectx, rc)
+		return evalLogicalBinaryBatch(ctx, false, node.children[0], node.children[1], chunk, sel, mem, ectx, rc)
 	case token.TokenCoalesce:
 		return evalCoalesceBatch(ctx, node.children[0], node.children[1], chunk, sel, mem, ectx, rc)
 	}
@@ -2101,8 +2101,9 @@ func evalBinaryBatch(
 	}
 }
 
-func evalLogicalAndBatch(
+func evalLogicalBinaryBatch(
 	ctx context.Context,
+	isAnd bool,
 	left, right *evalNode,
 	chunk *Chunk,
 	sel []uint32,
@@ -2110,6 +2111,11 @@ func evalLogicalAndBatch(
 	ectx *EvalContext,
 	rc *regexCache,
 ) (*Vector, error) {
+	shortVal := !isAnd
+	opName := "&&"
+	if !isAnd {
+		opName = "||"
+	}
 	lv, err := evalBatchNode(ctx, left, chunk, sel, mem, ectx, rc)
 	if err != nil {
 		return nil, err
@@ -2117,14 +2123,14 @@ func evalLogicalAndBatch(
 	defer lv.Close()
 	n := lv.Len()
 	if lv.Type() != record.TypeBool && !allNullVector(lv) {
-		return nil, fmt.Errorf("%w: '&&' requires bool, got %s", record.ErrTypeMismatch, lv.Type())
+		return nil, fmt.Errorf("%w: '%s' requires bool, got %s", record.ErrTypeMismatch, opName, lv.Type())
 	}
 	lBools := lv.Bools()
 
 	needRightSel := make([]uint32, 0, n)
 	needRightIdx := make([]int, 0, n)
 	for i := range n {
-		if lv.IsNull(i) || lBools[i] {
+		if lv.IsNull(i) || lBools[i] != shortVal {
 			needRightSel = append(needRightSel, uint32(physAt(sel, i)))
 			needRightIdx = append(needRightIdx, i)
 		}
@@ -2136,7 +2142,7 @@ func evalLogicalAndBatch(
 	}
 	if len(needRightSel) == 0 {
 		for range n {
-			if err := out.AppendValue(record.BoolValue(false)); err != nil {
+			if err := out.AppendValue(record.BoolValue(shortVal)); err != nil {
 				out.Close()
 				return nil, err
 			}
@@ -2152,7 +2158,7 @@ func evalLogicalAndBatch(
 	defer rv.Close()
 	if rv.Type() != record.TypeBool && !allNullVector(rv) {
 		out.Close()
-		return nil, fmt.Errorf("%w: '&&' requires bool, got %s", record.ErrTypeMismatch, rv.Type())
+		return nil, fmt.Errorf("%w: '%s' requires bool, got %s", record.ErrTypeMismatch, opName, rv.Type())
 	}
 	rBools := rv.Bools()
 
@@ -2162,96 +2168,16 @@ func evalLogicalAndBatch(
 		if rCursor < len(needRightIdx) && needRightIdx[rCursor] == i {
 			rNull := rv.IsNull(rCursor)
 			lNull := lv.IsNull(i)
-			if !rNull && !rBools[rCursor] {
-				res = record.BoolValue(false)
+			if !rNull && rBools[rCursor] == shortVal {
+				res = record.BoolValue(shortVal)
 			} else if lNull || rNull {
 				res = record.NullValue()
 			} else {
-				res = record.BoolValue(true)
+				res = record.BoolValue(!shortVal)
 			}
 			rCursor++
 		} else {
-			res = record.BoolValue(false)
-		}
-		if err := out.AppendValue(res); err != nil {
-			out.Close()
-			return nil, err
-		}
-	}
-	return out, nil
-}
-
-func evalLogicalOrBatch(
-	ctx context.Context,
-	left, right *evalNode,
-	chunk *Chunk,
-	sel []uint32,
-	mem *MemoryAccount,
-	ectx *EvalContext,
-	rc *regexCache,
-) (*Vector, error) {
-	lv, err := evalBatchNode(ctx, left, chunk, sel, mem, ectx, rc)
-	if err != nil {
-		return nil, err
-	}
-	defer lv.Close()
-	n := lv.Len()
-	if lv.Type() != record.TypeBool && !allNullVector(lv) {
-		return nil, fmt.Errorf("%w: '||' requires bool, got %s", record.ErrTypeMismatch, lv.Type())
-	}
-	lBools := lv.Bools()
-
-	needRightSel := make([]uint32, 0, n)
-	needRightIdx := make([]int, 0, n)
-	for i := range n {
-		if lv.IsNull(i) || !lBools[i] {
-			needRightSel = append(needRightSel, uint32(physAt(sel, i)))
-			needRightIdx = append(needRightIdx, i)
-		}
-	}
-
-	out, err := NewVector(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
-	if err != nil {
-		return nil, err
-	}
-	if len(needRightSel) == 0 {
-		for range n {
-			if err := out.AppendValue(record.BoolValue(true)); err != nil {
-				out.Close()
-				return nil, err
-			}
-		}
-		return out, nil
-	}
-
-	rv, err := evalBatchNode(ctx, right, chunk, needRightSel, mem, ectx, rc)
-	if err != nil {
-		out.Close()
-		return nil, err
-	}
-	defer rv.Close()
-	if rv.Type() != record.TypeBool && !allNullVector(rv) {
-		out.Close()
-		return nil, fmt.Errorf("%w: '||' requires bool, got %s", record.ErrTypeMismatch, rv.Type())
-	}
-	rBools := rv.Bools()
-
-	rCursor := 0
-	for i := range n {
-		var res record.Value
-		if rCursor < len(needRightIdx) && needRightIdx[rCursor] == i {
-			rNull := rv.IsNull(rCursor)
-			lNull := lv.IsNull(i)
-			if !rNull && rBools[rCursor] {
-				res = record.BoolValue(true)
-			} else if lNull || rNull {
-				res = record.NullValue()
-			} else {
-				res = record.BoolValue(false)
-			}
-			rCursor++
-		} else {
-			res = record.BoolValue(true)
+			res = record.BoolValue(shortVal)
 		}
 		if err := out.AppendValue(res); err != nil {
 			out.Close()
@@ -3010,19 +2936,6 @@ func textPredMatchBytes(fnName string, hay, needle []byte) bool {
 	}
 }
 
-func compareBytesToString(b []byte, s string) int {
-	n := min(len(b), len(s))
-	for i := range n {
-		if b[i] != s[i] {
-			if b[i] < s[i] {
-				return -1
-			}
-			return 1
-		}
-	}
-	return cmp.Compare(len(b), len(s))
-}
-
 func matchColVecScalarRow(
 	colVec *Vector,
 	phys int,
@@ -3064,7 +2977,7 @@ func matchColVecScalarRow(
 		case token.TokenNeq:
 			return string(b) != s, true
 		default:
-			return cmpResultToBool(op, compareBytesToString(b, s)), true
+			return cmpResultToBool(op, compareBytesString(b, s)), true
 		}
 	case record.TypeBlob:
 		return cmpBytes(op, colVec.BytesAt(phys), rhs.Bytes()), true
@@ -3552,7 +3465,6 @@ func filterCompiledInSet(
 		return out, true, nil
 	}
 	n := logicalCount(chunk, sel)
-	nt := colVec.Type()
 	for i := range n {
 		if ctx != nil && i&63 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -3563,37 +3475,7 @@ func filterCompiledInSet(
 		if colVec.IsNull(phys) {
 			continue
 		}
-		var hit bool
-		switch set.kind {
-		case inSetBool:
-			if colVec.bools[phys] {
-				hit = set.hasTrue
-			} else {
-				hit = set.hasFalse
-			}
-		case inSetNumeric:
-			if nt == record.TypeInt {
-				_, hit = set.intSet[colVec.ints[phys]]
-			} else {
-				hit = set.containsFloat(colVec.floats[phys])
-			}
-		case inSetText, inSetBlob:
-			_, hit = set.textSet[string(colVec.BytesAt(phys))]
-		case inSetDate:
-			_, hit = set.dateSet[int32(colVec.ints[phys])]
-		case inSetTime:
-			_, hit = set.intSet[colVec.ints[phys]]
-		case inSetTimestamp:
-			_, hit = set.tsSet[tsKey{sec: colVec.ints[phys], nsec: colVec.nanos[phys]}]
-		case inSetUUID:
-			var u [16]byte
-			start := phys * 16
-			copy(u[:], colVec.data[start:start+16])
-			_, hit = set.uuidSet[u]
-		case inSetEnum:
-			_, hit = set.enumSet[int16(colVec.ints[phys])]
-		}
-		if hit {
+		if set.containsVectorRow(colVec, phys) {
 			out = append(out, uint32(phys))
 		}
 	}
@@ -3854,7 +3736,7 @@ func tryEvalJSONGetCompareBatch(
 		return nil, false, nil
 	}
 
-	rhsVal, ok := resolveJSONCompareRHS(other, ectx)
+	rhsVal, _, ok := resolveConstOrParam(other, ectx)
 	if !ok {
 		return nil, false, nil
 	}
@@ -3913,21 +3795,6 @@ func tryEvalJSONGetCompareBatch(
 		}
 	}
 	return out, true, nil
-}
-
-func resolveJSONCompareRHS(other *evalNode, ectx *EvalContext) (record.Value, bool) {
-	if other.hasConst {
-		return other.constVal, true
-	}
-	if p, ok := other.expr.(*prql.Param); ok {
-		// Fall back to rowwise evaluation on param error so left-operand errors keep exact precedence.
-		v, err := coerceParamValue(p, ectx.Params)
-		if err != nil {
-			return record.Value{}, false
-		}
-		return v, true
-	}
-	return record.Value{}, false
 }
 
 func flipCompareToken(op token.Type) token.Type {
@@ -4244,6 +4111,45 @@ func (s *compiledInSet) containsFloat(f float64) bool {
 	return hit
 }
 
+func (s *compiledInSet) containsVectorRow(vec *Vector, rowIdx int) bool {
+	switch s.kind {
+	case inSetBool:
+		if vec.bools[rowIdx] {
+			return s.hasTrue
+		}
+		return s.hasFalse
+	case inSetNumeric:
+		if vec.Type() == record.TypeInt {
+			_, hit := s.intSet[vec.ints[rowIdx]]
+			return hit
+		}
+		return s.containsFloat(vec.floats[rowIdx])
+	case inSetText, inSetBlob:
+		_, hit := s.textSet[string(vec.BytesAt(rowIdx))]
+		return hit
+	case inSetDate:
+		_, hit := s.dateSet[int32(vec.ints[rowIdx])]
+		return hit
+	case inSetTime:
+		_, hit := s.intSet[vec.ints[rowIdx]]
+		return hit
+	case inSetTimestamp:
+		_, hit := s.tsSet[tsKey{sec: vec.ints[rowIdx], nsec: vec.nanos[rowIdx]}]
+		return hit
+	case inSetUUID:
+		var u [16]byte
+		start := rowIdx * 16
+		copy(u[:], vec.data[start:start+16])
+		_, hit := s.uuidSet[u]
+		return hit
+	case inSetEnum:
+		_, hit := s.enumSet[int16(vec.ints[rowIdx])]
+		return hit
+	default:
+		return false
+	}
+}
+
 func (s *compiledInSet) checkCompatibleType(nt record.Type, needleEnumID int) error {
 	switch s.kind {
 	case inSetEmpty, inSetAllNull:
@@ -4432,37 +4338,7 @@ func evalInCallBatch(
 			}
 			continue
 		}
-		var hit bool
-		switch set.kind {
-		case inSetBool:
-			if nv.bools[rowIdx] {
-				hit = set.hasTrue
-			} else {
-				hit = set.hasFalse
-			}
-		case inSetNumeric:
-			if nt == record.TypeInt {
-				_, hit = set.intSet[nv.ints[rowIdx]]
-			} else {
-				hit = set.containsFloat(nv.floats[rowIdx])
-			}
-		case inSetText, inSetBlob:
-			_, hit = set.textSet[string(nv.BytesAt(rowIdx))]
-		case inSetDate:
-			_, hit = set.dateSet[int32(nv.ints[rowIdx])]
-		case inSetTime:
-			_, hit = set.intSet[nv.ints[rowIdx]]
-		case inSetTimestamp:
-			_, hit = set.tsSet[tsKey{sec: nv.ints[rowIdx], nsec: nv.nanos[rowIdx]}]
-		case inSetUUID:
-			var u [16]byte
-			start := rowIdx * 16
-			copy(u[:], nv.data[start:start+16])
-			_, hit = set.uuidSet[u]
-		case inSetEnum:
-			_, hit = set.enumSet[int16(nv.ints[rowIdx])]
-		}
-		if hit {
+		if set.containsVectorRow(nv, rowIdx) {
 			err = out.AppendValue(record.BoolValue(true))
 		} else if set.hasNull {
 			err = out.AppendNull()
