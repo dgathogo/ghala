@@ -9,6 +9,40 @@ import (
 	"ghala.dev/internal/fts"
 )
 
+func collectTestTerms(root fts.QueryNode) []string {
+	if root == nil {
+		return nil
+	}
+	set := make(map[string]struct{})
+	var walk func(fts.QueryNode)
+	walk = func(n fts.QueryNode) {
+		switch node := n.(type) {
+		case *fts.TermNode:
+			set[node.Term] = struct{}{}
+		case *fts.PhraseNode:
+			for _, t := range node.Terms {
+				set[t] = struct{}{}
+			}
+		case *fts.AndNode:
+			for _, c := range node.Children {
+				walk(c)
+			}
+		case *fts.OrNode:
+			for _, c := range node.Children {
+				walk(c)
+			}
+		case *fts.NotNode:
+		}
+	}
+	walk(root)
+	terms := make([]string, 0, len(set))
+	for t := range set {
+		terms = append(terms, t)
+	}
+	slices.Sort(terms)
+	return terms
+}
+
 func TestParseQueryStrictAndForgiving(t *testing.T) {
 	// Strict: explicit AND, OR, NOT, -term, phrases, parentheses, prefix.
 	q, err := fts.ParseQuery(
@@ -22,8 +56,8 @@ func TestParseQueryStrictAndForgiving(t *testing.T) {
 		t.Fatalf("expected non-empty query")
 	}
 	wantTerms := []string{"block", "max", "recovery", "wand"}
-	if !slices.Equal(q.Terms, wantTerms) {
-		t.Errorf("Terms = %v, want %v", q.Terms, wantTerms)
+	if got := collectTestTerms(q.Root); !slices.Equal(got, wantTerms) {
+		t.Errorf("Terms = %v, want %v", got, wantTerms)
 	}
 	andNode, ok := q.Root.(*fts.AndNode)
 	if !ok || len(andNode.Children) != 3 {
@@ -53,8 +87,8 @@ func TestParseQueryStrictAndForgiving(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lowercase and failed: %v", err)
 	}
-	if !slices.Equal(qLow.Terms, []string{"and", "bread", "butter"}) {
-		t.Errorf("lowercase Terms = %v", qLow.Terms)
+	if got := collectTestTerms(qLow.Root); !slices.Equal(got, []string{"and", "bread", "butter"}) {
+		t.Errorf("lowercase Terms = %v", got)
 	}
 
 	// Strict implicit adjacency is AND.
@@ -152,8 +186,8 @@ func TestParseQueryForgivingDegradation(t *testing.T) {
 				got.Root,
 			)
 		}
-		if !slices.Equal(got.Terms, tc.wantTerms) {
-			t.Errorf("forgiving ParseQuery(%q) Terms = %v, want %v", tc.in, got.Terms, tc.wantTerms)
+		if gotTerms := collectTestTerms(got.Root); !slices.Equal(gotTerms, tc.wantTerms) {
+			t.Errorf("forgiving ParseQuery(%q) Terms = %v, want %v", tc.in, gotTerms, tc.wantTerms)
 		}
 	}
 
@@ -193,8 +227,8 @@ func TestParseQueryTrigramAndColumns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("trigram parse failed: %v", err)
 	}
-	if !slices.Equal(qt.Terms, []string{"ell", "hel", "llo"}) {
-		t.Errorf("trigram Terms = %v, want [ell hel llo]", qt.Terms)
+	if got := collectTestTerms(qt.Root); !slices.Equal(got, []string{"ell", "hel", "llo"}) {
+		t.Errorf("trigram Terms = %v, want [ell hel llo]", got)
 	}
 
 	// Short (<3 rune) term on trigram index.
@@ -238,7 +272,7 @@ func TestParseQueryTrigramAndColumns(t *testing.T) {
 	optsForg := opts
 	optsForg.Mode = fts.ModeForgiving
 	qf, err := fts.ParseQuery(`unknown:val`, optsForg)
-	if err != nil || !slices.Equal(qf.Terms, []string{"unknown", "val"}) {
+	if err != nil || !slices.Equal(collectTestTerms(qf.Root), []string{"unknown", "val"}) {
 		t.Errorf("forgiving unknown col = (%+v, %v)", qf, err)
 	}
 
@@ -247,8 +281,8 @@ func TestParseQueryTrigramAndColumns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("column group failed: %v", err)
 	}
-	if !slices.Equal(qGroup.Terms, []string{"alpha", "bar", "beta", "foo", "gamma"}) {
-		t.Errorf("qGroup Terms = %v", qGroup.Terms)
+	if got := collectTestTerms(qGroup.Root); !slices.Equal(got, []string{"alpha", "bar", "beta", "foo", "gamma"}) {
+		t.Errorf("qGroup Terms = %v", got)
 	}
 	qGroupOr := qGroup.Root.(*fts.AndNode).Children[0].(*fts.OrNode)
 	if tn, ok := qGroupOr.Children[0].(*fts.TermNode); !ok || tn.Column != "title" {
@@ -257,7 +291,7 @@ func TestParseQueryTrigramAndColumns(t *testing.T) {
 
 	// Trigram phrase parsing (valid and <3 rune).
 	qTriPh, err := fts.ParseQuery(`"hi world"`, fts.ParseOptions{Mode: fts.ModeStrict, Tokenizer: fts.TokenizerTrigram})
-	if err != nil || !slices.Contains(qTriPh.Terms, "wor") {
+	if err != nil || !slices.Contains(collectTestTerms(qTriPh.Root), "wor") {
 		t.Errorf("trigram phrase = (%+v, %v)", qTriPh, err)
 	}
 	if _, err := fts.ParseQuery(

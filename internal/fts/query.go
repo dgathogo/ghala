@@ -70,12 +70,11 @@ type ParseOptions struct {
 	AllowedColumns []string
 }
 
-// ParsedQuery holds the compiled FTS query AST and sorted positive query terms.
+// ParsedQuery holds the compiled FTS query AST.
 type ParsedQuery struct {
 	Mode      QueryMode
 	Tokenizer TokenizerKind
 	Root      QueryNode
-	Terms     []string
 }
 
 // IsEmpty reports whether the parsed query contains no searchable clauses.
@@ -148,22 +147,10 @@ func parseQueryInternal(
 		return ParsedQuery{}, err
 	}
 
-	var terms []string
-	if root != nil {
-		termSet := make(map[string]struct{})
-		collectPositiveTerms(root, termSet)
-		terms = make([]string, 0, len(termSet))
-		for t := range termSet {
-			terms = append(terms, t)
-		}
-		slices.Sort(terms)
-	}
-
 	return ParsedQuery{
 		Mode:      mode,
 		Tokenizer: tokenizer,
 		Root:      root,
-		Terms:     terms,
 	}, nil
 }
 
@@ -812,26 +799,5 @@ func sanitizeTopLevel(n QueryNode) QueryNode {
 		return &OrNode{Children: kept}
 	default:
 		return nil
-	}
-}
-
-func collectPositiveTerms(n QueryNode, out map[string]struct{}) {
-	switch node := n.(type) {
-	case *TermNode:
-		out[node.Term] = struct{}{}
-	case *PhraseNode:
-		for _, t := range node.Terms {
-			out[t] = struct{}{}
-		}
-	case *AndNode:
-		for _, c := range node.Children {
-			collectPositiveTerms(c, out)
-		}
-	case *OrNode:
-		for _, c := range node.Children {
-			collectPositiveTerms(c, out)
-		}
-	case *NotNode:
-		// Excluded: negative terms do not drive candidate generation or positive scoring.
 	}
 }

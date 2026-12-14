@@ -124,7 +124,6 @@ func searchWithStats(
 		weights:       opts.Weights,
 		colMap:        colMap,
 		allowedFields: allowedFields,
-		tokenizer:     m.Tokenizer,
 		stats:         &stats,
 	}
 	if err := compiler.prepareDictionaries(parsed.Root); err != nil {
@@ -403,10 +402,7 @@ type searchSegment struct {
 	dictLoaded   bool
 	blocksLoaded bool
 
-	pageIDs        []page.ID
-	pageEndOffs    []uint64
-	nextPageID     page.ID
-	seenPages      map[page.ID]struct{}
+	chain          segmentChainCursor
 	prefixBuf      []byte
 	cachedPageSeq  int
 	cachedPageData []byte
@@ -469,9 +465,9 @@ func loadSearchSegmentsCached(
 			if err := ss.ensureBlocks(); err != nil {
 				return nil, nil, err
 			}
-			seen := ss.seenPages
-			if ss.nextPageID == 0 {
-				seen = nil
+			chain := ss.chain
+			if chain.nextPageID == 0 {
+				chain.seenPages = nil
 			}
 			cs := &cachedSegment{
 				hdr:         ss.hdr,
@@ -482,10 +478,7 @@ func loadSearchSegmentsCached(
 				dict:        ss.dict,
 				totalBlocks: ss.totalBlocks,
 				blocks:      ss.blocks,
-				pageIDs:     ss.pageIDs,
-				pageEndOffs: ss.pageEndOffs,
-				nextPageID:  ss.nextPageID,
-				seenPages:   seen,
+				chain:       chain,
 			}
 			cs.estBytes = estimateCachedSegmentBytes(cs)
 			cache.putSegment(sk, cs)
@@ -604,8 +597,7 @@ func openSearchSegment(
 		totalPages:    totalPages,
 		schemaRoot:    schemaRoot,
 		stats:         stats,
-		nextPageID:    seg.HeadPageID,
-		seenPages:     make(map[page.ID]struct{}, 4),
+		chain:         segmentChainCursor{nextPageID: seg.HeadPageID},
 		cachedPageSeq: -1,
 	}
 
@@ -644,63 +636,26 @@ func openSearchSegment(
 }
 
 func (s *searchSegment) readNextChainPage(keepInPrefix bool) error {
-	if s.nextPageID == 0 {
-		return ErrCorruptIndex
-	}
-	seq := uint32(len(s.pageIDs))
-	if seq >= s.seg.PageCount || seq >= s.totalPages {
-		return ErrCorruptIndex
-	}
-	currID := s.nextPageID
-	if _, dup := s.seenPages[currID]; dup {
-		return ErrCorruptIndex
-	}
-	s.seenPages[currID] = struct{}{}
-
-	v, err := s.r.ReadPage(s.ctx, currID)
-	if err != nil {
-		return wrapPageErr(err)
-	}
-	ch, err := readChainPageHeader(v, currID, page.KindFTSSegment, seq, s.payloadLen, s.totalPages, s.schemaRoot)
-	if err != nil {
-		v.Release()
-		return err
-	}
-	if (seq == s.seg.PageCount-1) != (ch.nextID == 0) {
-		v.Release()
-		return ErrCorruptIndex
-	}
-	prevEnd := s.lastEndOff()
-	newEnd := prevEnd + uint64(ch.chunkLen)
-	if newEnd > s.seg.StreamByteLen || (ch.nextID == 0 && newEnd != s.seg.StreamByteLen) {
-		v.Release()
-		return ErrCorruptIndex
-	}
-
-	chunk := v.Payload()[:ch.chunkLen]
-	if keepInPrefix {
-		s.prefixBuf = append(s.prefixBuf, chunk...)
-	} else {
-		if cap(s.cachedPageData) < ch.chunkLen {
-			s.cachedPageData = make([]byte, ch.chunkLen)
-		}
-		s.cachedPageData = s.cachedPageData[:ch.chunkLen]
-		copy(s.cachedPageData, chunk)
-		s.cachedPageSeq = int(seq)
-	}
-	v.Release()
-
-	s.pageIDs = append(s.pageIDs, currID)
-	s.pageEndOffs = append(s.pageEndOffs, newEnd)
-	s.nextPageID = ch.nextID
-	return nil
-}
-
-func (s *searchSegment) lastEndOff() uint64 {
-	if len(s.pageEndOffs) == 0 {
-		return 0
-	}
-	return s.pageEndOffs[len(s.pageEndOffs)-1]
+	return s.chain.stepPage(
+		s.ctx,
+		s.r,
+		s.seg,
+		s.payloadLen,
+		s.totalPages,
+		s.schemaRoot,
+		func(seq uint32, chunk []byte) {
+			if keepInPrefix {
+				s.prefixBuf = append(s.prefixBuf, chunk...)
+				return
+			}
+			if cap(s.cachedPageData) < len(chunk) {
+				s.cachedPageData = make([]byte, len(chunk))
+			}
+			s.cachedPageData = s.cachedPageData[:len(chunk)]
+			copy(s.cachedPageData, chunk)
+			s.cachedPageSeq = int(seq)
+		},
+	)
 }
 
 func (s *searchSegment) ensurePrefix(targetBytes uint64) error {
@@ -799,27 +754,23 @@ func (s *searchSegment) docFieldLens(rowKey int64) ([]uint32, bool) {
 	return s.docs[idx].FieldLens, true
 }
 
+func (s *searchSegment) segmentPageAt(seq int) (id page.ID, pageStart, pageEnd uint64, ok bool) {
+	if s.cs != nil {
+		return s.cs.pageAt(seq)
+	}
+	return s.chain.pageAt(seq)
+}
+
 func (s *searchSegment) readPageBytes(pageSeq int) ([]byte, error) {
-	if s.cs == nil {
-		pageStart := uint64(0)
-		if pageSeq > 0 {
-			pageStart = s.pageEndOffs[pageSeq-1]
-		}
-		pageEnd := s.pageEndOffs[pageSeq]
-		if pageEnd <= uint64(len(s.prefixBuf)) {
-			return s.prefixBuf[pageStart:pageEnd], nil
-		}
-		if pageSeq == s.cachedPageSeq {
-			return s.cachedPageData, nil
-		}
-		return s.loadPageIntoScratch(s.pageIDs[pageSeq], pageSeq, pageEnd-pageStart)
+	pageID, pageStart, pageEnd, ok := s.segmentPageAt(pageSeq)
+	if !ok {
+		return nil, ErrCorruptIndex
+	}
+	if s.cs == nil && pageEnd <= uint64(len(s.prefixBuf)) {
+		return s.prefixBuf[pageStart:pageEnd], nil
 	}
 	if pageSeq == s.cachedPageSeq {
 		return s.cachedPageData, nil
-	}
-	pageID, pageStart, pageEnd, ok := s.cs.pageAt(pageSeq)
-	if !ok {
-		return nil, ErrCorruptIndex
 	}
 	return s.loadPageIntoScratch(pageID, pageSeq, pageEnd-pageStart)
 }
@@ -860,60 +811,31 @@ func (s *searchSegment) readPostingSlice(absStart, absEnd uint64) ([]byte, error
 	if absStart < s.hdr.PostingsOffset || absEnd < absStart || absEnd > s.hdr.TotalByteLen {
 		return nil, ErrCorruptIndex
 	}
+	var (
+		p         int
+		pageStart uint64
+		pageEnd   uint64
+		ok        bool
+	)
 	if s.cs != nil {
 		if err := s.cs.ensurePagesUpTo(s.ctx, s.r, absEnd, s.totalPages, s.schemaRoot); err != nil {
 			return nil, err
 		}
-		p, _, pageStart, pageEnd, ok := s.cs.locatePage(absStart)
-		if !ok {
-			return nil, ErrCorruptIndex
+		p, _, pageStart, pageEnd, ok = s.cs.locatePage(absStart)
+	} else {
+		if absEnd <= uint64(len(s.prefixBuf)) {
+			return s.prefixBuf[absStart:absEnd], nil
 		}
-		if absEnd <= pageEnd {
-			pageBytes, err := s.readPageBytes(p)
-			if err != nil {
+		for s.chain.lastEndOff() < absEnd {
+			if err := s.readNextChainPage(false); err != nil {
 				return nil, err
 			}
-			return pageBytes[absStart-pageStart : absEnd-pageStart], nil
 		}
-		need := int(absEnd - absStart)
-		s.postingScratch = slices.Grow(s.postingScratch[:0], need)[:0]
-		for len(s.postingScratch) < need {
-			_, curStart, curEnd, ok := s.cs.pageAt(p)
-			if !ok {
-				return nil, ErrCorruptIndex
-			}
-			pageBytes, err := s.readPageBytes(p)
-			if err != nil {
-				return nil, err
-			}
-			lo := max(absStart, curStart) - curStart
-			hi := min(absEnd, curEnd) - curStart
-			s.postingScratch = append(s.postingScratch, pageBytes[lo:hi]...)
-			p++
-		}
-		return s.postingScratch, nil
+		p, _, pageStart, pageEnd, ok = s.chain.locatePage(absStart)
 	}
-
-	if absEnd <= uint64(len(s.prefixBuf)) {
-		return s.prefixBuf[absStart:absEnd], nil
-	}
-	for s.lastEndOff() < absEnd {
-		if err := s.readNextChainPage(false); err != nil {
-			return nil, err
-		}
-	}
-
-	p := sort.Search(len(s.pageEndOffs), func(i int) bool {
-		return s.pageEndOffs[i] > absStart
-	})
-	if p >= len(s.pageEndOffs) {
+	if !ok {
 		return nil, ErrCorruptIndex
 	}
-	pageStart := uint64(0)
-	if p > 0 {
-		pageStart = s.pageEndOffs[p-1]
-	}
-	pageEnd := s.pageEndOffs[p]
 	if absEnd <= pageEnd {
 		pageBytes, err := s.readPageBytes(p)
 		if err != nil {
@@ -921,22 +843,17 @@ func (s *searchSegment) readPostingSlice(absStart, absEnd uint64) ([]byte, error
 		}
 		return pageBytes[absStart-pageStart : absEnd-pageStart], nil
 	}
-
 	need := int(absEnd - absStart)
 	s.postingScratch = slices.Grow(s.postingScratch[:0], need)[:0]
-	for uint64(len(s.postingScratch)) < uint64(need) {
-		if p >= len(s.pageEndOffs) {
+	for len(s.postingScratch) < need {
+		_, curStart, curEnd, ok := s.segmentPageAt(p)
+		if !ok {
 			return nil, ErrCorruptIndex
 		}
 		pageBytes, err := s.readPageBytes(p)
 		if err != nil {
 			return nil, err
 		}
-		curStart := uint64(0)
-		if p > 0 {
-			curStart = s.pageEndOffs[p-1]
-		}
-		curEnd := s.pageEndOffs[p]
 		lo := max(absStart, curStart) - curStart
 		hi := min(absEnd, curEnd) - curStart
 		s.postingScratch = append(s.postingScratch, pageBytes[lo:hi]...)
@@ -1978,7 +1895,6 @@ type queryCompiler struct {
 	weights       []float64
 	colMap        map[string]int
 	allowedFields []bool
-	tokenizer     fts.TokenizerKind
 	stats         *searchStats
 }
 
@@ -2081,13 +1997,6 @@ func (qc *queryCompiler) compilePhrase(n *fts.PhraseNode) (clauseCursor, bool, e
 	}
 	if len(n.Terms) == 0 {
 		return nil, false, nil
-	}
-	if qc.tokenizer == fts.TokenizerTrigram {
-		children := make([]fts.QueryNode, len(n.Terms))
-		for i, t := range n.Terms {
-			children[i] = &fts.TermNode{Column: n.Column, Term: t}
-		}
-		return qc.compileAnd(&fts.AndNode{Children: children})
 	}
 
 	uniqIdxByTerm := make(map[string]int, len(n.Terms))
@@ -2319,14 +2228,8 @@ func runGenericCursor(c clauseCursor, topK int) ([]SearchHit, error) {
 		hit := SearchHit{RowKey: docID, Score: sc}
 		if topK <= 0 {
 			allHits = append(allHits, hit)
-		} else if len(topHeap) < topK {
-			topHeap = append(topHeap, hit)
-			if len(topHeap) == topK {
-				heap.Init(&topHeap)
-			}
-		} else if hitBetter(hit, topHeap[0]) {
-			topHeap[0] = hit
-			heap.Fix(&topHeap, 0)
+		} else {
+			pushTopHit(&topHeap, topK, docID, sc)
 		}
 
 		if !c.next() {
@@ -2429,16 +2332,7 @@ func runAndBMW(ac *andCursor, topK int) ([]SearchHit, error) {
 		if ac.err != nil {
 			return nil, ac.err
 		}
-		hit := SearchHit{RowKey: cand, Score: sc}
-		if len(topHeap) < topK {
-			topHeap = append(topHeap, hit)
-			if len(topHeap) == topK {
-				heap.Init(&topHeap)
-			}
-		} else if hitBetter(hit, topHeap[0]) {
-			topHeap[0] = hit
-			heap.Fix(&topHeap, 0)
-		}
+		pushTopHit(&topHeap, topK, cand, sc)
 
 		if !ac.evalOrder[0].next() {
 			if ac.evalOrder[0].lastErr() != nil {
@@ -2623,7 +2517,12 @@ func scoreAndAdvanceAt(
 		}
 	}
 
-	hit := SearchHit{RowKey: docID, Score: total}
+	pushTopHit(topHeap, topK, docID, total)
+	return nil
+}
+
+func pushTopHit(topHeap *minHitHeap, topK int, docID int64, score float64) {
+	hit := SearchHit{RowKey: docID, Score: score}
 	if len(*topHeap) < topK {
 		*topHeap = append(*topHeap, hit)
 		if len(*topHeap) == topK {
@@ -2633,7 +2532,6 @@ func scoreAndAdvanceAt(
 		(*topHeap)[0] = hit
 		heap.Fix(topHeap, 0)
 	}
-	return nil
 }
 
 func sumMatchedBoundsAST(bounds []float64, matched []bool) float64 {

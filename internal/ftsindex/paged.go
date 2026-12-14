@@ -11,9 +11,7 @@ import (
 const internalSavepointPrefix = "__ghala_fts_"
 
 func validateUsableSize(usableSize int) (int, error) {
-	if usableSize != page.PageSize &&
-		(usableSize < page.PageSize-page.MaxEncryptedReserve ||
-			usableSize > page.PageSize-page.MinEncryptedReserve) {
+	if !page.ValidUsableSize(usableSize) {
 		return 0, fmt.Errorf("%w: invalid usable size %d", ErrInvalidArgument, usableSize)
 	}
 	return usableSize - page.EnvelopeSize, nil
@@ -93,40 +91,55 @@ func writeChainPage(
 	clear(pl[len(chunk):])
 }
 
-func readChain(
+type chainWalkOptions struct {
+	expectedPages uint32
+	expectedLen   uint64
+	minPrefixLen  int
+	collectBytes  bool
+	collectIDs    bool
+}
+
+func walkChain(
 	ctx context.Context,
 	r pager.PageReader,
 	headID page.ID,
 	expectedKind page.Kind,
-	expectedPages uint32,
-	expectedLen uint64,
-	payloadLen int,
+	opts chainWalkOptions,
 ) ([]byte, []page.ID, error) {
 	totalPages := r.TotalPages()
 	schemaRoot := r.Superblock().SchemaRootPageID
 	if !validNonRootPageID(headID, totalPages, schemaRoot) {
 		return nil, nil, ErrCorruptIndex
 	}
-	if expectedPages > 0 {
-		if expectedPages >= totalPages {
+	payloadLen := r.UsableSize() - page.EnvelopeSize
+	if opts.expectedPages > 0 {
+		if opts.expectedPages >= totalPages {
 			return nil, nil, ErrCorruptIndex
 		}
-		if expectedLen > uint64(expectedPages)*uint64(payloadLen) {
+		if opts.expectedLen > 0 && opts.expectedLen > uint64(opts.expectedPages)*uint64(payloadLen) {
 			return nil, nil, ErrCorruptIndex
 		}
 	}
 
-	initCap := payloadLen
-	if expectedLen > 0 {
-		initCap = int(min(expectedLen, uint64(payloadLen)*16))
+	var out []byte
+	if opts.collectBytes {
+		initCap := payloadLen
+		if opts.expectedLen > 0 {
+			initCap = int(min(opts.expectedLen, uint64(payloadLen)*16))
+		} else if opts.minPrefixLen > 0 {
+			initCap = min(opts.minPrefixLen, payloadLen*4)
+		}
+		out = make([]byte, 0, initCap)
 	}
-	out := make([]byte, 0, initCap)
 
-	visitedCap := 4
-	if expectedPages > 0 {
-		visitedCap = int(min(expectedPages, 256))
+	var visited []page.ID
+	if opts.collectIDs {
+		visitedCap := 4
+		if opts.expectedPages > 0 {
+			visitedCap = int(min(opts.expectedPages, 256))
+		}
+		visited = make([]page.ID, 0, visitedCap)
 	}
-	visited := make([]page.ID, 0, visitedCap)
 	seen := make(map[page.ID]struct{}, 4)
 
 	currID := headID
@@ -141,7 +154,9 @@ func readChain(
 			return nil, nil, ErrCorruptIndex
 		}
 		seen[currID] = struct{}{}
-		visited = append(visited, currID)
+		if opts.collectIDs {
+			visited = append(visited, currID)
+		}
 
 		v, err := r.ReadPage(ctx, currID)
 		if err != nil {
@@ -152,28 +167,51 @@ func readChain(
 			v.Release()
 			return nil, nil, err
 		}
-		if expectedPages > 0 {
-			if seq >= expectedPages || (seq == expectedPages-1) != (hdr.nextID == 0) {
+		if opts.expectedPages > 0 {
+			if seq >= opts.expectedPages || (seq == opts.expectedPages-1) != (hdr.nextID == 0) {
 				v.Release()
 				return nil, nil, ErrCorruptIndex
 			}
-			if uint64(len(out))+uint64(hdr.chunkLen) > expectedLen {
+			if opts.expectedLen > 0 && uint64(len(out))+uint64(hdr.chunkLen) > opts.expectedLen {
 				v.Release()
 				return nil, nil, ErrCorruptIndex
 			}
 		}
-		out = append(out, v.Payload()[:hdr.chunkLen]...)
+		if opts.collectBytes {
+			out = append(out, v.Payload()[:hdr.chunkLen]...)
+		}
 		v.Release()
+		if opts.minPrefixLen > 0 && len(out) >= opts.minPrefixLen {
+			return out, visited, nil
+		}
 		currID = hdr.nextID
 	}
 
-	if expectedPages > 0 && uint32(len(visited)) != expectedPages {
+	if opts.expectedPages > 0 && opts.collectIDs && uint32(len(visited)) != opts.expectedPages {
 		return nil, nil, ErrCorruptIndex
 	}
-	if expectedLen > 0 && uint64(len(out)) != expectedLen {
+	if opts.expectedLen > 0 && opts.collectBytes && uint64(len(out)) != opts.expectedLen {
 		return nil, nil, ErrCorruptIndex
 	}
 	return out, visited, nil
+}
+
+func readChain(
+	ctx context.Context,
+	r pager.PageReader,
+	headID page.ID,
+	expectedKind page.Kind,
+	expectedPages uint32,
+	expectedLen uint64,
+	payloadLen int,
+) ([]byte, []page.ID, error) {
+	_ = payloadLen
+	return walkChain(ctx, r, headID, expectedKind, chainWalkOptions{
+		expectedPages: expectedPages,
+		expectedLen:   expectedLen,
+		collectBytes:  true,
+		collectIDs:    true,
+	})
 }
 
 func readChainPrefix(
@@ -184,44 +222,12 @@ func readChainPrefix(
 	minPrefixBytes int,
 	payloadLen int,
 ) ([]byte, error) {
-	totalPages := r.TotalPages()
-	schemaRoot := r.Superblock().SchemaRootPageID
-	if !validNonRootPageID(headID, totalPages, schemaRoot) {
-		return nil, ErrCorruptIndex
-	}
-
-	out := make([]byte, 0, min(minPrefixBytes, payloadLen*4))
-	seen := make(map[page.ID]struct{}, 4)
-	currID := headID
-	for seq := uint32(0); currID != 0; seq++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if seq >= totalPages {
-			return nil, ErrCorruptIndex
-		}
-		if _, dup := seen[currID]; dup {
-			return nil, ErrCorruptIndex
-		}
-		seen[currID] = struct{}{}
-
-		v, err := r.ReadPage(ctx, currID)
-		if err != nil {
-			return nil, wrapPageErr(err)
-		}
-		hdr, err := readChainPageHeader(v, currID, expectedKind, seq, payloadLen, totalPages, schemaRoot)
-		if err != nil {
-			v.Release()
-			return nil, err
-		}
-		out = append(out, v.Payload()[:hdr.chunkLen]...)
-		v.Release()
-		if len(out) >= minPrefixBytes {
-			return out, nil
-		}
-		currID = hdr.nextID
-	}
-	return out, nil
+	_ = payloadLen
+	out, _, err := walkChain(ctx, r, headID, expectedKind, chainWalkOptions{
+		minPrefixLen: minPrefixBytes,
+		collectBytes: true,
+	})
+	return out, err
 }
 
 func walkChainIDs(
@@ -232,53 +238,12 @@ func walkChainIDs(
 	expectedPages uint32,
 	payloadLen int,
 ) ([]page.ID, error) {
-	totalPages := r.TotalPages()
-	schemaRoot := r.Superblock().SchemaRootPageID
-	if !validNonRootPageID(headID, totalPages, schemaRoot) {
-		return nil, ErrCorruptIndex
-	}
-	if expectedPages > 0 && expectedPages >= totalPages {
-		return nil, ErrCorruptIndex
-	}
-
-	visitedCap := 4
-	if expectedPages > 0 {
-		visitedCap = int(min(expectedPages, 256))
-	}
-	visited := make([]page.ID, 0, visitedCap)
-	seen := make(map[page.ID]struct{}, 4)
-	currID := headID
-	for seq := uint32(0); currID != 0; seq++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if seq >= totalPages {
-			return nil, ErrCorruptIndex
-		}
-		if _, dup := seen[currID]; dup {
-			return nil, ErrCorruptIndex
-		}
-		seen[currID] = struct{}{}
-		visited = append(visited, currID)
-
-		v, err := r.ReadPage(ctx, currID)
-		if err != nil {
-			return nil, wrapPageErr(err)
-		}
-		hdr, err := readChainPageHeader(v, currID, expectedKind, seq, payloadLen, totalPages, schemaRoot)
-		v.Release()
-		if err != nil {
-			return nil, err
-		}
-		if expectedPages > 0 && (seq >= expectedPages || (seq == expectedPages-1) != (hdr.nextID == 0)) {
-			return nil, ErrCorruptIndex
-		}
-		currID = hdr.nextID
-	}
-	if expectedPages > 0 && uint32(len(visited)) != expectedPages {
-		return nil, ErrCorruptIndex
-	}
-	return visited, nil
+	_ = payloadLen
+	_, ids, err := walkChain(ctx, r, headID, expectedKind, chainWalkOptions{
+		expectedPages: expectedPages,
+		collectIDs:    true,
+	})
+	return ids, err
 }
 
 func writeNewChain(

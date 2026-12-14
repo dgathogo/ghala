@@ -55,18 +55,108 @@ type cachedSegment struct {
 	blocks      []blockDirEntry
 	estBytes    int64
 
-	pagesMu     sync.RWMutex
+	pagesMu sync.RWMutex
+	chain   segmentChainCursor
+}
+
+type segmentChainCursor struct {
 	pageIDs     []page.ID
 	pageEndOffs []uint64
 	nextPageID  page.ID
 	seenPages   map[page.ID]struct{}
 }
 
-func (cs *cachedSegment) lastEndOffLocked() uint64 {
-	if len(cs.pageEndOffs) == 0 {
+func (c *segmentChainCursor) lastEndOff() uint64 {
+	if len(c.pageEndOffs) == 0 {
 		return 0
 	}
-	return cs.pageEndOffs[len(cs.pageEndOffs)-1]
+	return c.pageEndOffs[len(c.pageEndOffs)-1]
+}
+
+func (c *segmentChainCursor) locatePage(absStart uint64) (seq int, id page.ID, pageStart, pageEnd uint64, ok bool) {
+	lo, hi := 0, len(c.pageEndOffs)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if c.pageEndOffs[mid] > absStart {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	if lo >= len(c.pageEndOffs) {
+		return 0, 0, 0, 0, false
+	}
+	if lo > 0 {
+		pageStart = c.pageEndOffs[lo-1]
+	}
+	return lo, c.pageIDs[lo], pageStart, c.pageEndOffs[lo], true
+}
+
+func (c *segmentChainCursor) pageAt(seq int) (id page.ID, pageStart, pageEnd uint64, ok bool) {
+	if seq < 0 || seq >= len(c.pageEndOffs) {
+		return 0, 0, 0, false
+	}
+	if seq > 0 {
+		pageStart = c.pageEndOffs[seq-1]
+	}
+	return c.pageIDs[seq], pageStart, c.pageEndOffs[seq], true
+}
+
+func (c *segmentChainCursor) stepPage(
+	ctx context.Context,
+	r pager.PageReader,
+	seg segmentMeta,
+	payloadLen int,
+	totalPages uint32,
+	schemaRoot page.ID,
+	onPayload func(seq uint32, chunk []byte),
+) error {
+	if c.nextPageID == 0 {
+		return ErrCorruptIndex
+	}
+	seq := uint32(len(c.pageIDs))
+	if seq >= seg.PageCount || seq >= totalPages {
+		return ErrCorruptIndex
+	}
+	currID := c.nextPageID
+	if _, dup := c.seenPages[currID]; dup {
+		return ErrCorruptIndex
+	}
+
+	v, err := r.ReadPage(ctx, currID)
+	if err != nil {
+		return wrapPageErr(err)
+	}
+	ch, err := readChainPageHeader(v, currID, page.KindFTSSegment, seq, payloadLen, totalPages, schemaRoot)
+	if err != nil {
+		v.Release()
+		return err
+	}
+	if (seq == seg.PageCount-1) != (ch.nextID == 0) {
+		v.Release()
+		return ErrCorruptIndex
+	}
+	newEnd := c.lastEndOff() + uint64(ch.chunkLen)
+	if newEnd > seg.StreamByteLen || (ch.nextID == 0 && newEnd != seg.StreamByteLen) {
+		v.Release()
+		return ErrCorruptIndex
+	}
+	if onPayload != nil {
+		onPayload(seq, v.Payload()[:ch.chunkLen])
+	}
+	v.Release()
+
+	if c.seenPages == nil {
+		c.seenPages = make(map[page.ID]struct{}, 4)
+	}
+	c.seenPages[currID] = struct{}{}
+	c.pageIDs = append(c.pageIDs, currID)
+	c.pageEndOffs = append(c.pageEndOffs, newEnd)
+	c.nextPageID = ch.nextID
+	if c.nextPageID == 0 {
+		c.seenPages = nil
+	}
+	return nil
 }
 
 func (cs *cachedSegment) ensurePagesUpTo(
@@ -77,8 +167,8 @@ func (cs *cachedSegment) ensurePagesUpTo(
 	schemaRoot page.ID,
 ) error {
 	cs.pagesMu.RLock()
-	lastEnd := cs.lastEndOffLocked()
-	done := cs.nextPageID == 0
+	lastEnd := cs.chain.lastEndOff()
+	done := cs.chain.nextPageID == 0
 	cs.pagesMu.RUnlock()
 
 	if lastEnd >= target {
@@ -91,53 +181,9 @@ func (cs *cachedSegment) ensurePagesUpTo(
 	cs.pagesMu.Lock()
 	defer cs.pagesMu.Unlock()
 
-	for cs.lastEndOffLocked() < target {
-		if cs.nextPageID == 0 {
-			return ErrCorruptIndex
-		}
-		seq := uint32(len(cs.pageIDs))
-		if seq >= cs.seg.PageCount || seq >= totalPages {
-			return ErrCorruptIndex
-		}
-		currID := cs.nextPageID
-		if _, dup := cs.seenPages[currID]; dup {
-			return ErrCorruptIndex
-		}
-
-		v, err := r.ReadPage(ctx, currID)
-		if err != nil {
-			return wrapPageErr(err)
-		}
-		ch, err := readChainPageHeader(
-			v,
-			currID,
-			page.KindFTSSegment,
-			seq,
-			cs.payloadLen,
-			totalPages,
-			schemaRoot,
-		)
-		v.Release()
-		if err != nil {
+	for cs.chain.lastEndOff() < target {
+		if err := cs.chain.stepPage(ctx, r, cs.seg, cs.payloadLen, totalPages, schemaRoot, nil); err != nil {
 			return err
-		}
-		if (seq == cs.seg.PageCount-1) != (ch.nextID == 0) {
-			return ErrCorruptIndex
-		}
-		newEnd := cs.lastEndOffLocked() + uint64(ch.chunkLen)
-		if newEnd > cs.seg.StreamByteLen || (ch.nextID == 0 && newEnd != cs.seg.StreamByteLen) {
-			return ErrCorruptIndex
-		}
-
-		if cs.seenPages == nil {
-			cs.seenPages = make(map[page.ID]struct{}, 4)
-		}
-		cs.seenPages[currID] = struct{}{}
-		cs.pageIDs = append(cs.pageIDs, currID)
-		cs.pageEndOffs = append(cs.pageEndOffs, newEnd)
-		cs.nextPageID = ch.nextID
-		if cs.nextPageID == 0 {
-			cs.seenPages = nil
 		}
 	}
 	return nil
@@ -146,36 +192,13 @@ func (cs *cachedSegment) ensurePagesUpTo(
 func (cs *cachedSegment) locatePage(absStart uint64) (seq int, id page.ID, pageStart, pageEnd uint64, ok bool) {
 	cs.pagesMu.RLock()
 	defer cs.pagesMu.RUnlock()
-
-	lo, hi := 0, len(cs.pageEndOffs)
-	for lo < hi {
-		mid := int(uint(lo+hi) >> 1)
-		if cs.pageEndOffs[mid] > absStart {
-			hi = mid
-		} else {
-			lo = mid + 1
-		}
-	}
-	if lo >= len(cs.pageEndOffs) {
-		return 0, 0, 0, 0, false
-	}
-	if lo > 0 {
-		pageStart = cs.pageEndOffs[lo-1]
-	}
-	return lo, cs.pageIDs[lo], pageStart, cs.pageEndOffs[lo], true
+	return cs.chain.locatePage(absStart)
 }
 
 func (cs *cachedSegment) pageAt(seq int) (id page.ID, pageStart, pageEnd uint64, ok bool) {
 	cs.pagesMu.RLock()
 	defer cs.pagesMu.RUnlock()
-
-	if seq < 0 || seq >= len(cs.pageEndOffs) {
-		return 0, 0, 0, false
-	}
-	if seq > 0 {
-		pageStart = cs.pageEndOffs[seq-1]
-	}
-	return cs.pageIDs[seq], pageStart, cs.pageEndOffs[seq], true
+	return cs.chain.pageAt(seq)
 }
 
 type cacheEntryKind uint8
@@ -186,15 +209,14 @@ const (
 )
 
 type lruCacheEntry struct {
-	kind       cacheEntryKind
-	manifestID page.ID
-	epoch      uint64
-	segKey     segmentCacheKey
-	visKey     visCacheKey
-	seg        *cachedSegment
-	segKeys    []segmentCacheKey
-	vis        *visibilityResolver
-	estBytes   int64
+	kind     cacheEntryKind
+	epoch    uint64
+	segKey   segmentCacheKey
+	visKey   visCacheKey
+	seg      *cachedSegment
+	segKeys  []segmentCacheKey
+	vis      *visibilityResolver
+	estBytes int64
 }
 
 // SegmentCache is a bounded LRU cache of immutable committed FTS segments and
@@ -343,12 +365,11 @@ func (c *SegmentCache) putSegment(key segmentCacheKey, cs *cachedSegment) {
 		return
 	}
 	ent := &lruCacheEntry{
-		kind:       cacheEntrySegment,
-		manifestID: key.manifestID,
-		epoch:      key.schemaEpoch,
-		segKey:     key,
-		seg:        cs,
-		estBytes:   cs.estBytes,
+		kind:     cacheEntrySegment,
+		epoch:    key.schemaEpoch,
+		segKey:   key,
+		seg:      cs,
+		estBytes: cs.estBytes,
 	}
 	c.segs[key] = c.ll.PushFront(ent)
 	c.usedBytes += cs.estBytes
@@ -396,13 +417,12 @@ func (c *SegmentCache) putVisibility(key visCacheKey, segKeys []segmentCacheKey,
 		return
 	}
 	ent := &lruCacheEntry{
-		kind:       cacheEntryVis,
-		manifestID: key.manifestID,
-		epoch:      key.schemaEpoch,
-		visKey:     key,
-		segKeys:    slices.Clone(segKeys),
-		vis:        vis,
-		estBytes:   estBytes,
+		kind:     cacheEntryVis,
+		epoch:    key.schemaEpoch,
+		visKey:   key,
+		segKeys:  slices.Clone(segKeys),
+		vis:      vis,
+		estBytes: estBytes,
 	}
 	c.vis[key] = c.ll.PushFront(ent)
 	c.usedBytes += estBytes
