@@ -627,7 +627,7 @@ func dateTrunc(unit string, v record.Value) (record.Value, error) {
 		return record.Value{}, fmt.Errorf("%w: unsupported date.trunc unit %q", ErrInvalidArgument, unit)
 	}
 	if isDate {
-		days := floorDivInt64(tr.Unix(), secondsPerDay)
+		days := record.FloorDivInt64(tr.Unix(), secondsPerDay)
 		if days < math.MinInt32 || days > math.MaxInt32 {
 			return record.Value{}, record.ErrValueOutOfRange
 		}
@@ -668,13 +668,19 @@ func dateDiff(unit string, startVal, endVal record.Value) (record.Value, error) 
 		eOff := (int(et.Weekday()) + 6) % 7
 		sWeek := time.Date(st.Year(), st.Month(), st.Day()-sOff, 0, 0, 0, 0, time.UTC)
 		eWeek := time.Date(et.Year(), et.Month(), et.Day()-eOff, 0, 0, 0, 0, time.UTC)
-		return subInt64Val(floorDivInt64(eWeek.Unix(), 7*secondsPerDay), floorDivInt64(sWeek.Unix(), 7*secondsPerDay))
+		return subInt64Val(
+			record.FloorDivInt64(eWeek.Unix(), 7*secondsPerDay),
+			record.FloorDivInt64(sWeek.Unix(), 7*secondsPerDay),
+		)
 	case "day":
-		return subInt64Val(floorDivInt64(et.Unix(), secondsPerDay), floorDivInt64(st.Unix(), secondsPerDay))
+		return subInt64Val(
+			record.FloorDivInt64(et.Unix(), secondsPerDay),
+			record.FloorDivInt64(st.Unix(), secondsPerDay),
+		)
 	case "hour":
-		return subInt64Val(floorDivInt64(et.Unix(), 3600), floorDivInt64(st.Unix(), 3600))
+		return subInt64Val(record.FloorDivInt64(et.Unix(), 3600), record.FloorDivInt64(st.Unix(), 3600))
 	case "minute":
-		return subInt64Val(floorDivInt64(et.Unix(), 60), floorDivInt64(st.Unix(), 60))
+		return subInt64Val(record.FloorDivInt64(et.Unix(), 60), record.FloorDivInt64(st.Unix(), 60))
 	case "second":
 		return subInt64Val(et.Unix(), st.Unix())
 	case "millisecond":

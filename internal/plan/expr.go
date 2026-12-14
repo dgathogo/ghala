@@ -2,6 +2,7 @@ package plan
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -17,24 +18,9 @@ import (
 )
 
 const (
-	secondsPerDay       = 86_400
-	nanosPerSecond      = 1_000_000_000
-	nanosPerMicrosecond = 1_000
-	nanosPerMillisecond = 1_000_000
-	nanosPerMinute      = 60 * nanosPerSecond
-	nanosPerHour        = 3600 * nanosPerSecond
-	maxExprWalkDepth    = 256
-)
-
-var (
+	secondsPerDay    = 86_400
+	maxExprWalkDepth = 256
 	dateOnlyLayout   = "2006-01-02"
-	timeOfDayLayouts = []string{"15:04:05.999999999", "15:04:05", "15:04"}
-	timestampLayouts = []string{
-		"2006-01-02T15:04:05.999999999",
-		"2006-01-02 15:04:05.999999999",
-		"2006-01-02T15:04:05",
-		"2006-01-02 15:04:05",
-	}
 )
 
 var stdBinaryOpMap = map[string]token.Type{
@@ -919,89 +905,43 @@ func dynamicLiteralToRecordValue(v any) (record.Value, error) {
 	}
 }
 
-func floorDivInt64(a, b int64) int64 {
-	q := a / b
-	r := a % b
-	if (r != 0) && ((r < 0) != (b < 0)) {
-		q--
+func wrapRecordParseErr(err error) error {
+	if errors.Is(err, record.ErrInvalidArgument) {
+		return fmt.Errorf("%w: %w", ErrInvalidPlan, err)
 	}
-	return q
+	return err
 }
 
 func parseDateLiteral(s string) (record.Value, error) {
-	if t, err := time.Parse(dateOnlyLayout, s); err == nil {
-		days := floorDivInt64(t.UTC().Unix(), secondsPerDay)
-		if days < math.MinInt32 || days > math.MaxInt32 {
-			return record.Value{}, record.ErrValueOutOfRange
-		}
-		return record.DateValue(int32(days)), nil
+	v, err := record.ParseDate(s)
+	if err != nil {
+		return record.Value{}, wrapRecordParseErr(err)
 	}
-	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-		_, off := t.Zone()
-		if off < -record.MaxTimezoneOffsetSec || off > record.MaxTimezoneOffsetSec {
-			return record.Value{}, record.ErrValueOutOfRange
-		}
-		days := floorDivInt64(t.UTC().Unix(), secondsPerDay)
-		if days < math.MinInt32 || days > math.MaxInt32 {
-			return record.Value{}, record.ErrValueOutOfRange
-		}
-		return record.DateValue(int32(days)), nil
-	}
-	return record.Value{}, fmt.Errorf("%w: invalid date literal %q", ErrInvalidPlan, s)
+	return v, nil
 }
 
 func parseTimeLiteral(s string) (record.Value, error) {
-	for _, layout := range timeOfDayLayouts {
-		if t, err := time.Parse(layout, s); err == nil {
-			nanos := int64(t.Hour())*nanosPerHour +
-				int64(t.Minute())*nanosPerMinute +
-				int64(t.Second())*nanosPerSecond +
-				int64(t.Nanosecond())
-			return record.TimeValue(nanos)
-		}
+	v, err := record.ParseTime(s)
+	if err != nil {
+		return record.Value{}, wrapRecordParseErr(err)
 	}
-	return record.Value{}, fmt.Errorf("%w: invalid time literal %q", ErrInvalidPlan, s)
+	return v, nil
 }
 
 func parseTimestampLiteral(s string) (record.Value, error) {
-	if v, err := record.ParseTimestamp(s); err == nil {
-		return v, nil
+	v, err := record.ParseTimestampLiteral(s)
+	if err != nil {
+		return record.Value{}, wrapRecordParseErr(err)
 	}
-	if t, err := time.Parse(dateOnlyLayout, s); err == nil {
-		utc := t.UTC()
-		return record.TimestampValue(utc.Unix(), uint32(utc.Nanosecond()))
-	}
-	for _, layout := range timestampLayouts {
-		if t, err := time.Parse(layout, s); err == nil {
-			utc := t.UTC()
-			return record.TimestampValue(utc.Unix(), uint32(utc.Nanosecond()))
-		}
-	}
-	return record.Value{}, fmt.Errorf("%w: invalid timestamp literal %q", ErrInvalidPlan, s)
+	return v, nil
 }
 
 func parseUUIDLiteral(s string) (record.Value, error) {
-	var raw [32]byte
-	n := 0
-	for i := range len(s) {
-		c := s[i]
-		if c == '-' {
-			continue
-		}
-		if n >= len(raw) {
-			return record.Value{}, fmt.Errorf("%w: invalid uuid %q", ErrInvalidPlan, s)
-		}
-		raw[n] = c
-		n++
+	v, err := record.ParseUUID(s)
+	if err != nil {
+		return record.Value{}, wrapRecordParseErr(err)
 	}
-	if n != len(raw) {
-		return record.Value{}, fmt.Errorf("%w: invalid uuid %q", ErrInvalidPlan, s)
-	}
-	var u [16]byte
-	if _, err := hex.Decode(u[:], raw[:]); err != nil {
-		return record.Value{}, fmt.Errorf("%w: invalid uuid %q: %w", ErrInvalidPlan, s, err)
-	}
-	return record.UUIDValue(u), nil
+	return v, nil
 }
 
 func prqlTypeToRecordType(t prql.Type) (record.Type, bool) {

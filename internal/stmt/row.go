@@ -2,11 +2,10 @@ package stmt
 
 import (
 	"context"
-	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"ghala.dev/internal/catalog"
@@ -213,7 +212,7 @@ func coerceAndValidateValue(
 			val = d
 		} else if val.Type() == record.TypeTimestamp {
 			sec, _ := val.Timestamp()
-			days := floorDiv(sec, 86_400)
+			days := record.FloorDivInt64(sec, 86_400)
 			if days < math.MinInt32 || days > math.MaxInt32 {
 				return record.Value{}, record.ErrValueOutOfRange
 			}
@@ -327,88 +326,43 @@ func coerceAndValidateValue(
 	return val, nil
 }
 
-func floorDiv(a, b int64) int64 {
-	q := a / b
-	if a%b != 0 && (a < 0) != (b < 0) {
-		q--
+func wrapRecordParseErr(err error) error {
+	if errors.Is(err, record.ErrInvalidArgument) {
+		return fmt.Errorf("%w: %w", ErrInvalidArgument, err)
 	}
-	return q
+	return err
 }
 
 func parseDateText(s string) (record.Value, error) {
-	trimmed := strings.TrimSpace(s)
-	if t, err := time.Parse("2006-01-02", trimmed); err == nil {
-		days := floorDiv(t.UTC().Unix(), 86_400)
-		if days < math.MinInt32 || days > math.MaxInt32 {
-			return record.Value{}, record.ErrValueOutOfRange
-		}
-		return record.DateValue(int32(days)), nil
+	v, err := record.ParseDate(strings.TrimSpace(s))
+	if err != nil {
+		return record.Value{}, wrapRecordParseErr(err)
 	}
-	if t, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
-		_, offsetSec := t.Zone()
-		if offsetSec < -record.MaxTimezoneOffsetSec || offsetSec > record.MaxTimezoneOffsetSec {
-			return record.Value{}, record.ErrValueOutOfRange
-		}
-		days := floorDiv(t.UTC().Unix(), 86_400)
-		if days < math.MinInt32 || days > math.MaxInt32 {
-			return record.Value{}, record.ErrValueOutOfRange
-		}
-		return record.DateValue(int32(days)), nil
-	}
-	return record.Value{}, fmt.Errorf("%w: invalid date %q", ErrInvalidArgument, s)
+	return v, nil
 }
 
 func parseTimeText(s string) (record.Value, error) {
-	trimmed := strings.TrimSpace(s)
-	for _, layout := range []string{"15:04:05.999999999", "15:04:05", "15:04"} {
-		if t, err := time.Parse(layout, trimmed); err == nil {
-			nanos := (int64(t.Hour())*3600+int64(t.Minute())*60+int64(t.Second()))*1_000_000_000 +
-				int64(t.Nanosecond())
-			return record.TimeValue(nanos)
-		}
+	v, err := record.ParseTime(strings.TrimSpace(s))
+	if err != nil {
+		return record.Value{}, wrapRecordParseErr(err)
 	}
-	return record.Value{}, fmt.Errorf("%w: invalid time %q", ErrInvalidArgument, s)
+	return v, nil
 }
 
 func parseTimestampText(s string) (record.Value, error) {
-	trimmed := strings.TrimSpace(s)
-	if v, err := record.ParseTimestamp(trimmed); err == nil {
-		return v, nil
+	v, err := record.ParseTimestampLiteral(strings.TrimSpace(s))
+	if err != nil {
+		return record.Value{}, wrapRecordParseErr(err)
 	}
-	if t, err := time.Parse("2006-01-02", trimmed); err == nil {
-		utc := t.UTC()
-		return record.TimestampValue(utc.Unix(), uint32(utc.Nanosecond()))
-	}
-	for _, layout := range []string{
-		"2006-01-02T15:04:05.999999999",
-		"2006-01-02 15:04:05.999999999",
-		"2006-01-02T15:04:05",
-		"2006-01-02 15:04:05",
-	} {
-		if t, err := time.Parse(layout, trimmed); err == nil {
-			utc := t.UTC()
-			return record.TimestampValue(utc.Unix(), uint32(utc.Nanosecond()))
-		}
-	}
-	return record.Value{}, fmt.Errorf("%w: invalid timestamp %q", ErrInvalidArgument, s)
+	return v, nil
 }
 
 func parseUUIDText(s string) (record.Value, error) {
-	trimmed := strings.TrimSpace(s)
-	if len(trimmed) != 36 || trimmed[8] != '-' || trimmed[13] != '-' || trimmed[18] != '-' || trimmed[23] != '-' {
-		return record.Value{}, fmt.Errorf("%w: invalid uuid %q", ErrInvalidArgument, s)
+	v, err := record.ParseUUID(strings.TrimSpace(s))
+	if err != nil {
+		return record.Value{}, wrapRecordParseErr(err)
 	}
-	var raw [32]byte
-	copy(raw[0:8], trimmed[0:8])
-	copy(raw[8:12], trimmed[9:13])
-	copy(raw[12:16], trimmed[14:18])
-	copy(raw[16:20], trimmed[19:23])
-	copy(raw[20:32], trimmed[24:36])
-	var u [16]byte
-	if _, err := hex.Decode(u[:], raw[:]); err != nil {
-		return record.Value{}, fmt.Errorf("%w: invalid uuid %q: %w", ErrInvalidArgument, s, err)
-	}
-	return record.UUIDValue(u), nil
+	return v, nil
 }
 
 // resolveColumnTarget resolves discrete assignment segments to a top-level column index
