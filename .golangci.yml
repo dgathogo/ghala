@@ -172,6 +172,12 @@ linters:
             - ghala.dev/internal/page
             - ghala.dev/internal/pager
             - ghala.dev/internal/fts
+        jsonb-layering:
+          list-mode: strict
+          files:
+            - "**/internal/jsonb/**"
+          allow:
+            - $gostd
         record-layering:
           list-mode: strict
           files:
@@ -209,6 +215,7 @@ linters:
           allow:
             - $gostd
             - ghala.dev/internal/record
+            - ghala.dev/internal/jsonb
         plan-layering:
           list-mode: strict
           files:
@@ -308,7 +315,7 @@ linters:
         ghala-layering:
           list-mode: strict
           files:
-            - "*.go"
+            - "$all"
             - "!**/internal/**"
             - "!**/cmd/**"
             - "!**/diag/**"
@@ -321,8 +328,8 @@ linters:
             - ghala.dev/internal/pager
             - ghala.dev/internal/record
             - ghala.dev/internal/jsonb
-            - ghala.dev/internal/telemetry
-            - ghala.dev/internal/prql/token
+            - ghala.dev/internal/prql
+            - ghala.dev/internal/exec
             - ghala.dev/internal/db
             - ghala.dev/internal/driver
         diag-layering:
