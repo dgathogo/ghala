@@ -437,169 +437,7 @@ func compareBytesString(b []byte, s string) int {
 	return cmp.Compare(len(b), len(s))
 }
 
-type pathStep struct {
-	isIndex bool
-	key     string
-	index   int
-}
-
-// CompiledPath holds a pre-parsed and validated JSON path for zero-alloc traversal.
-type CompiledPath struct {
-	steps []pathStep
-	valid bool
-}
-
-// CompilePath parses and validates path into a reusable CompiledPath.
-func CompilePath(path string) (CompiledPath, error) {
-	rest, err := normalizeAndValidatePath(path)
-	if err != nil {
-		return CompiledPath{}, err
-	}
-	if rest == "" {
-		return CompiledPath{valid: true}, nil
-	}
-	var steps []pathStep
-	p := rest
-	for len(p) > 0 {
-		if p[0] == '[' {
-			closeIdx := strings.IndexByte(p[1:], ']')
-			arrIdx := 0
-			for i := range closeIdx {
-				arrIdx = arrIdx*10 + int(p[1+i]-'0')
-			}
-			steps = append(steps, pathStep{isIndex: true, index: arrIdx})
-			p = p[2+closeIdx:]
-			if len(p) > 0 && p[0] == '.' {
-				p = p[1:]
-			}
-			continue
-		}
-		sep := len(p)
-		for i := range len(p) {
-			if p[i] == '.' || p[i] == '[' {
-				sep = i
-				break
-			}
-		}
-		steps = append(steps, pathStep{key: p[:sep]})
-		p = p[sep:]
-		if len(p) > 0 && p[0] == '.' {
-			p = p[1:]
-		}
-	}
-	return CompiledPath{steps: steps, valid: true}, nil
-}
-
-// GetCompiledPath traverses a JSONB value using a precompiled path with zero allocations.
-func GetCompiledPath(bin []byte, cp CompiledPath) ([]byte, error) {
-	if !cp.valid {
-		return nil, ErrInvalidJSONPath
-	}
-	if len(bin) == 0 || len(cp.steps) == 0 {
-		if len(bin) == 0 {
-			return nil, nil
-		}
-		return bin, nil
-	}
-	cur := bin
-	for i := range cp.steps {
-		if len(cur) == 0 || Type(cur[0]) == TypeNull {
-			return nil, nil
-		}
-		step := &cp.steps[i]
-		if step.isIndex {
-			next, gerr := GetIndex(cur, step.index)
-			if gerr != nil {
-				if errors.Is(gerr, ErrIndexOutOfBounds) || errors.Is(gerr, ErrNotAnArray) {
-					return nil, nil
-				}
-				return nil, gerr
-			}
-			cur = next
-			continue
-		}
-		next, gerr := Get(cur, step.key)
-		if gerr != nil {
-			if errors.Is(gerr, ErrKeyNotFound) || errors.Is(gerr, ErrNotAnObject) {
-				return nil, nil
-			}
-			return nil, gerr
-		}
-		cur = next
-	}
-	return cur, nil
-}
-
-// GetPath traverses a JSONB value using a dot/bracket path such as "$.kind",
-// "$.items[1200].val", or "items[0]". Missing keys, out-of-bounds indices, and
-// container mismatches return (nil, nil); malformed path syntax or corrupted
-// payloads return an error.
-func GetPath(bin []byte, path string) ([]byte, error) {
-	p, err := normalizeAndValidatePath(path)
-	if err != nil {
-		return nil, err
-	}
-	if len(bin) == 0 || p == "" {
-		if len(bin) == 0 {
-			return nil, nil
-		}
-		return bin, nil
-	}
-
-	cur := bin
-	for len(p) > 0 {
-		if len(cur) == 0 || Type(cur[0]) == TypeNull {
-			return nil, nil
-		}
-		if p[0] == '[' {
-			closeIdx := strings.IndexByte(p[1:], ']')
-			arrIdx := 0
-			for i := range closeIdx {
-				ch := p[1+i]
-				if arrIdx > (math.MaxInt-int(ch-'0'))/10 {
-					return nil, ErrInvalidJSONPath
-				}
-				arrIdx = arrIdx*10 + int(ch-'0')
-			}
-			next, gerr := GetIndex(cur, arrIdx)
-			if gerr != nil {
-				if errors.Is(gerr, ErrIndexOutOfBounds) || errors.Is(gerr, ErrNotAnArray) {
-					return nil, nil
-				}
-				return nil, gerr
-			}
-			cur = next
-			p = p[2+closeIdx:]
-			if len(p) > 0 && p[0] == '.' {
-				p = p[1:]
-			}
-			continue
-		}
-
-		sep := len(p)
-		for i := range len(p) {
-			if p[i] == '.' || p[i] == '[' {
-				sep = i
-				break
-			}
-		}
-		next, gerr := Get(cur, p[:sep])
-		if gerr != nil {
-			if errors.Is(gerr, ErrKeyNotFound) || errors.Is(gerr, ErrNotAnObject) {
-				return nil, nil
-			}
-			return nil, gerr
-		}
-		cur = next
-		p = p[sep:]
-		if len(p) > 0 && p[0] == '.' {
-			p = p[1:]
-		}
-	}
-	return cur, nil
-}
-
-func normalizeAndValidatePath(path string) (string, error) {
+func trimPathRoot(path string) (string, error) {
 	if path == "" {
 		return "", ErrInvalidJSONPath
 	}
@@ -620,56 +458,185 @@ func normalizeAndValidatePath(path string) (string, error) {
 			return "", ErrInvalidJSONPath
 		}
 	}
-	p := rest
-	for len(p) > 0 {
-		if p[0] == '.' {
-			return "", ErrInvalidJSONPath
+	return rest, nil
+}
+
+func nextPathStep(p string) (step pathStep, rest string, err error) {
+	if p[0] == '.' {
+		return pathStep{}, "", ErrInvalidJSONPath
+	}
+	if p[0] == '[' {
+		closeIdx := strings.IndexByte(p[1:], ']')
+		if closeIdx <= 0 {
+			return pathStep{}, "", ErrInvalidJSONPath
 		}
-		if p[0] == '[' {
-			closeIdx := strings.IndexByte(p[1:], ']')
-			if closeIdx <= 0 {
-				return "", ErrInvalidJSONPath
+		arrIdx := 0
+		for i := range closeIdx {
+			ch := p[1+i]
+			if ch < '0' || ch > '9' {
+				return pathStep{}, "", ErrInvalidJSONPath
 			}
-			arrIdx := 0
-			for i := range closeIdx {
-				ch := p[1+i]
-				if ch < '0' || ch > '9' {
-					return "", ErrInvalidJSONPath
-				}
-				if arrIdx > (math.MaxInt-int(ch-'0'))/10 {
-					return "", ErrInvalidJSONPath
-				}
-				arrIdx = arrIdx*10 + int(ch-'0')
+			if arrIdx > (math.MaxInt-int(ch-'0'))/10 {
+				return pathStep{}, "", ErrInvalidJSONPath
 			}
-			p = p[2+closeIdx:]
-			if len(p) > 0 {
-				if p[0] == '.' {
-					p = p[1:]
-					if p == "" {
-						return "", ErrInvalidJSONPath
-					}
-				} else if p[0] != '[' {
-					return "", ErrInvalidJSONPath
-				}
-			}
-			continue
+			arrIdx = arrIdx*10 + int(ch-'0')
 		}
-		sep := len(p)
-		for i := range len(p) {
-			if p[i] == '.' || p[i] == '[' {
-				sep = i
-				break
+		rest = p[2+closeIdx:]
+		if len(rest) > 0 {
+			if rest[0] == '.' {
+				rest = rest[1:]
+				if rest == "" {
+					return pathStep{}, "", ErrInvalidJSONPath
+				}
+			} else if rest[0] != '[' {
+				return pathStep{}, "", ErrInvalidJSONPath
 			}
 		}
-		p = p[sep:]
-		if len(p) > 0 && p[0] == '.' {
-			p = p[1:]
-			if p == "" {
-				return "", ErrInvalidJSONPath
-			}
+		return pathStep{isIndex: true, index: arrIdx}, rest, nil
+	}
+
+	sep := len(p)
+	for i := range len(p) {
+		if p[i] == '.' || p[i] == '[' {
+			sep = i
+			break
+		}
+	}
+	key := p[:sep]
+	rest = p[sep:]
+	if len(rest) > 0 && rest[0] == '.' {
+		rest = rest[1:]
+		if rest == "" {
+			return pathStep{}, "", ErrInvalidJSONPath
+		}
+	}
+	return pathStep{key: key}, rest, nil
+}
+
+func validatePath(path string) (string, error) {
+	rest, err := trimPathRoot(path)
+	if err != nil {
+		return "", err
+	}
+	for p := rest; len(p) > 0; {
+		if _, p, err = nextPathStep(p); err != nil {
+			return "", err
 		}
 	}
 	return rest, nil
+}
+
+func evalPathStep(cur []byte, step pathStep) ([]byte, error) {
+	if step.isIndex {
+		next, err := GetIndex(cur, step.index)
+		if err != nil {
+			if errors.Is(err, ErrIndexOutOfBounds) || errors.Is(err, ErrNotAnArray) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		return next, nil
+	}
+	next, err := Get(cur, step.key)
+	if err != nil {
+		if errors.Is(err, ErrKeyNotFound) || errors.Is(err, ErrNotAnObject) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return next, nil
+}
+
+type pathStep struct {
+	isIndex bool
+	key     string
+	index   int
+}
+
+// CompiledPath holds a pre-parsed and validated JSON path for zero-alloc traversal.
+type CompiledPath struct {
+	steps []pathStep
+	valid bool
+}
+
+// CompilePath parses and validates path into a reusable CompiledPath.
+func CompilePath(path string) (CompiledPath, error) {
+	rest, err := trimPathRoot(path)
+	if err != nil {
+		return CompiledPath{}, err
+	}
+	if rest == "" {
+		return CompiledPath{valid: true}, nil
+	}
+	var steps []pathStep
+	for len(rest) > 0 {
+		var step pathStep
+		step, rest, err = nextPathStep(rest)
+		if err != nil {
+			return CompiledPath{}, err
+		}
+		steps = append(steps, step)
+	}
+	return CompiledPath{steps: steps, valid: true}, nil
+}
+
+// GetCompiledPath traverses a JSONB value using a precompiled path with zero allocations.
+func GetCompiledPath(bin []byte, cp CompiledPath) ([]byte, error) {
+	if !cp.valid {
+		return nil, ErrInvalidJSONPath
+	}
+	if len(bin) == 0 || len(cp.steps) == 0 {
+		if len(bin) == 0 {
+			return nil, nil
+		}
+		return bin, nil
+	}
+	cur := bin
+	for i := range cp.steps {
+		if len(cur) == 0 || Type(cur[0]) == TypeNull {
+			return nil, nil
+		}
+		next, err := evalPathStep(cur, cp.steps[i])
+		if err != nil || next == nil {
+			return nil, err
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+// GetPath traverses a JSONB value using a dot/bracket path such as "$.kind",
+// "$.items[1200].val", or "items[0]". Missing keys, out-of-bounds indices, and
+// container mismatches return (nil, nil); malformed path syntax or corrupted
+// payloads return an error.
+func GetPath(bin []byte, path string) ([]byte, error) {
+	p, err := validatePath(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(bin) == 0 || p == "" {
+		if len(bin) == 0 {
+			return nil, nil
+		}
+		return bin, nil
+	}
+
+	cur := bin
+	for len(p) > 0 {
+		if len(cur) == 0 || Type(cur[0]) == TypeNull {
+			return nil, nil
+		}
+		var step pathStep
+		step, p, err = nextPathStep(p)
+		if err != nil {
+			return nil, err
+		}
+		cur, err = evalPathStep(cur, step)
+		if err != nil || cur == nil {
+			return nil, err
+		}
+	}
+	return cur, nil
 }
 
 // DecodeScalar decodes a JSONB value into a native Go scalar (nil, bool, int64,

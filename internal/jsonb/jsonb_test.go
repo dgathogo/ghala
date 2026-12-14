@@ -1,7 +1,10 @@
 package jsonb
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"math"
 	"strings"
 	"testing"
 )
@@ -614,5 +617,92 @@ func TestGetPathAndDecodeScalar(t *testing.T) {
 		if _, err := GetPath(bin, bad); !errors.Is(err, ErrInvalidJSONPath) {
 			t.Fatalf("GetPath(%q) = %v, want ErrInvalidJSONPath", bad, err)
 		}
+	}
+}
+
+func TestJSONPath_UnifiedParserParityOverflowAndAllocs(t *testing.T) {
+	step, rest, err := nextPathStep("items[12].val")
+	if err != nil || step.isIndex || step.key != "items" || rest != "[12].val" {
+		t.Fatalf("nextPathStep(\"items[12].val\") = (%+v, %q, %v)", step, rest, err)
+	}
+	step, rest, err = nextPathStep(rest)
+	if err != nil || !step.isIndex || step.index != 12 || rest != "val" {
+		t.Fatalf("nextPathStep(\"[12].val\") = (%+v, %q, %v)", step, rest, err)
+	}
+
+	bin, err := Encode([]byte(`{"a":[10,20],"missing":{"x":1},"none":null}`))
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+
+	maxValid := fmt.Sprintf("$[%d]", math.MaxInt)
+	maxNested := fmt.Sprintf("$.a[%d]", math.MaxInt)
+	for _, validNil := range []string{maxValid, maxNested} {
+		cp, cerr := CompilePath(validNil)
+		if cerr != nil {
+			t.Fatalf("CompilePath(%q) error = %v", validNil, cerr)
+		}
+		gotC, gerr := GetCompiledPath(bin, cp)
+		gotP, perr := GetPath(bin, validNil)
+		if gerr != nil || perr != nil || gotC != nil || gotP != nil {
+			t.Fatalf(
+				"MaxInt path %q mismatch: compiled=(%v,%v) getpath=(%v,%v)",
+				validNil, gotC, gerr, gotP, perr,
+			)
+		}
+	}
+
+	invalidCases := []string{
+		"$[99999999999999999999999]",
+		"$.a[9223372036854775808]",
+		"$.missing[abc]",
+		"$.missing[99999999999999999999999]",
+		"$.missing.",
+		"a[0]b",
+		"$.none[0].",
+		".a",
+	}
+	nullBin, err := Encode([]byte(`null`))
+	if err != nil {
+		t.Fatalf("Encode null: %v", err)
+	}
+	for _, bad := range invalidCases {
+		if _, err := CompilePath(bad); !errors.Is(err, ErrInvalidJSONPath) {
+			t.Fatalf("CompilePath(%q) = %v, want ErrInvalidJSONPath", bad, err)
+		}
+		for _, payload := range [][]byte{bin, nullBin, nil} {
+			if _, err := GetPath(payload, bad); !errors.Is(err, ErrInvalidJSONPath) {
+				t.Fatalf("GetPath(len=%d, %q) = %v, want ErrInvalidJSONPath", len(payload), bad, err)
+			}
+		}
+	}
+
+	cp, err := CompilePath("$.a[1]")
+	if err != nil {
+		t.Fatalf("CompilePath: %v", err)
+	}
+	var sink []byte
+	allocsCompiled := testing.AllocsPerRun(100, func() {
+		v, gerr := GetCompiledPath(bin, cp)
+		if gerr != nil {
+			t.Fatal(gerr)
+		}
+		sink = v
+	})
+	if allocsCompiled != 0 {
+		t.Fatalf("GetCompiledPath allocs = %v, want 0", allocsCompiled)
+	}
+	allocsDirect := testing.AllocsPerRun(100, func() {
+		v, gerr := GetPath(bin, "$.a[1]")
+		if gerr != nil {
+			t.Fatal(gerr)
+		}
+		sink = v
+	})
+	if allocsDirect != 0 {
+		t.Fatalf("GetPath allocs = %v, want 0", allocsDirect)
+	}
+	if !bytes.Equal(sink, []byte{byte(TypeInt64), 20, 0, 0, 0, 0, 0, 0, 0}) {
+		t.Fatalf("unexpected decoded scalar raw bytes: %x", sink)
 	}
 }
