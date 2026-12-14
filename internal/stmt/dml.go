@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unsafe"
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
@@ -1674,10 +1675,12 @@ func spoolTargetRowsWithPlan(
 	return targets, release, nil
 }
 
+const recordValueSlotBytes = int64(unsafe.Sizeof(record.Value{}))
+
 func estimateSpoolTargetBytes(tgt dmlSpoolTarget) int64 {
 	total := int64(64)
 	if len(tgt.pipelineRow) > 0 {
-		total += int64(len(tgt.pipelineRow)) * 32
+		total += int64(len(tgt.pipelineRow)) * recordValueSlotBytes
 		for _, v := range tgt.pipelineRow {
 			total += estimateValueHeapBytes(v)
 		}
@@ -1696,7 +1699,7 @@ func estimateValueHeapBytes(v record.Value) int64 {
 		return int64(len(v.Bytes()))
 	case record.TypeStruct:
 		fs := v.StructFields()
-		total := int64(len(fs)) * 32
+		total := int64(len(fs)) * recordValueSlotBytes
 		for _, f := range fs {
 			total += estimateValueHeapBytes(f)
 		}

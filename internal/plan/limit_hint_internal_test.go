@@ -47,3 +47,17 @@ func TestPropagateLimitHints_NestedOffsetAndOverflow(t *testing.T) {
 		t.Fatalf("huge Limit+Filter hints = (%d, %d), want (0, 256)", scan.LimitHint, scan.BatchSizeHint)
 	}
 }
+
+func TestLiteralToRecordValueJSON(t *testing.T) {
+	litA := &prql.Literal{Type: prql.TypeJSON, Value: `{"b":2,"a":1}`}
+	litB := &prql.Literal{Type: prql.TypeJSON, Value: []byte(`{"a": 1, "b": 2}`)}
+	if _, err := literalToRecordValue(litA); err != nil {
+		t.Fatalf("literalToRecordValue string JSON: %v", err)
+	}
+	if _, err := literalToRecordValue(litB); err != nil {
+		t.Fatalf("literalToRecordValue []byte JSON: %v", err)
+	}
+	if !exprEqual(litA, litB) {
+		t.Fatalf("expected JSON literals with reordered keys to be exprEqual")
+	}
+}

@@ -665,4 +665,21 @@ func TestLexerEdgeCases(t *testing.T) {
 			t.Errorf("TokenizeAll(%s).Literal = %q, want doubled literal brace", expr, toks[0].Literal)
 		}
 	}
+
+	// Empty / unterminated backtick identifiers inside f-string interpolations match top-level errors.
+	if _, err := TokenizeAll("f\"{``}\""); !errors.Is(err, ErrEmptyIdent) {
+		t.Fatalf("f\"{``}\" err = %v, want ErrEmptyIdent", err)
+	}
+	if _, err := TokenizeAll("f\"{`abc}\""); !errors.Is(err, ErrUnterminatedQuotedIdent) {
+		t.Fatalf("f\"{`abc}\" err = %v, want ErrUnterminatedQuotedIdent", err)
+	}
+	for _, okExpr := range []string{
+		"f\"``\"",
+		"f\"{coalesce a \\\"``\\\"}\"",
+		"f\"v={`a\\\"b` + 1}\"",
+	} {
+		if _, err := TokenizeAll(okExpr); err != nil {
+			t.Fatalf("TokenizeAll(%s) unexpected err: %v", okExpr, err)
+		}
+	}
 }

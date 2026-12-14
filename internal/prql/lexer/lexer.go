@@ -790,12 +790,19 @@ func (l *Lexer) readFString(quote rune) (string, error) {
 		case '`':
 			out.WriteByte('`')
 			l.readRune()
+			identStart := l.pos
 			for l.ch != 0 && l.ch != '`' {
 				out.WriteRune(l.ch)
 				l.readRune()
 			}
 			if l.ch == 0 {
-				return "", ErrUnterminatedString
+				return "", ErrUnterminatedQuotedIdent
+			}
+			if l.pos == identStart {
+				return "", ErrEmptyIdent
+			}
+			if l.pos-identStart > MaxIdentBytes {
+				return "", ErrIdentTooLong
 			}
 			out.WriteByte('`')
 			l.readRune()

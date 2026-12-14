@@ -771,17 +771,35 @@ func indexKeyExprType(e prql.Expr) prql.Type {
 	switch ex := e.(type) {
 	case *prql.Literal:
 		return ex.Type
+	case *prql.BlobLit:
+		return ex.Type
 	case *prql.ColumnRef:
+		return ex.Type
+	case *prql.ExcludedRef:
+		return ex.Type
+	case *prql.Param:
 		return ex.Type
 	case *prql.Unary:
 		return ex.Type
 	case *prql.Binary:
 		return ex.Type
+	case *prql.IsNull:
+		return prql.TypeBool
 	case *prql.Call:
 		return ex.Type
 	case *prql.FString:
 		return prql.TypeText
+	case *prql.Array:
+		return ex.Type
+	case *prql.Tuple:
+		return ex.Type
+	case *prql.Range:
+		return ex.Type
 	case *prql.Case:
+		return ex.Type
+	case *prql.RowRef:
+		return ex.Type
+	case *prql.EnumRef:
 		return ex.Type
 	default:
 		return prql.TypeUnknown

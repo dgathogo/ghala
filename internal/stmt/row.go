@@ -1163,6 +1163,9 @@ func sanitizeReturningType(ct exec.ColumnType) (exec.ColumnType, bool) {
 	}
 	dynamic := false
 	if ct.Type == record.TypeStruct {
+		if len(ct.StructFields) == 0 {
+			return exec.ColumnType{Type: record.TypeBool, Nullable: true}, true
+		}
 		outFields := make([]exec.ColumnType, len(ct.StructFields))
 		for i, sf := range ct.StructFields {
 			var sd bool
@@ -1182,7 +1185,11 @@ func isConcreteValue(v record.Value) bool {
 		return false
 	}
 	if v.Type() == record.TypeStruct {
-		for _, f := range v.StructFields() {
+		fs := v.StructFields()
+		if len(fs) == 0 {
+			return false
+		}
+		for _, f := range fs {
 			if !isConcreteValue(f) {
 				return false
 			}
@@ -1197,6 +1204,9 @@ func columnTypeFromValue(v record.Value) exec.ColumnType {
 	}
 	if v.Type() == record.TypeStruct {
 		fs := v.StructFields()
+		if len(fs) == 0 {
+			return exec.ColumnType{Type: record.TypeBool, Nullable: true}
+		}
 		sf := make([]exec.ColumnType, len(fs))
 		for i, f := range fs {
 			sf[i] = columnTypeFromValue(f)

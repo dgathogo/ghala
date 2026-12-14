@@ -585,6 +585,19 @@ insert t [ { id = 4, ` + "`a;b`" + ` = x"00ff" } ]
 	if nilSc.Scan() || nilSc.Err() == nil {
 		t.Fatal("expected error for nil reader")
 	}
+
+	// Pipeline lines beginning with non-statement words stay part of one pipeline statement.
+	for _, word := range []string{"prql", "module", "import", "internal", "flush", "into"} {
+		src := "from items\n" + word + " { id }\n"
+		sc := prql.NewStatementScanner(strings.NewReader(src), 0)
+		var got []string
+		for sc.Scan() {
+			got = append(got, sc.Text())
+		}
+		if sc.Err() != nil || len(got) != 1 {
+			t.Fatalf("scanner split pipeline on %q: stmts=%q err=%v", word, got, sc.Err())
+		}
+	}
 }
 
 func TestFormatAndRenameConcurrencyRace(t *testing.T) {

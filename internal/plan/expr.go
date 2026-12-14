@@ -837,6 +837,13 @@ func literalToRecordValue(lit *prql.Literal) (record.Value, error) {
 		case [16]byte:
 			return record.UUIDValue(v), nil
 		}
+	case prql.TypeJSON:
+		switch v := lit.Value.(type) {
+		case string:
+			return record.JSONTextValue([]byte(v))
+		case []byte:
+			return record.JSONTextValue(v)
+		}
 	case prql.TypeEnum:
 		switch v := lit.Value.(type) {
 		case int16:

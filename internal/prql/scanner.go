@@ -854,7 +854,7 @@ func isStatementStartWord(word string) bool {
 	case "let", "create", "alter", "drop", "explain", "insert",
 		"checkpoint", "backup", "vacuum",
 		"begin", "commit", "rollback", "savepoint", "release",
-		"from", "prql", "module", "import", "internal", "flush", "into":
+		"from":
 		return true
 	default:
 		return false
