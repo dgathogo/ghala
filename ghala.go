@@ -362,6 +362,65 @@ func (d *DB) Stats() Stats {
 	return convertStats(d.eng.Stats())
 }
 
+// StorageObjectStats describes per-object page and fill utilization returned by DB.StorageStats.
+type StorageObjectStats struct {
+	ObjectName     string
+	TableName      string
+	Kind           string
+	RootPageID     uint32
+	PageCount      int
+	LeafPages      int
+	InteriorPages  int
+	TreeHeight     int
+	ApproxFillPct  float64
+	HasTreeMetrics bool
+	Bytes          int64
+}
+
+// StorageStatsOption configures (*DB).StorageStats.
+type StorageStatsOption func(*db.StorageStatsOptions)
+
+// WithIncludeToast controls whether DB.StorageStats scans column TOAST pointers for per-table toast rollups.
+func WithIncludeToast(include bool) StorageStatsOption {
+	return func(o *db.StorageStatsOptions) {
+		o.IncludeToast = include
+	}
+}
+
+// StorageStats returns per-object page counts and fill metrics from a consistent read snapshot.
+func (d *DB) StorageStats(ctx context.Context, opts ...StorageStatsOption) ([]StorageObjectStats, error) {
+	if err := d.checkOpen(); err != nil {
+		return nil, err
+	}
+	cfg := db.StorageStatsOptions{IncludeToast: true}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	raw, err := d.eng.StorageStats(ctx, cfg)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	out := make([]StorageObjectStats, len(raw))
+	for i, s := range raw {
+		out[i] = StorageObjectStats{
+			ObjectName:     s.ObjectName,
+			TableName:      s.TableName,
+			Kind:           s.Kind,
+			RootPageID:     uint32(s.RootPageID),
+			PageCount:      s.PageCount,
+			LeafPages:      s.LeafPages,
+			InteriorPages:  s.InteriorPages,
+			TreeHeight:     s.TreeHeight,
+			ApproxFillPct:  s.ApproxFillPct,
+			HasTreeMetrics: s.HasTreeMetrics,
+			Bytes:          s.Bytes,
+		}
+	}
+	return out, nil
+}
+
 // ReadOnly reports whether the database was opened in read-only mode.
 func (d *DB) ReadOnly() bool {
 	return d != nil && d.eng != nil && !d.closed.Load() && d.eng.ReadOnly()

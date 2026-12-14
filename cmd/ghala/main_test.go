@@ -5,6 +5,7 @@ import (
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json/v2"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -575,5 +576,82 @@ func TestCLI_StatsTextAndJSONExpanded(t *testing.T) {
 		if !strings.Contains(js, want) {
 			t.Errorf("stats json output missing %q:\n%s", want, js)
 		}
+	}
+}
+
+func TestCLI_StatsTablesTextJSONAndNoToast(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "stats_tables.ghala")
+	var out, errBuf bytes.Buffer
+	bigText := strings.Repeat("toast_data_", 600)
+	if code := run(
+		[]string{
+			"exec", "--db", dbPath,
+			fmt.Sprintf(
+				`create table docs { id = int primary_key, tag = text not_null, body = text not_null }; `+
+					`create index idx_tag on docs { tag }; `+
+					`insert docs [{ id = 1, tag = "a", body = %q }];`,
+				bigText,
+			),
+		},
+		strings.NewReader(""), &out, &errBuf,
+	); code != 0 {
+		t.Fatalf("exec failed (%d): %s", code, errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"stats", "--db", dbPath, "--tables"}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("stats --tables text failed (%d): %s", code, errBuf.String())
+	}
+	txt := out.String()
+	for _, want := range []string{"docs", "idx_tag", "docs:toast", "table", "index", "toast", "root=-"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("stats --tables text missing %q:\n%s", want, txt)
+		}
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"stats", "--db", dbPath, "--tables", "--format", "json"},
+		strings.NewReader(""), &out, &errBuf,
+	); code != 0 {
+		t.Fatalf("stats --tables json failed (%d): %s", code, errBuf.String())
+	}
+	js := out.String()
+	for _, want := range []string{`"storage"`, `"object_name"`, `"docs:toast"`} {
+		if !strings.Contains(js, want) {
+			t.Errorf("stats --tables json missing %q:\n%s", want, js)
+		}
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"stats", "--db", dbPath, "--tables", "--include-toast=false", "--format", "json"},
+		strings.NewReader(""), &out, &errBuf,
+	); code != 0 {
+		t.Fatalf("stats --tables --include-toast=false failed (%d): %s", code, errBuf.String())
+	}
+	if strings.Contains(out.String(), `"docs:toast"`) {
+		t.Fatalf("did not expect docs:toast when --include-toast=false:\n%s", out.String())
+	}
+
+	emptyDBPath := filepath.Join(t.TempDir(), "empty_tables.ghala")
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"exec", "--db", emptyDBPath, ``}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("init empty db failed (%d): %s", code, errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"stats", "--db", emptyDBPath, "--tables", "--format", "jsonl"},
+		strings.NewReader(""), &out, &errBuf,
+	); code != 0 {
+		t.Fatalf("empty stats --tables failed (%d): %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), `"storage":[]`) {
+		t.Fatalf("expected empty storage array on --tables for empty DB, got:\n%s", out.String())
 	}
 }

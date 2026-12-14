@@ -1793,3 +1793,44 @@ func TestWithUnlimitedWorkMem(t *testing.T) {
 	}
 	_ = sqlUnlim.Close()
 }
+
+func TestDB_StorageStats(t *testing.T) {
+	ctx := t.Context()
+	d, err := ghala.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	if _, err := d.Exec(ctx, `
+		create table notes { id = int primary_key, body = text not_null };
+		insert notes [{ id = 1, body = "`+strings.Repeat("x", 6000)+`" }];
+	`); err != nil {
+		_ = d.Close()
+		t.Fatalf("Exec: %v", err)
+	}
+
+	full, err := d.StorageStats(ctx)
+	if err != nil {
+		_ = d.Close()
+		t.Fatalf("StorageStats default: %v", err)
+	}
+	if len(full) != 2 || full[0].Kind != "table" || full[1].Kind != "toast" || full[1].PageCount == 0 {
+		_ = d.Close()
+		t.Fatalf("unexpected default StorageStats: %+v", full)
+	}
+
+	noToast, err := d.StorageStats(ctx, ghala.WithIncludeToast(false))
+	if err != nil {
+		_ = d.Close()
+		t.Fatalf("StorageStats WithIncludeToast(false): %v", err)
+	}
+	if len(noToast) != 1 || noToast[0].Kind != "table" {
+		_ = d.Close()
+		t.Fatalf("expected only table entry with WithIncludeToast(false), got %+v", noToast)
+	}
+
+	_ = d.Close()
+	if _, err := d.StorageStats(ctx); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("expected ErrClosed after Close, got %v", err)
+	}
+}

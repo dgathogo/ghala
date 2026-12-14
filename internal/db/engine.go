@@ -777,6 +777,7 @@ func (e *Engine) newExecContext(
 	}
 	vt := informationschema.NewProvider(e.telemetry, sequenceWatermarkReader(txReader, wcat))
 	vt.LiveMetricsReader = e.liveTelemetryMetrics
+	vt.StorageStatsReader = e.newStorageStatsReader(txReader)
 	return &exec.ExecContext{
 		PageReader:    txReader,
 		Catalog:       cat,
@@ -797,6 +798,7 @@ func (e *Engine) newStmtContext(
 ) *stmt.StmtContext {
 	vt := informationschema.NewProvider(e.telemetry, sequenceWatermarkReader(rw, wcat))
 	vt.LiveMetricsReader = e.liveTelemetryMetrics
+	vt.StorageStatsReader = e.newStorageStatsReader(rw)
 	return &stmt.StmtContext{
 		RW:            rw,
 		WCat:          wcat,
@@ -808,5 +810,34 @@ func (e *Engine) newStmtContext(
 		MaxValueBytes: e.maxValueBytes,
 		FTSHooks:      e.ftsHooks,
 		Checks:        &e.checkCache,
+	}
+}
+
+func (e *Engine) newStorageStatsReader(r pager.PageReader) informationschema.StorageStatsReader {
+	return func(ctx context.Context, cat *catalog.Catalog) ([]informationschema.StorageObjectStats, error) {
+		raw, err := CollectStorageStats(ctx, r, cat, StorageStatsOptions{
+			IncludeToast:  true,
+			MaxValueBytes: e.maxValueBytes,
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := make([]informationschema.StorageObjectStats, len(raw))
+		for i, s := range raw {
+			out[i] = informationschema.StorageObjectStats{
+				ObjectName:     s.ObjectName,
+				TableName:      s.TableName,
+				Kind:           s.Kind,
+				RootPageID:     uint32(s.RootPageID),
+				PageCount:      s.PageCount,
+				LeafPages:      s.LeafPages,
+				InteriorPages:  s.InteriorPages,
+				TreeHeight:     s.TreeHeight,
+				ApproxFillPct:  s.ApproxFillPct,
+				HasTreeMetrics: s.HasTreeMetrics,
+				Bytes:          s.Bytes,
+			}
+		}
+		return out, nil
 	}
 }

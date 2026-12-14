@@ -292,7 +292,7 @@ func handleDotCommand(
 		defer func() { _ = rows.Close() }()
 		return false, writeRows(rows, state.mode, stdout)
 	case ".stats":
-		return false, printStats(db.Stats(), state.mode, stdout)
+		return false, printStats(db.Stats(), nil, false, state.mode, stdout)
 	case ".verify":
 		rep, verr := db.Verify(ctx)
 		if verr != nil {

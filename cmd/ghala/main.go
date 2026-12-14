@@ -687,11 +687,25 @@ func runSchema(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 }
 
 type statsJSON struct {
-	PlanCacheHits    uint64         `json:"cache_hits"`
-	PlanCacheMisses  uint64         `json:"cache_misses"`
-	PlanCacheEntries int            `json:"plan_cache_entries"`
-	Pager            pagerStatsJSON `json:"pager"`
-	Telemetry        []metricJSON   `json:"telemetry,omitempty"`
+	PlanCacheHits    uint64               `json:"cache_hits"`
+	PlanCacheMisses  uint64               `json:"cache_misses"`
+	PlanCacheEntries int                  `json:"plan_cache_entries"`
+	Pager            pagerStatsJSON       `json:"pager"`
+	Telemetry        []metricJSON         `json:"telemetry,omitempty"`
+	Storage          *[]storageObjectJSON `json:"storage,omitzero"`
+}
+
+type storageObjectJSON struct {
+	ObjectName    string   `json:"object_name"`
+	TableName     string   `json:"table_name"`
+	Kind          string   `json:"kind"`
+	RootPageID    *uint32  `json:"root_page_id"`
+	PageCount     int      `json:"page_count"`
+	LeafPages     *int     `json:"leaf_pages"`
+	InteriorPages *int     `json:"interior_pages"`
+	TreeHeight    *int     `json:"tree_height"`
+	ApproxFillPct *float64 `json:"approx_fill_pct"`
+	Bytes         int64    `json:"bytes"`
 }
 
 type pagerStatsJSON struct {
@@ -721,6 +735,10 @@ type metricJSON struct {
 
 func runStats(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs, cf := newFlagSet("stats", recordFormats, true, stderr)
+	tables := false
+	includeToast := true
+	fs.BoolVar(&tables, "tables", false, "include per-table, index, FTS, and TOAST storage utilization")
+	fs.BoolVar(&includeToast, "include-toast", true, "include column TOAST overflow page scans when --tables is set")
 	opts, rest, err := parseCommonFlags(fs, cf, args, true, stdin, stdinNever)
 	if err != nil {
 		return err
@@ -734,12 +752,25 @@ func runStats(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	}
 	defer func() { _ = db.Close() }()
 
-	return printStats(db.Stats(), cf.format, stdout)
+	var tableStats []ghala.StorageObjectStats
+	if tables {
+		tableStats, err = db.StorageStats(ctx, ghala.WithIncludeToast(includeToast))
+		if err != nil {
+			return err
+		}
+	}
+	return printStats(db.Stats(), tableStats, tables, cf.format, stdout)
 }
 
-func printStats(st ghala.Stats, format string, w io.Writer) error {
+func printStats(
+	st ghala.Stats,
+	tableStats []ghala.StorageObjectStats,
+	showTables bool,
+	format string,
+	w io.Writer,
+) error {
 	if format == "json" || format == "jsonl" {
-		return writeStatsJSON(st, w, format == "json")
+		return writeStatsJSON(st, tableStats, showTables, format == "json", w)
 	}
 	_, err := fmt.Fprintf(
 		w,
@@ -765,10 +796,48 @@ func printStats(st ghala.Stats, format string, w io.Writer) error {
 		st.Pager.FreePagesPending,
 		st.Pager.EncryptedPageWrites,
 	)
-	return err
+	if err != nil || !showTables {
+		return err
+	}
+	if _, err := fmt.Fprintln(w, "storage_objects:"); err != nil {
+		return err
+	}
+	for _, obj := range tableStats {
+		fillStr := "-"
+		heightStr := "-"
+		if obj.HasTreeMetrics {
+			fillStr = fmt.Sprintf("%.1f%%", obj.ApproxFillPct)
+			heightStr = strconv.Itoa(obj.TreeHeight)
+		}
+		rootStr := "-"
+		if obj.Kind != "toast" && obj.RootPageID != 0 {
+			rootStr = strconv.FormatUint(uint64(obj.RootPageID), 10)
+		}
+		if _, err := fmt.Fprintf(
+			w,
+			"  object=%s table=%s kind=%s root=%s pages=%d height=%s fill=%s bytes=%d\n",
+			obj.ObjectName,
+			obj.TableName,
+			obj.Kind,
+			rootStr,
+			obj.PageCount,
+			heightStr,
+			fillStr,
+			obj.Bytes,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func writeStatsJSON(st ghala.Stats, w io.Writer, pretty bool) error {
+func writeStatsJSON(
+	st ghala.Stats,
+	tableStats []ghala.StorageObjectStats,
+	showTables bool,
+	pretty bool,
+	w io.Writer,
+) error {
 	payload := statsJSON{
 		PlanCacheHits:    st.PlanCacheHits,
 		PlanCacheMisses:  st.PlanCacheMisses,
@@ -798,6 +867,34 @@ func writeStatsJSON(st ghala.Stats, w io.Writer, pretty bool) error {
 		for i, m := range st.Telemetry {
 			payload.Telemetry[i] = metricJSON{Name: m.Name, Value: m.Value}
 		}
+	}
+	if showTables {
+		storage := make([]storageObjectJSON, len(tableStats))
+		for i, obj := range tableStats {
+			item := storageObjectJSON{
+				ObjectName: obj.ObjectName,
+				TableName:  obj.TableName,
+				Kind:       obj.Kind,
+				PageCount:  obj.PageCount,
+				Bytes:      obj.Bytes,
+			}
+			if obj.Kind != "toast" && obj.RootPageID != 0 {
+				rp := obj.RootPageID
+				item.RootPageID = &rp
+			}
+			if obj.HasTreeMetrics {
+				lp := obj.LeafPages
+				ip := obj.InteriorPages
+				th := obj.TreeHeight
+				fp := obj.ApproxFillPct
+				item.LeafPages = &lp
+				item.InteriorPages = &ip
+				item.TreeHeight = &th
+				item.ApproxFillPct = &fp
+			}
+			storage[i] = item
+		}
+		payload.Storage = &storage
 	}
 	var b []byte
 	var err error

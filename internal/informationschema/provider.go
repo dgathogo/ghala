@@ -23,11 +23,30 @@ type SequenceReader func(ctx context.Context, tableName string) (int64, bool, er
 // LiveMetricsReader returns unified telemetry metrics combining storage, plan cache, and tx counters.
 type LiveMetricsReader func() []telemetry.Metric
 
+// StorageObjectStats describes per-object page utilization exposed via information_schema.storage.
+type StorageObjectStats struct {
+	ObjectName     string
+	TableName      string
+	Kind           string
+	RootPageID     uint32
+	PageCount      int
+	LeafPages      int
+	InteriorPages  int
+	TreeHeight     int
+	ApproxFillPct  float64
+	HasTreeMetrics bool
+	Bytes          int64
+}
+
+// StorageStatsReader collects per-object storage stats against cat within the caller's snapshot.
+type StorageStatsReader func(ctx context.Context, cat *catalog.Catalog) ([]StorageObjectStats, error)
+
 // Provider serves all information_schema.* virtual tables via exec.VirtualTableProvider.
 type Provider struct {
-	Telemetry         *telemetry.Collector
-	ReadSequence      SequenceReader
-	LiveMetricsReader LiveMetricsReader
+	Telemetry          *telemetry.Collector
+	ReadSequence       SequenceReader
+	LiveMetricsReader  LiveMetricsReader
+	StorageStatsReader StorageStatsReader
 }
 
 var _ exec.VirtualTableProvider = (*Provider)(nil)
@@ -147,6 +166,8 @@ func (p *Provider) materializeRows(
 		return buildConstraintsRows(cat, cols), nil
 	case "information_schema.telemetry":
 		return p.buildTelemetryRows(cols), nil
+	case "information_schema.storage":
+		return p.buildStorageRows(ctx, cat, cols)
 	default:
 		return nil, fmt.Errorf("%w: unknown virtual table %q", catalog.ErrNotFound, tableName)
 	}
@@ -505,4 +526,48 @@ func (p *Provider) buildTelemetryRows(cols []uint16) [][]record.Value {
 		out = append(out, projectValues(cols, full[:]))
 	}
 	return out
+}
+
+func (p *Provider) buildStorageRows(
+	ctx context.Context,
+	cat *catalog.Catalog,
+	cols []uint16,
+) ([][]record.Value, error) {
+	if p.StorageStatsReader == nil || cat == nil {
+		return nil, nil
+	}
+	stats, err := p.StorageStatsReader(ctx, cat)
+	if err != nil {
+		return nil, err
+	}
+	if len(stats) == 0 {
+		return nil, nil
+	}
+	out := make([][]record.Value, 0, len(stats))
+	var full [10]record.Value
+	for _, st := range stats {
+		full[0] = record.TextValue(st.ObjectName)
+		full[1] = record.TextValue(st.TableName)
+		full[2] = record.TextValue(st.Kind)
+		if st.Kind == "toast" || st.RootPageID == 0 {
+			full[3] = record.NullValue()
+		} else {
+			full[3] = record.IntValue(int64(st.RootPageID))
+		}
+		full[4] = record.IntValue(int64(st.PageCount))
+		if st.HasTreeMetrics {
+			full[5] = record.IntValue(int64(st.LeafPages))
+			full[6] = record.IntValue(int64(st.InteriorPages))
+			full[7] = record.IntValue(int64(st.TreeHeight))
+			full[8] = record.FloatValue(st.ApproxFillPct)
+		} else {
+			full[5] = record.NullValue()
+			full[6] = record.NullValue()
+			full[7] = record.NullValue()
+			full[8] = record.NullValue()
+		}
+		full[9] = record.IntValue(st.Bytes)
+		out = append(out, projectValues(cols, full[:]))
+	}
+	return out, nil
 }

@@ -437,3 +437,55 @@ func TestProvider_BatchingErrorsCancellationAndRace(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestProvider_StorageStats(t *testing.T) {
+	cat := buildRichCatalog(t)
+	tel := telemetry.NewCollector()
+	prov := informationschema.NewProvider(tel, nil)
+	prov.StorageStatsReader = func(_ context.Context, c *catalog.Catalog) ([]informationschema.StorageObjectStats, error) {
+		if c == nil {
+			return nil, errors.New("nil catalog")
+		}
+		return []informationschema.StorageObjectStats{
+			{
+				ObjectName:     "users",
+				TableName:      "users",
+				Kind:           "table",
+				RootPageID:     4,
+				PageCount:      5,
+				LeafPages:      4,
+				InteriorPages:  1,
+				TreeHeight:     2,
+				ApproxFillPct:  75.5,
+				HasTreeMetrics: true,
+				Bytes:          5 * page.PageSize,
+			},
+			{
+				ObjectName:     "users:toast",
+				TableName:      "users",
+				Kind:           "toast",
+				RootPageID:     0,
+				PageCount:      2,
+				HasTreeMetrics: false,
+				Bytes:          2 * page.PageSize,
+			},
+		}, nil
+	}
+
+	rows := runVirtualQuery(t, cat, prov, `from information_schema.storage | sort { object_name }`)
+	if len(rows) != 2 {
+		t.Fatalf("storage rows = %d, want 2: %+v", len(rows), rows)
+	}
+	if rows[0][0].Text() != "users" ||
+		rows[0][3].Int64() != 4 ||
+		rows[0][5].Int64() != 4 ||
+		rows[0][8].Float64() != 75.5 {
+		t.Fatalf("unexpected table row: %+v", rows[0])
+	}
+	if rows[1][2].Text() != "toast" ||
+		!rows[1][3].IsNull() ||
+		!rows[1][5].IsNull() ||
+		!rows[1][8].IsNull() {
+		t.Fatalf("expected NULL root_page_id and tree metrics on toast row: %+v", rows[1])
+	}
+}

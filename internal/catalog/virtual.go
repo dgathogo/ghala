@@ -125,6 +125,21 @@ var virtualTables = []VirtualTableDef{
 			vColSpec{"value", prql.TypeInt},
 		),
 	},
+	{
+		Name: "information_schema.storage",
+		Columns: makeVirtualCols(
+			vColSpec{"object_name", prql.TypeText},
+			vColSpec{"table_name", prql.TypeText},
+			vColSpec{"kind", prql.TypeText},
+			vColSpec{"root_page_id", prql.TypeInt},
+			vColSpec{"page_count", prql.TypeInt},
+			vColSpec{"leaf_pages", prql.TypeInt},
+			vColSpec{"interior_pages", prql.TypeInt},
+			vColSpec{"tree_height", prql.TypeInt},
+			vColSpec{"approx_fill_pct", prql.TypeFloat},
+			vColSpec{"bytes", prql.TypeInt},
+		),
+	},
 }
 
 var virtualTableByName = func() map[string]int {

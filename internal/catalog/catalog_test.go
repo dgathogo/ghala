@@ -171,6 +171,18 @@ func TestLookupVirtualTable_AllNineTablesAndSchemaProvider(t *testing.T) {
 		},
 		"information_schema.constraints": {"table_name", "constraint_name", "constraint_type", "definition"},
 		"information_schema.telemetry":   {"metric", "value"},
+		"information_schema.storage": {
+			"object_name",
+			"table_name",
+			"kind",
+			"root_page_id",
+			"page_count",
+			"leaf_pages",
+			"interior_pages",
+			"tree_height",
+			"approx_fill_pct",
+			"bytes",
+		},
 	}
 
 	all := VirtualTables()
