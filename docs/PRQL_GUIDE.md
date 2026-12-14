@@ -73,10 +73,6 @@ from stations | derive { slug = name | text.lower | text.replace " " "-" }
 from stations | search "jazz" | take 10 | select { id, name }
 from stations | filter (name ~ "jazz" || genre ~ "jazz") | select { id }
 
-#    `text.search` matches a row when ANY text column contains the needle
-#    (case-insensitive substring). Parenthesize before combining with `&&`.
-from stations | filter ((text.search "jazz") && country == "US") | select { id }
-
 # 9. Date functions: the whole `date.*` module is available
 from events | derive { month = date.trunc "month" at, label = date.to_text "%Y-%m" at }
 from events | derive { age_days = date.diff day created_at date.now }
@@ -334,7 +330,7 @@ The parser accepts the core PRQL grammar; the engine executes the documented cor
 * **JSON/Parquet readers** — `read_json`, `read_parquet`, and `create table ... from_text format:json` fail at semantic/DDL validation (`ErrInvalidArgument`); pipeline `from_text` parses and returns `ErrUnimplemented` (`create table ... from_csv` and `create table ... from_text format:csv` are supported).
 * **Scalar functions** — `as` and `tuple_*` (`tuple_reduce`, `tuple_map`, `tuple_zip`, `tuple_uniq`, `tuple_reverse`) return `ErrUnimplemented`; `math.*`, `text.*`, `date.*`, and `json.get` are implemented.
 * **Bindings** — `let` bindings (including `let name = func ...`, which inlines at call sites; parameterized defaults return `ErrUnimplemented`) are executed, while `module`, `import`, and `into` are removed in `v1.0` and rejected at parse time (`*ghala.SyntaxError`).
-* **s-strings** — Removed in `v1.0` (`s"..."` is rejected at lex time as unsupported `v0.3` syntax; use `f"..."` for interpolated text).
+* **s-strings** — Removed in `v1.0` (`s"..."` is rejected at lex time; use `f"..."` for interpolated text).
 * **`alter table`** — `add <col> = <type> [not_null default <expr> | unique | check (<expr>) | references ...]`, `drop column <col>`, `rename to <new>`, `rename column <c> to <new>`, and `restart <col> = <n>` (`n >= 1`, sets the next generated `autoincrement` value) are supported. Adding a `not_null` column requires a non-null `default` even on an empty table; `unique`, `check`, and `references` constraints are validated against existing rows when adding to a populated table. Dropped columns must not be keyed, unique, identity, indexed, or foreign-key columns. Column renames rewrite index definitions, foreign-key references, and `CHECK` predicates.
 * **Foreign keys** — Single-column `references <table>(<col>) [on delete cascade | restrict | set null | no action]` is enforced; `on update` actions and composite foreign keys are not supported.
 

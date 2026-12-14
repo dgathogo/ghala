@@ -158,18 +158,3 @@ Every persistent schema object stored in `sys_schema` carries canonical DDL text
 2. **Keywords & case:** Keywords are lowercase; identifiers preserve declared case and are backtick-quoted iff they match a reserved/statement keyword, contain uppercase letters or characters outside `[a-z0-9_]`, are empty, or start with a digit (so `Parse(FormatIdent(s))` preserves exact declared case across unquoted case-folding).
 3. **Normalized table columns & constraints:** Columns emit in `ColumnID` order with normalized attribute order (`not_null`, `primary_key`, `autoincrement`, `unique`, `default (<expr>)`, `references <table>(<col>) [on delete <action>]`, `check (<expr>)`), followed by any table-level `primary_key { ... }`.
 4. **CSV imports:** `create table ... from_csv` / `from_text` materializes into a standard `create table <name> { ... }` schema in `sys_schema`.
-
----
-
-## 6. Grammar Migration Delta from `v0.3`
-
-| Construct | Legacy `v0.3` Grammar | `v1.0` Grammar |
-| :--- | :--- | :--- |
-| Upsert guard | `on conflict [<col>] do update ... where <expr>` | `on conflict [<col> \| {<cols>}] do update { ... } filter <expr>` |
-| `returning` | Unpiped `... returning { ... }` | Piped `... \| returning { ... }` |
-| Field / update assign | Accepts `:` or `=` (`update a = 1` unbraced allowed) | Strictly `=`, braced `{ a = 1 }` in `update` and `row_tuple` |
-| Type / Enum DDL | `create type T { ... }` + bare `type T = ...` / `enum E { ... }` | Single form `create type T = { ... }` and `create enum E { ... }` |
-| Table-level PK & CHECK | `primary key { ... }`, `check <func_apply_expr>` | `primary_key { ... }`, `check (<expr>)` |
-| Join sides | `inner`, `left`, `right`, `full` | Adds `semi` and `anti` |
-| Legacy admin & dead AST | `flush [target]`, `module`, `import`, `internal`, `into`, `s"..."` | Removed |
-| Added DDL / Admin / Literals | Not present in `v0.3` | `x"..."` hex `blob` literal, `drop ... if exists`, `begin read only`, `release`, `create view`, index `include`/expr keys, `tokenizer:`, `search`, `vacuum` |

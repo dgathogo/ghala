@@ -19,7 +19,7 @@
 
 Ghala provides two Go entry points:
 
-- **Native API (`*ghala.DB`):** `ghala.Open(path, opts...)`, `ghala.OpenWithContext(ctx, path, opts...)`, `ghala.OpenReaderAt(r, size, opts...)`
+- **Native API (`*ghala.DB`):** `ghala.Open(path, opts...)`, `ghala.OpenWithContext(ctx, path, opts...)`, `ghala.OpenReaderAt(ctx, r, size, opts...)`
 - **`database/sql` API (`*sql.DB`):** `ghala.OpenSQL(dsn, opts...)`, `sql.Open("ghala", dsn)`, or `db.SQLDB()` on an already-open `*ghala.DB`
 
 The path/DSN is a filesystem path, or `:memory:` for an isolated transient in-memory database:
@@ -45,22 +45,20 @@ Open-time options are passed as `ghala.Option` values or DSN query parameters. U
 
 | DSN Option | Values | Default | Equivalent `ghala.Option` |
 |:---|:---|:---|:---|
-| `mode` | `rw`, `ro` | `rw` | `ghala.WithReadOnly(bool)` |
 | `read_only` | `true`, `false` | `false` | `ghala.WithReadOnly(bool)` |
 | `no_create` | `true`, `false` | `false` | `ghala.WithNoCreate(bool)` |
 | `durability` | `process-crash`, `os-crash`, `power-loss` | `process-crash` | `ghala.WithDurability(mode)` |
-| `busy_timeout` | Go duration (`5000ms`, `2s`), bare ms, or `0` | `5s` | `ghala.WithBusyTimeout(d)` |
+| `busy_timeout` | Go duration (`5000ms`, `2s`, or `0s` to disable) | `5s` | `ghala.WithBusyTimeout(d)` |
 | `cache_size` | Non-negative byte size (`0` = default `32 MiB`) | `32 MiB` | `ghala.WithCacheSize(bytes)` |
 | `work_mem` | Non-negative byte size (`0` = default `64 MiB`), or `unlimited` | `64 MiB` | `ghala.WithWorkMem(bytes)` / `ghala.WithUnlimitedWorkMem()` |
 | `max_wal_size` | Non-negative byte size (`0` = unbounded) | `0` | `ghala.WithMaxWALSize(bytes)` |
 | `max_value_bytes` | Non-negative integer up to `2 GiB - 1` (`0` = default `256 MiB`) | `256 MiB` | `ghala.WithMaxValueBytes(bytes)` |
-| `auto_checkpoint` | Page threshold (DSN/CLI `0` disables; in Go `WithAutoCheckpoint(0)` uses the `1000`-page default) | `1000` pages | `ghala.WithAutoCheckpoint(pages)` |
-| `disable_auto_checkpoint` | `true`, `false` | `false` | `ghala.WithDisableAutoCheckpoint(bool)` |
+| `auto_checkpoint` | Page threshold (`0` disables background checkpointing) | `1000` pages | `ghala.WithAutoCheckpoint(pages)` |
 | `plan_cache_size` | Non-negative integer (`0` disables) | `256` | `ghala.WithPlanCacheSize(n)` |
 | `reserved_bytes` | `uint16` per-page reserve | `0` (`40` encrypted default, `28..256`) | `ghala.WithReservedBytes(n)` |
-| `encryption_key` / `key_hex` | 64-char hex 32-byte key | plaintext | `ghala.WithEncryption(key)` |
+| `encryption_key` | 64-char hex 32-byte key | plaintext | `ghala.WithEncryption(key)` |
 
-Native Go options without DSN equivalents include `ghala.WithFS`, `ghala.WithEmbedFS`, `ghala.WithReaderAt`, `ghala.WithCommitHook`, `ghala.WithLogger`, `ghala.WithTraceHooks`, `ghala.WithTrackReaderStacks`, `ghala.WithSlowQueryLog`, and `ghala.WithNow`. Note that combining `ghala.WithUnlimitedWorkMem()` (or `?work_mem=unlimited`) with `ghala.WithWorkMem(n > 0)` returns `ghala.ErrInvalidArgument` at open, and Go callers disabling background checkpointing should pass `ghala.WithDisableAutoCheckpoint(true)`.
+Native Go options without DSN equivalents include `ghala.WithFS`, `ghala.WithLogger`, `ghala.WithTraceHooks`, `ghala.WithTrackReaderStacks`, `ghala.WithSlowQueryLog`, and `ghala.WithNow`. Note that combining `ghala.WithUnlimitedWorkMem()` (or `?work_mem=unlimited`) with `ghala.WithWorkMem(n > 0)` returns `ghala.ErrInvalidArgument` at open, and Go callers disabling background checkpointing should pass `ghala.WithAutoCheckpoint(0)`.
 
 ```go
 // Native *ghala.DB (default: process-crash durability).
@@ -97,7 +95,7 @@ Under `process-crash`, a committed transaction becomes durable once a checkpoint
 
 * **Single writer.** Within an open process, DDL and DML mutations serialize behind the pager write lock with configurable `busy_timeout`.
 * **Concurrent MVCC readers.** Reads and read-only transactions (`db.BeginRead(ctx)` or `sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})`) capture non-blocking MVCC snapshots without waiting on writers.
-* **Cross-process advisory locking.** Opening a database read-write acquires an exclusive OS advisory file lock, while `WithReadOnly(true)` / `?mode=ro` acquires a shared OS advisory lock (`1 rw` process OR `N` concurrent `ro` processes; contended opens fail cleanly with `ghala.ErrLocked`).
+* **Cross-process advisory locking.** Opening a database read-write acquires an exclusive OS advisory file lock, while `WithReadOnly(true)` / `?read_only=true` acquires a shared OS advisory lock (`1 rw` process OR `N` concurrent `ro` processes; contended opens fail cleanly with `ghala.ErrLocked`).
 
 ---
 
@@ -182,7 +180,7 @@ Operational notes for `cmd/ghala` and `Restore`:
 
 * **CLI `--durability` default:** CLI subcommands default `--durability` to `os-crash` (override with `--durability process-crash` or `--durability power-loss`).
 * **Read-only inspection defaults:** `explain`, `schema`, `stats`, and `dump` default to `--read-only=true` so they inspect live databases via shared locks without waiting for an exclusive lock (pass `--read-only=false` if WAL recovery or write access is needed; `--no-create` is ignored when read-only).
-* **Encryption keys:** Prefer `--key-file <path>` (accepts raw 32-byte binary or 64-hex-character files) or `--key-stdin` (when stdin is not used by the command). `GHALA_KEY_HEX` is supported for convenience (note that environment variables can remain visible in `/proc/<pid>/environ` on Linux); `--key-hex` is legacy and visible in local process listings.
+* **Encryption keys:** Supply keys via `--key-file <path>` (accepts raw 32-byte binary or 64-hex-character files) or `--key-stdin` (when stdin is not used by the command).
 * **`import-csv` options:** `--commit-every 0` (the default) wraps the entire import in one atomic transaction; pass `--commit-every <N>` to opt into chunked commits on huge datasets, alongside `--delimiter`, `--null-string`, `--no-header`, and `--create=false`.
 * **Large atomic `Restore`:** `DB.Restore` executes the entire dump atomically inside one `WriteTx` so cyclic foreign keys and deferred indexes never expose partial state; keep `WithMaxWALSize(0)` (default unbounded) or size `MaxWALSize` above the restore volume so large restores do not hit `ErrWALSizeLimitExceeded`.
 

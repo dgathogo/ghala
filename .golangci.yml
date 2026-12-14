@@ -383,12 +383,6 @@ linters:
           - unparam
           - noctx
           - depguard
-
-      # Ignore long-line checks on generated code
-      - path: \.pb\.go$
-        linters:
-          - errcheck
-          - govet
 formatters:
   enable:
     - gci

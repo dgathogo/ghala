@@ -40,7 +40,7 @@ Given a base database path `<db>`:
 - Page 0 separates an immutable unencrypted 256-byte creation prefix (`0..255`: `Magic = "GHALA01\x00"`, `FormatMajor = 1`, `PageSize = 8192`, `ReservedBytesPerPage`, `HeaderFlags`, `ReadCompatFlags`, `WriteCompatFlags`, `DBSalt != 0`, `KDFSalt`, `CipherSuite`, `KDFParams`, 64-byte `KeyVerifier` headroom, `ReservedImmutable`, `PrefixCRC32C`) from **two 4 KiB-isolated 512-byte ping-pong mutable slots** (`512..1023` and `4096..4607`) carrying `DynamicReadCompatFlags` and `DynamicWriteCompatFlags` (`uint64` each) alongside a 40-byte `SlotAEADTail`, so `<db>` Page 0 is tear-proof across 512 B and 4096 B sector power-loss crashes and supports online `v1.x` feature activation without a `VACUUM` rewrite.
 - **Compatibility bitmasks:**
   - Any unknown bit set in `ReadCompatFlags` or `DynamicReadCompatFlags` refuses open (`rw` and `ro`) with `ErrUnsupportedFormat`.
-  - Any unknown bit set in `WriteCompatFlags` or `DynamicWriteCompatFlags` allows `mode=ro` while refusing `rw` with `ErrUnsupportedFormat`.
+  - Any unknown bit set in `WriteCompatFlags` or `DynamicWriteCompatFlags` allows `read_only=true` while refusing `rw` with `ErrUnsupportedFormat`.
   - **Catalog (`sys_schema`) rule:** Any `v1.x` feature that introduces new canonical DDL syntax or a new `SysRowKind` in `sys_schema` **must** set a `ReadCompatFlags` / `DynamicReadCompatFlags` bit (not `WriteCompatFlags`), because `v1.0` strictly parses the full `sys_schema` catalog on open. `WriteCompatFlags` / `DynamicWriteCompatFlags` are reserved for read-transparent storage or write-path extensions.
 - **Immutable-AAD key verifier:** When encryption is enabled (`HeaderFlags` encryption bit symmetric with `ReadCompatFlags` encryption bit and `CipherSuite != 0`), `KeyVerifier` seals a fixed 16-byte verifier token under `verifierKey` whose AAD binds **only** immutable creation fields (`Page0[0:72]`, including `CipherSuite` and `KDFParams`), distinguishing wrong keys (`ErrInvalidKey`) from header bit-rot (`PrefixCRC32C` → `ErrCorruptSuperblock`).
 
@@ -141,7 +141,7 @@ Page 0 separates an immutable unencrypted 256-byte creation prefix (`0..255`) fr
 | `48..51` | 4 B | `FreeListTotalPages` | `uint32`: `(FreeListHead == 0) == (FreeListTotalPages == 0)` and `FreeListTotalPages < TotalPages` |
 | `52..59` | 8 B | `EncryptedPageWrites` | `uint64`: `0` when plaintext; `1 <= val <= 2^32` when encrypted |
 | `60..67` | 8 B | `DynamicReadCompatFlags` | `uint64`: `0` in initial Format v1; any unknown bit refuses `rw` and `ro` open with `ErrUnsupportedFormat` |
-| `68..75` | 8 B | `DynamicWriteCompatFlags` | `uint64`: `0` in initial Format v1; any unknown bit allows `mode=ro` while refusing `rw` with `ErrUnsupportedFormat` |
+| `68..75` | 8 B | `DynamicWriteCompatFlags` | `uint64`: `0` in initial Format v1; any unknown bit allows `read_only=true` while refusing `rw` with `ErrUnsupportedFormat` |
 | `76..471` | 396 B | `ReservedMutable` | `[396]byte`: `0x00` on write; covered by `SlotCRC32C`; non-zero rejected on decode when no unrecognized `WriteCompatFlags`/`DynamicWriteCompatFlags` bit is set so a `v1.0` writer never silently wipes future metadata |
 | `472..511` | 40 B | `SlotAEADTail` | Plaintext: `[40]byte{0}`. Encrypted (`CipherSuite = 1`): `[Tag:16B][Nonce:12B][ZeroPad:12B]` sealing `slot[0:472]` under `pageKey` with `AAD = "GHALA01-SB-SLOT" \|\| byte(slotIdx) \|\| RawPrefix[0:256]` |
 

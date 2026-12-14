@@ -2,9 +2,9 @@ name: test-and-coverage
 
 on:
   push:
-    branches: [ main, develop ]
+    branches: [ main ]
   pull_request:
-    branches: [ main, develop ]
+    branches: [ main ]
   schedule:
     - cron: '0 6 * * *'
   workflow_call:
@@ -35,12 +35,12 @@ jobs:
           # are counted instead of reported as uncovered.
           go test -race -v -coverpkg=./... -coverprofile=coverage.out -covermode=atomic ./...
 
-      - name: Filter Out Generated Files
+      - name: Filter Out Non-Code Paths
         run: |
-          # Exclude generated code, docs, and dev-only tooling (scripts/): its
-          # remainder is side-effectful main()/browser/subprocess orchestration,
-          # which is exercised by tests but not meaningful to gate on coverage.
-          grep -v "\.pb\.go" coverage.out | grep -v "docs/" | grep -v "scripts/" > coverage.filtered.out || true
+          # Exclude docs and dev-only tooling (scripts/): its remainder is
+          # side-effectful main()/browser/subprocess orchestration, which is
+          # exercised by tests but not meaningful to gate on coverage.
+          grep -v "docs/" coverage.out | grep -v "scripts/" > coverage.filtered.out || true
 
       - name: Check Coverage Threshold
         run: |

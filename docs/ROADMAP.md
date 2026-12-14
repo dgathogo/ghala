@@ -35,7 +35,7 @@ Ghala is a pure-Go (`CGO_ENABLED=0`), zero-dependency, local-first embedded rela
    - `prql.Pipeline` lowers into a relational logical algebra (`internal/plan`) optimized via composable passes (view expansion, `side:semi`/`side:anti` & anti-join recognition, predicate pushdown, `OR`-union planning, column pruning, covering and scalar expression index selection, join ordering).
    - Physical execution (`internal/exec`) uses typed columnar `Chunk` vectors, uniform operator traits (`Children()`, `Explain()`, `Stats()`, `Rebind()`), and a configurable per-query working-memory budget (`MemoryAccount` / `WithWorkMem`, failing cleanly with `ErrMemoryLimitExceeded` rather than OOMing on large unindexed sorts, joins, or aggregations).
 6. **Native `*ghala.DB` Go API + Thin `database/sql` Adapter (`ghala`, `internal/db`, `internal/driver`):**
-   - `*ghala.DB` (`ghala.Open(path, opts...)`) is the primary public Go API with typed functional `Option`s (`WithDurability`, `WithCacheSize`, `WithWorkMem`, `WithMaxWALSize`, `WithReadOnly`, `WithFS`, `WithEncryption`, `WithCommitHook`), zero-allocation `rows.ScanStruct(&u)`, actionable lock diagnostics, and explicit instance ownership.
+   - `*ghala.DB` (`ghala.Open(path, opts...)`) is the primary public Go API with typed functional `Option`s (`WithDurability`, `WithCacheSize`, `WithWorkMem`, `WithMaxWALSize`, `WithReadOnly`, `WithFS`, `WithEncryption`, `WithTraceHooks`), zero-allocation `rows.ScanStruct(&u)`, actionable lock diagnostics, and explicit instance ownership.
    - `database/sql` interoperability sits cleanly on top via `ghala.OpenSQL` / `db.SQLDB()` / `driver.Connector`.
 
 ---
@@ -83,7 +83,7 @@ Ghala is a pure-Go (`CGO_ENABLED=0`), zero-dependency, local-first embedded rela
 - `insert`, `on conflict ... filter ...`, `update`, `delete`, `| returning { ... }`, foreign keys (`cascade`/`restrict`/`set null`), `CHECK` constraints, `ALTER TABLE` data validation/backfill, CSV bulk-load (`from_csv`/`from_text`), and batch-sorted secondary index maintenance (with `create text index` error hints when `ErrIndexKeyTooLarge` occurs on `text` columns).
 
 ### `v0.15.0` — Public `*ghala.DB`, `database/sql` Driver & Engine Cutover (`ghala`, `internal/db`, `internal/informationschema`, `internal/driver`)
-- `internal/db` and root `package ghala` (`*ghala.DB`, `WithDurability`, `WithCacheSize`, `WithWorkMem`, `WithMaxWALSize`, `WithReadOnly`, `WithFS`, `WithEncryption`, `WithCommitHook`, zero-alloc `ScanStruct`, full-page-coverage `VerifyFile`, actionable cross-process `ErrLocked` diagnostics), `internal/informationschema`, thin `internal/driver` (`database/sql` `driver.Connector`), E2E/golden migration, and `go test` differential SQLite oracle (`oracle_test.go`).
+- `internal/db` and root `package ghala` (`*ghala.DB`, `WithDurability`, `WithCacheSize`, `WithWorkMem`, `WithMaxWALSize`, `WithReadOnly`, `WithFS`, `WithEncryption`, `WithTraceHooks`, zero-alloc `(*Rows).ScanStruct`, full-page-coverage `VerifyFile`, actionable cross-process `ErrLocked` diagnostics), `internal/informationschema`, thin `internal/driver` (`database/sql` `driver.Connector`), E2E/golden migration, and `go test` differential SQLite oracle (`oracle_test.go`).
 
 ### `v0.16.0` — Views & Advanced Relational Optimizer (`internal/plan`)
 - Persisted view expansion (`create [or replace] view`), covering index-only scans (`include { ... }`), deterministic single-row scalar expression indexes (`{ location.zip }`, `{ (text.lower name) }`, `{ (json.get "$.kind" meta) }`), and `OR` index union planning.

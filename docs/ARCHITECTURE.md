@@ -26,7 +26,7 @@ cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/{s
 | `internal/stmt` | Transactional DML, `CHECK`/`UNIQUE`/`FK` enforcement, `ON CONFLICT`, `RETURNING`, CSV import, and index builds |
 | `internal/db` | Engine coordinator, `SchemaEpoch`-keyed LRU plan cache, `EXPLAIN [ANALYZE]`, sessions, canonical errors, and `VerifyDatabase` |
 | `internal/driver` | Thin `database/sql/driver` connector and DSN parser (`ghala` driver); never imports root `ghala.dev` |
-| `ghala` *(root)* | Public `*ghala.DB` API, `Open`, `OpenReaderAt`, `OpenSQL`, `(*DB).SQLDB`, `Option`s, `ScanStruct`, `VerifyFile`, and sentinel errors |
+| `ghala` *(root)* | Public `*ghala.DB` API, `Open`, `OpenReaderAt`, `OpenSQL`, `(*DB).SQLDB`, `Option`s, `(*Rows).ScanStruct`, `VerifyFile`, and sentinel errors |
 | `internal/csvread`, `internal/jsonb`, `internal/telemetry` | Stdlib-only leaf packages for CSV parsing, binary JSONB codecs, and atomic engine metrics |
 | `internal/fts`, `internal/ftsindex` | Text tokenizers, BM25F scoring, and paged full-text index primitives |
 | `cmd/ghala` | Zero-internal-import CLI and interactive REPL importing only `$gostd` and root `ghala.dev` |
@@ -41,10 +41,10 @@ cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/{s
 ## Concurrency, transactions & durability
 
 - **SWMR MVCC WAL.** Unlimited non-blocking `ReadTx` snapshots (`BeginRead`/`View` and `sql.TxOptions{ReadOnly: true}`) read consistent `(snapshotLSN, SuperblockMeta, *Catalog)` snapshots concurrently with a single serialized `WriteTx`.
-- **Group commit (`Update`).** Autocommit writes and `DB.Update` callbacks batch onto a leader-owned `(WriteTx, *catalog.WriteCatalog)` with per-writer `(Savepoint, wcat.Savepoint)` isolation, publishing committed catalog snapshots and `CommitHook` via `OnCommit` immediately after `wal.Sync` succeeds.
+- **Group commit (`Update`).** Autocommit writes and `DB.Update` callbacks batch onto a leader-owned `(WriteTx, *catalog.WriteCatalog)` with per-writer `(Savepoint, wcat.Savepoint)` isolation, publishing committed catalog snapshots and `TraceHooks.OnCommit` callbacks immediately after `wal.Sync` succeeds.
 - **Configurable durability.** `WithDurability` (DSN `durability=`) selects `DurabilityProcessCrash` (default), `DurabilityOSCrash` (`SyncOS`), or `DurabilityPowerLoss` (`SyncFull` / `F_FULLFSYNC`).
 - **Checkpointing & freelist.** `CheckpointPassive` flushes frames with `LSN <= min(latestCommittedLSN, oldestActiveReaderLSN)` after a `SyncFull` barrier; `CheckpointRestart` drains active readers and rotates the ping-pong WAL generation. Freed pages are persisted to the on-disk freelist and promoted for allocation reuse once `oldestActiveReaderLSN >= freeCommitLSN`.
-- **Read-only opens.** `WithReadOnly(true)` (DSN `mode=ro`), `OpenReaderAt`, and `WithEmbedFS` acquire a shared advisory lock (where applicable) and perform zero disk writes, reading committed WAL frames in memory.
+- **Read-only opens.** `WithReadOnly(true)` (DSN `read_only=true`), `OpenReaderAt`, and `WithFS` acquire a shared advisory lock (where applicable) and perform zero disk writes, reading committed WAL frames in memory.
 
 ## Storage & on-disk format
 

@@ -13,7 +13,7 @@ set -euo pipefail
 #       --fail-fast      Stop immediately on the first failing target
 #   -h, --help           Show this help
 #
-# Positional arguments [fuzztime] [filter] are supported for backward compatibility.
+# Optional positional [fuzztime] [filter] arguments are also accepted.
 # Newly discovered crashers are written to testdata/fuzz/<Target>/ and should
 # be inspected and committed alongside their fix.
 

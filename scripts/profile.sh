@@ -4,11 +4,11 @@ set -euo pipefail
 # Usage: ./scripts/profile.sh [options] [package...]
 # Examples:
 #   ./scripts/profile.sh catalog                  (profiles & opens dashboard by default)
-#   ./scripts/profile.sh internal/storage         (profiles & opens dashboard by default)
+#   ./scripts/profile.sh internal/pager           (profiles & opens dashboard by default)
 #   ./scripts/profile.sh catalog --no-open        (profiles only, headless/CI)
-#   ./scripts/profile.sh --out perf/run1 catalog storage
+#   ./scripts/profile.sh --out perf/run1 catalog btree
 #   ./scripts/profile.sh --all --out perf/all --no-open
-#   ./scripts/profile.sh --out perf/run1 --suffix base catalog storage
+#   ./scripts/profile.sh --out perf/run1 --suffix base catalog btree
 #   ./scripts/profile.sh --bench BenchmarkInsert --duration 10s catalog
 #   ./scripts/profile.sh profile-20260920-140405  (re-opens dashboard for existing profile)
 
@@ -48,8 +48,8 @@ Output layout:
 
 Examples:
   ./scripts/profile.sh catalog
-  ./scripts/profile.sh --out perf/run1 catalog storage
-  ./scripts/profile.sh --out perf/run1 --suffix base catalog storage
+  ./scripts/profile.sh --out perf/run1 catalog btree
+  ./scripts/profile.sh --out perf/run1 --suffix base catalog btree
   ./scripts/profile.sh --all --out perf/all --no-open
   ./scripts/profile.sh --bench BenchmarkInsert --duration 10s catalog
   ./scripts/profile.sh profile-20260920-140405   # re-open an existing profile
@@ -225,7 +225,7 @@ normalize_pkg() {
     else
         pkg="$raw"
     fi
-    if [[ "$pkg" != /* && "$pkg" != .* && "$pkg" != github.com/* ]]; then
+    if [[ "$pkg" != /* && "$pkg" != .* && "$pkg" != ghala.dev* ]]; then
         pkg="./$pkg"
     fi
     printf '%s' "$pkg"
