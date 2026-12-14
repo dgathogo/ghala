@@ -14,7 +14,6 @@ import (
 )
 
 func TestCLI_HardeningSignalsKeysAndReadOnlyDefaults(t *testing.T) {
-	t.Setenv("GHALA_KEY_HEX", "")
 	dir := t.TempDir()
 
 	// 1. Pre-canceled context cancels non-REPL subcommands cleanly.
@@ -38,17 +37,21 @@ func TestCLI_HardeningSignalsKeysAndReadOnlyDefaults(t *testing.T) {
 	}
 
 	// 2. Encryption key sources: raw 32B --key-file (leading space + trailing LF),
-	//    hex --key-file with newline, GHALA_KEY_HEX, --key-stdin, and conflict rejection.
+	//    hex --key-file with newline, --key-stdin, and rejection of legacy --key-hex / GHALA_KEY_HEX.
 	rawKey := bytes.Repeat([]byte{0x4b}, 32)
 	rawKey[0] = 0x20  // leading ASCII space
 	rawKey[31] = 0x0a // trailing LF
 	rawKeyHex := hex.EncodeToString(rawKey)
 
+	rawKeyFile := filepath.Join(dir, "raw.key")
+	if err := os.WriteFile(rawKeyFile, rawKey, 0o600); err != nil {
+		t.Fatalf("write raw key file: %v", err)
+	}
 	encDB := filepath.Join(dir, "enc.ghala")
 	var out, errBuf bytes.Buffer
 	if code := run(
 		[]string{
-			"exec", "--db", encDB, "--key-hex", rawKeyHex,
+			"exec", "--db", encDB, "--key-file", rawKeyFile,
 			`create table secrets { id = int primary_key, v = text }; insert secrets [{ id = 7, v = "ok" }];`,
 		},
 		strings.NewReader(""), &out, &errBuf,
@@ -56,10 +59,6 @@ func TestCLI_HardeningSignalsKeysAndReadOnlyDefaults(t *testing.T) {
 		t.Fatalf("create encrypted db failed (%d): %s", code, errBuf.String())
 	}
 
-	rawKeyFile := filepath.Join(dir, "raw.key")
-	if err := os.WriteFile(rawKeyFile, rawKey, 0o600); err != nil {
-		t.Fatalf("write raw key file: %v", err)
-	}
 	out.Reset()
 	errBuf.Reset()
 	if code := run(
@@ -108,21 +107,22 @@ func TestCLI_HardeningSignalsKeysAndReadOnlyDefaults(t *testing.T) {
 		t.Fatal("expected non-zero exit for oversized key file")
 	}
 
-	// GHALA_KEY_HEX environment variable fallback + conflict check.
-	t.Run("env_and_stdin_keys", func(t *testing.T) {
+	// GHALA_KEY_HEX environment variable must NOT supply keys anymore.
+	t.Run("env_key_ignored_and_stdin_keys", func(t *testing.T) {
 		t.Setenv("GHALA_KEY_HEX", rawKeyHex)
 		var eOut, eErr bytes.Buffer
 		if code := run(
 			[]string{"query", "--db", encDB, `from secrets | select { v }`},
 			strings.NewReader(""), &eOut, &eErr,
-		); code != 0 || !strings.Contains(eOut.String(), "ok") {
-			t.Fatalf("query via GHALA_KEY_HEX = (%d, out=%q, err=%s)", code, eOut.String(), eErr.String())
-		}
-		if code := run(
-			[]string{"query", "--db", encDB, "--key-file", rawKeyFile, `from secrets`},
-			strings.NewReader(""), &eOut, &eErr,
 		); code == 0 {
-			t.Fatal("expected conflict error for --key-file + GHALA_KEY_HEX")
+			t.Fatal("expected keyless query to fail even when GHALA_KEY_HEX is set")
+		}
+		// --key-file succeeds cleanly without conflicting with GHALA_KEY_HEX.
+		if code := run(
+			[]string{"query", "--db", encDB, "--key-file", rawKeyFile, `from secrets | select { v }`},
+			strings.NewReader(""), &eOut, &eErr,
+		); code != 0 || !strings.Contains(eOut.String(), "ok") {
+			t.Fatalf("query --key-file failed (%d): %s", code, eErr.String())
 		}
 	})
 
@@ -150,10 +150,10 @@ func TestCLI_HardeningSignalsKeysAndReadOnlyDefaults(t *testing.T) {
 		t.Fatalf("import-csv file + --key-stdin = (%d, err=%s)", code, errBuf.String())
 	}
 
-	// Conflict & stdin-collision errors.
+	// Conflict, removed-flag, & stdin-collision errors.
 	for _, badArgs := range [][]string{
-		{"query", "--db", encDB, "--key-hex", rawKeyHex, "--key-file", rawKeyFile, `from secrets`},
-		{"query", "--db", encDB, "--key-hex", rawKeyHex, "--key-stdin", `from secrets`},
+		{"query", "--db", encDB, "--key-hex", rawKeyHex, `from secrets`},
+		{"query", "--db", encDB, "--key-file", rawKeyFile, "--key-stdin", `from secrets`},
 		{"query", "--db", encDB, "--key-stdin"},
 		{"exec", "--db", encDB, "--key-stdin"},
 		{"explain", "--db", encDB, "--key-stdin"},
@@ -163,7 +163,7 @@ func TestCLI_HardeningSignalsKeysAndReadOnlyDefaults(t *testing.T) {
 		{"import-csv", "--db", encDB, "--table", "t", "--key-stdin", "-"},
 		{"repl", "--db", encDB, "--key-stdin"},
 		{"query", "--db", encDB, "--key-file", "", `from secrets`},
-		{"query", "--db", encDB, "--key-hex", "", `from secrets`},
+		{"query", "--db", encDB, "--disable-auto-checkpoint", `from secrets`},
 	} {
 		out.Reset()
 		errBuf.Reset()
@@ -251,7 +251,7 @@ func TestCLI_HardeningSignalsKeysAndReadOnlyDefaults(t *testing.T) {
 		}
 	}
 
-	// 4. --busy-timeout and --key-hex help text clarity.
+	// 4. --busy-timeout help text clarity and removal of legacy flags.
 	out.Reset()
 	errBuf.Reset()
 	_ = run([]string{"query", "--help"}, strings.NewReader(""), &out, &errBuf)
@@ -259,7 +259,7 @@ func TestCLI_HardeningSignalsKeysAndReadOnlyDefaults(t *testing.T) {
 	if !strings.Contains(helpText, "default 5s; explicit 0 disables wait") {
 		t.Fatalf("help missing accurate busy-timeout default description: %s", helpText)
 	}
-	if !strings.Contains(helpText, "legacy") {
-		t.Fatalf("help missing legacy note for --key-hex: %s", helpText)
+	if strings.Contains(helpText, "--key-hex") || strings.Contains(helpText, "--disable-auto-checkpoint") {
+		t.Fatalf("help should not advertise removed flags: %s", helpText)
 	}
 }

@@ -24,7 +24,6 @@ Subcommands:
 
 Flags:
   --db <path>        database file path
-  --key-hex <hex>    64-hex-character AES-256-GCM encryption key
   --key-file <path>  path to encryption key file
   --key-stdin        read 64-hex-character encryption key line from stdin
   --raw-base         ignore active <db>.vacuum-tmp image and inspect <db> directly
@@ -56,7 +55,6 @@ func runInspect(args []string, stdin io.Reader, stdout, stderr io.Writer) error 
 	var pageIDSet bool
 
 	fs.StringVar(&cf.dbPath, "db", "", "database file path")
-	fs.StringVar(&cf.keyHex, "key-hex", "", "64-hex-character AES-256-GCM encryption key")
 	fs.StringVar(&cf.keyFile, "key-file", "", "path to encryption key file")
 	fs.BoolVar(&cf.keyStdin, "key-stdin", false, "read 64-hex-character encryption key line from stdin")
 	fs.StringVar(&cf.format, "format", "text", "output format: text, json, jsonl")

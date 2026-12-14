@@ -112,7 +112,6 @@ func runDoctor(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 
 	fs.StringVar(&df.common.dbPath, "db", "", "database file path")
 	fs.StringVar(&df.common.socketPath, "socket", "", "Unix domain socket path for live diagnostics")
-	fs.StringVar(&df.common.keyHex, "key-hex", "", "64-hex-character AES-256-GCM encryption key")
 	fs.StringVar(&df.common.keyFile, "key-file", "", "path to encryption key file")
 	fs.BoolVar(&df.common.keyStdin, "key-stdin", false, "read 64-hex-character encryption key line from stdin")
 	fs.StringVar(&df.outPath, "out", "", "output file path (written with 0600 permissions; defaults to stdout)")

@@ -75,7 +75,7 @@ func TestREPL_InterruptCancelsQueryWithoutExiting(t *testing.T) {
 	intrCh <- struct{}{} // Pre-signal interrupt for the next active query context.
 
 	var out, errBuf bytes.Buffer
-	err := runREPLLoop(
+	err := runREPLLoopWithOptions(
 		context.Background(),
 		dbPath,
 		nil,
@@ -84,9 +84,11 @@ func TestREPL_InterruptCancelsQueryWithoutExiting(t *testing.T) {
 		&out,
 		&errBuf,
 		intrCh,
+		nil,
+		false,
 	)
 	if err != nil {
-		t.Fatalf("runREPLLoop err = %v, stderr=%s", err, errBuf.String())
+		t.Fatalf("runREPLLoopWithOptions err = %v, stderr=%s", err, errBuf.String())
 	}
 	if !strings.Contains(errBuf.String(), "canceled") && !strings.Contains(errBuf.String(), "interrupted") {
 		t.Fatalf("expected cancellation notice on stderr, got: %q", errBuf.String())

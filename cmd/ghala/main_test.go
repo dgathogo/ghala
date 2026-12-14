@@ -114,8 +114,11 @@ func TestResolveCLIVersion(t *testing.T) {
 func TestCLI_BatchWorkflowAndStreamingFormats(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "cli.ghala")
-	keyHex := hex.EncodeToString(bytes.Repeat([]byte{0x42}, 32))
-	baseFlags := []string{"--db", dbPath, "--key-hex", keyHex}
+	keyFile := filepath.Join(dir, "cli.key")
+	if err := os.WriteFile(keyFile, []byte(hex.EncodeToString(bytes.Repeat([]byte{0x42}, 32))), 0o600); err != nil {
+		t.Fatalf("write key file: %v", err)
+	}
+	baseFlags := []string{"--db", dbPath, "--key-file", keyFile}
 
 	// 1. exec creates schema & seeds diverse rows (including > 150 rows for multi-batch streaming).
 	seed := `
@@ -258,7 +261,7 @@ func TestCLI_BatchWorkflowAndStreamingFormats(t *testing.T) {
 	if code := run(bkpArgs, strings.NewReader(""), &out, &errBuf); code != 0 {
 		t.Fatalf("backup failed (%d): %s", code, errBuf.String())
 	}
-	verifyBkpArgs := []string{"verify", "--db", bkpPath, "--key-hex", keyHex}
+	verifyBkpArgs := []string{"verify", "--db", bkpPath, "--key-file", keyFile}
 	if code := run(verifyBkpArgs, strings.NewReader(""), &out, &errBuf); code != 0 {
 		t.Fatalf("verify backup failed (%d): %s", code, errBuf.String())
 	}
@@ -278,7 +281,7 @@ func TestCLI_BatchWorkflowAndStreamingFormats(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	if code := run(
-		[]string{"restore", "--db", restoredDB, "--key-hex", keyHex},
+		[]string{"restore", "--db", restoredDB, "--key-file", keyFile},
 		strings.NewReader(dumpScript),
 		&out,
 		&errBuf,
@@ -294,7 +297,7 @@ func TestCLI_BatchWorkflowAndStreamingFormats(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	if code := run(
-		[]string{"import-csv", "--db", restoredDB, "--key-hex", keyHex, "--table", "people", csvPath},
+		[]string{"import-csv", "--db", restoredDB, "--key-file", keyFile, "--table", "people", csvPath},
 		strings.NewReader(""),
 		&out,
 		&errBuf,
@@ -304,7 +307,7 @@ func TestCLI_BatchWorkflowAndStreamingFormats(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	if code := run(
-		[]string{"query", "--db", restoredDB, "--key-hex", keyHex, "--format", "json", `from people | sort id`},
+		[]string{"query", "--db", restoredDB, "--key-file", keyFile, "--format", "json", `from people | sort id`},
 		strings.NewReader(""),
 		&out,
 		&errBuf,
@@ -320,7 +323,7 @@ func TestCLI_BatchWorkflowAndStreamingFormats(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	if code := run(
-		[]string{"import-csv", "--db", restoredDB, "--key-hex", keyHex, "--table", "raw_logs", "--no-header", rawCSV},
+		[]string{"import-csv", "--db", restoredDB, "--key-file", keyFile, "--table", "raw_logs", "--no-header", rawCSV},
 		strings.NewReader(""),
 		&out,
 		&errBuf,
@@ -330,7 +333,7 @@ func TestCLI_BatchWorkflowAndStreamingFormats(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	if code := run(
-		[]string{"query", "--db", restoredDB, "--key-hex", keyHex, "--format", "jsonl", `from raw_logs | sort col_1`},
+		[]string{"query", "--db", restoredDB, "--key-file", keyFile, "--format", "jsonl", `from raw_logs | sort col_1`},
 		strings.NewReader(""),
 		&out,
 		&errBuf,
@@ -340,11 +343,11 @@ func TestCLI_BatchWorkflowAndStreamingFormats(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	if code := run(
-		[]string{"verify", "--db", restoredDB, "--key-hex", keyHex, "--format", "json"},
+		[]string{"verify", "--db", restoredDB, "--key-file", keyFile, "--format", "json"},
 		strings.NewReader(""),
 		&out,
 		&errBuf,
-	); code != 0 || !strings.Contains(out.String(), `"verified":true`) {
+	); code != 0 || !strings.Contains(out.String(), `"verified": true`) || !strings.Contains(out.String(), "\n  ") {
 		t.Fatalf("verify json code=%d err=%s out=%s", code, errBuf.String(), out.String())
 	}
 }
@@ -395,20 +398,41 @@ func TestCLI_ReviewEdgeCases(t *testing.T) {
 		t.Fatalf("dup col / NaN json failed code=%d err=%s out=%s", code, errBuf.String(), out.String())
 	}
 
-	// Reject invalid formats before opening DB, and reject negative flags.
+	// Reject invalid formats and removed legacy flags cleanly.
 	for _, args := range [][]string{
 		{"exec", "--db", dbPath, "--format", "csv", `from items`},
+		{"exec", "--db", dbPath, "--format", "table", `from items`},
 		{"stats", "--db", dbPath, "--format", "xml"},
+		{"stats", "--db", dbPath, "--format", "table"},
 		{"verify", "--db", dbPath, "--format", "csv"},
+		{"verify", "--db", dbPath, "--format", "table"},
 		{"query", "--db", dbPath, "--cache-size", "-1", `from items`},
 		{"query", "--db", dbPath, "--busy-timeout", "-1s", `from items`},
-		{"query", "--db", dbPath, "--auto-checkpoint", "0", "--disable-auto-checkpoint=false", `from items`},
+		{"query", "--db", dbPath, "--disable-auto-checkpoint", `from items`},
+		{"query", "--db", dbPath, "--key-hex", strings.Repeat("aa", 32), `from items`},
 	} {
 		out.Reset()
 		errBuf.Reset()
 		if code := run(args, strings.NewReader(""), &out, &errBuf); code == 0 {
 			t.Fatalf("expected non-zero exit for %v", args)
 		}
+	}
+	// exec --format text & --format json (2-space indented).
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"exec", "--db", dbPath, "--format", "text", `insert items [{ id = 99, x = 1.0, name = "txt" }]`},
+		strings.NewReader(""), &out, &errBuf,
+	); code != 0 || !strings.Contains(out.String(), "rows_affected=1") {
+		t.Fatalf("exec --format text = (%d, out=%q, err=%s)", code, out.String(), errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"exec", "--db", dbPath, "--format", "json", `insert items [{ id = 100, x = 2.0, name = "js" }]`},
+		strings.NewReader(""), &out, &errBuf,
+	); code != 0 || !strings.Contains(out.String(), `"rows_affected": 1`) || !strings.Contains(out.String(), "\n  ") {
+		t.Fatalf("exec --format json = (%d, out=%q, err=%s)", code, out.String(), errBuf.String())
 	}
 	out.Reset()
 	errBuf.Reset()
@@ -572,7 +596,14 @@ func TestCLI_StatsTextAndJSONExpanded(t *testing.T) {
 		t.Fatalf("stats json failed (%d): %s", code, errBuf.String())
 	}
 	js := out.String()
-	for _, want := range []string{`"wal_frames_written"`, `"wal_frames_replayed"`} {
+	for _, want := range []string{
+		`"plan_cache_hits"`,
+		`"plan_cache_misses"`,
+		`"plan_cache_entries"`,
+		`"kind"`,
+		`"wal_frames_written"`,
+		`"wal_frames_replayed"`,
+	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("stats json output missing %q:\n%s", want, js)
 		}
@@ -619,7 +650,7 @@ func TestCLI_StatsTablesTextJSONAndNoToast(t *testing.T) {
 		t.Fatalf("stats --tables json failed (%d): %s", code, errBuf.String())
 	}
 	js := out.String()
-	for _, want := range []string{`"storage"`, `"object_name"`, `"docs:toast"`} {
+	for _, want := range []string{`"storage"`, `"object_name"`, `"has_tree_metrics"`, `"docs:toast"`} {
 		if !strings.Contains(js, want) {
 			t.Errorf("stats --tables json missing %q:\n%s", want, js)
 		}
@@ -704,5 +735,14 @@ func TestCLI_ExplainJSONAndText(t *testing.T) {
 		!strings.Contains(jsonl, `"analyze":false`) ||
 		strings.Contains(jsonl, `"stats":`) {
 		t.Fatalf("unexpected explain jsonl output:\n%s", out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"explain", "--db", dbPath, "--format", "text", `from items`},
+		strings.NewReader(""), &out, &errBuf,
+	); code != 0 || strings.TrimSpace(out.String()) == "" {
+		t.Fatalf("explain --format text failed (%d): out=%q err=%s", code, out.String(), errBuf.String())
 	}
 }

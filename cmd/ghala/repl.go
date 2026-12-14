@@ -77,18 +77,6 @@ type replState struct {
 	interactive bool
 }
 
-func runREPLLoop(
-	ctx context.Context,
-	dbPath string,
-	opts []ghala.Option,
-	initialFormat string,
-	stdin io.Reader,
-	stdout, stderr io.Writer,
-	notifyCh <-chan struct{},
-) error {
-	return runREPLLoopWithOptions(ctx, dbPath, opts, initialFormat, stdin, stdout, stderr, notifyCh, nil, false)
-}
-
 func runREPLLoopWithOptions(
 	ctx context.Context,
 	dbPath string,

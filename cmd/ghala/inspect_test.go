@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/hex"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -91,14 +92,17 @@ func TestCLI_InspectSubcommands(t *testing.T) {
 		t.Fatalf("expected page 0 rejection pointing to inspect header, code=%d err=%s", code, errBuf.String())
 	}
 
-	// Encrypted DB with --key-hex and without key + ErrLocked guidance.
+	// Encrypted DB with --key-file and without key + ErrLocked guidance.
 	encPath := filepath.Join(dir, "enc.ghala")
 	key := bytes.Repeat([]byte{0x42}, 32)
-	keyHex := hex.EncodeToString(key)
+	keyFile := filepath.Join(dir, "inspect.key")
+	if err := os.WriteFile(keyFile, []byte(hex.EncodeToString(key)), 0o600); err != nil {
+		t.Fatalf("write key file: %v", err)
+	}
 	out.Reset()
 	errBuf.Reset()
 	if code := run(
-		[]string{"exec", "--db", encPath, "--key-hex", keyHex, `create table t { id = int primary_key }`},
+		[]string{"exec", "--db", encPath, "--key-file", keyFile, `create table t { id = int primary_key }`},
 		strings.NewReader(""), &out, &errBuf,
 	); code != 0 {
 		t.Fatalf("enc exec failed (%d): %s", code, errBuf.String())
@@ -116,7 +120,7 @@ func TestCLI_InspectSubcommands(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	if code := run(
-		[]string{"inspect", "freelist", "--db", encPath, "--key-hex", keyHex},
+		[]string{"inspect", "freelist", "--db", encPath, "--key-file", keyFile},
 		strings.NewReader(""), &out, &errBuf,
 	); code != 0 {
 		t.Fatalf("enc keyed freelist inspect failed (%d): %s", code, errBuf.String())

@@ -169,11 +169,18 @@ func TestCLI_DoctorBundlesAndRedaction(t *testing.T) {
 		}
 
 		// Wrong key doctor preserves partial Page 0 header prefix alongside ErrInvalidKey.
-		wrongKeyHex := hex.EncodeToString(bytes.Repeat([]byte{0x99}, 32))
+		wrongKeyFile := filepath.Join(t.TempDir(), "wrong.key")
+		if err := os.WriteFile(
+			wrongKeyFile,
+			[]byte(hex.EncodeToString(bytes.Repeat([]byte{0x99}, 32))),
+			0o600,
+		); err != nil {
+			t.Fatalf("write wrong key file: %v", err)
+		}
 		out.Reset()
 		errBuf.Reset()
 		if code := run(
-			[]string{"doctor", "--db", encPath, "--key-hex", wrongKeyHex},
+			[]string{"doctor", "--db", encPath, "--key-file", wrongKeyFile},
 			strings.NewReader(""), &out, &errBuf,
 		); code != 0 {
 			t.Fatalf("wrong-key doctor failed (%d): %s", code, errBuf.String())

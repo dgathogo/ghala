@@ -33,30 +33,28 @@ var version = ""
 
 var (
 	queryFormats  = []string{"table", "csv", "json", "jsonl"}
-	recordFormats = []string{"table", "json", "jsonl"}
+	recordFormats = []string{"text", "json", "jsonl"}
 )
 
 type commonFlags struct {
-	dbPath                string
-	socketPath            string
-	keyHex                string
-	keyFile               string
-	keyStdin              bool
-	readOnly              bool
-	defaultReadOnly       bool
-	noCreate              bool
-	durability            string
-	busyTimeout           time.Duration
-	cacheSize             int64
-	workMem               string
-	maxWALSize            int64
-	maxValueBytes         int64
-	autoCheckpoint        int64
-	disableAutoCheckpoint bool
-	reservedBytes         int
-	planCacheSize         int
-	format                string
-	allowedFormats        []string
+	dbPath          string
+	socketPath      string
+	keyFile         string
+	keyStdin        bool
+	readOnly        bool
+	defaultReadOnly bool
+	noCreate        bool
+	durability      string
+	busyTimeout     time.Duration
+	cacheSize       int64
+	workMem         string
+	maxWALSize      int64
+	maxValueBytes   int64
+	autoCheckpoint  int64
+	reservedBytes   int
+	planCacheSize   int
+	format          string
+	allowedFormats  []string
 }
 
 func main() {
@@ -230,12 +228,6 @@ func newFlagSet(
 	}
 	fs.StringVar(&cf.dbPath, "db", "", "database file path or :memory:")
 	fs.StringVar(
-		&cf.keyHex,
-		"key-hex",
-		"",
-		"64-hex-character AES-256-GCM encryption key (legacy; visible to local process listings)",
-	)
-	fs.StringVar(
 		&cf.keyFile,
 		"key-file",
 		"",
@@ -250,8 +242,7 @@ func newFlagSet(
 	fs.StringVar(&cf.workMem, "work-mem", "", `per-query working memory limit in bytes or "unlimited"`)
 	fs.Int64Var(&cf.maxWALSize, "max-wal-size", 0, "maximum WAL size in bytes before backpressure")
 	fs.Int64Var(&cf.maxValueBytes, "max-value-bytes", 0, "maximum TOASTed value size in bytes")
-	fs.Int64Var(&cf.autoCheckpoint, "auto-checkpoint", 0, "WAL page threshold triggering auto-checkpoint")
-	fs.BoolVar(&cf.disableAutoCheckpoint, "disable-auto-checkpoint", false, "disable automatic WAL checkpointing")
+	fs.Int64Var(&cf.autoCheckpoint, "auto-checkpoint", 0, "WAL page threshold triggering auto-checkpoint (0 disables)")
 	fs.IntVar(&cf.reservedBytes, "reserved-bytes", 0, "per-page reserved byte count")
 	fs.IntVar(&cf.planCacheSize, "plan-cache-size", 0, "compiled query plan cache capacity (0 disables)")
 	if len(allowedFormats) > 0 {
@@ -269,7 +260,6 @@ func validateSocketOnlyFlags(cf *commonFlags, setFlags map[string]bool) error {
 		return errors.New("cannot combine --db and --socket")
 	}
 	disallowed := []string{
-		"key-hex",
 		"key-file",
 		"key-stdin",
 		"read-only",
@@ -281,7 +271,6 @@ func validateSocketOnlyFlags(cf *commonFlags, setFlags map[string]bool) error {
 		"max-wal-size",
 		"max-value-bytes",
 		"auto-checkpoint",
-		"disable-auto-checkpoint",
 		"reserved-bytes",
 		"plan-cache-size",
 	}
@@ -395,21 +384,14 @@ func resolveRawEncryptionKey(
 	if setFlags["key-file"] && strings.TrimSpace(cf.keyFile) == "" {
 		return nil, false, errors.New("--key-file requires a non-empty file path")
 	}
-	if setFlags["key-hex"] && strings.TrimSpace(cf.keyHex) == "" {
-		return nil, false, errors.New("--key-hex must be 64 hexadecimal characters (32 bytes)")
-	}
-	envKeyHex := os.Getenv("GHALA_KEY_HEX")
-	hasEnvKey := strings.TrimSpace(envKeyHex) != ""
 	sources := 0
-	for _, set := range []bool{setFlags["key-hex"], setFlags["key-file"], cf.keyStdin, hasEnvKey} {
+	for _, set := range []bool{setFlags["key-file"], cf.keyStdin} {
 		if set {
 			sources++
 		}
 	}
 	if sources > 1 {
-		return nil, false, errors.New(
-			"specify at most one encryption key source (--key-file, --key-stdin, GHALA_KEY_HEX, or --key-hex)",
-		)
+		return nil, false, errors.New("specify at most one encryption key source (--key-file or --key-stdin)")
 	}
 	if sources == 0 {
 		return nil, false, nil
@@ -442,36 +424,22 @@ func resolveRawEncryptionKey(
 		return key, true, nil
 	}
 
-	if cf.keyStdin {
-		if stdinConsumed {
-			return nil, false, errors.New("--key-stdin cannot be used when command input is also read from stdin")
-		}
-		if stdin == nil {
-			return nil, false, errors.New("no stdin reader provided for --key-stdin")
-		}
-		br := bufio.NewReader(io.LimitReader(stdin, maxCLIKeyBytes+1))
-		line, err := br.ReadBytes('\n')
-		defer clear(line)
-		if err != nil && !errors.Is(err, io.EOF) {
-			return nil, false, err
-		}
-		if len(line) > maxCLIKeyBytes {
-			return nil, false, errors.New("--key-stdin line exceeds maximum length")
-		}
-		key, err := decodeHexKeyBytes(line, "--key-stdin")
-		return key, err == nil, err
+	if stdinConsumed {
+		return nil, false, errors.New("--key-stdin cannot be used when command input is also read from stdin")
 	}
-
-	if hasEnvKey {
-		raw := []byte(envKeyHex)
-		defer clear(raw)
-		key, err := decodeHexKeyBytes(raw, "GHALA_KEY_HEX")
-		return key, err == nil, err
+	if stdin == nil {
+		return nil, false, errors.New("no stdin reader provided for --key-stdin")
 	}
-
-	raw := []byte(cf.keyHex)
-	defer clear(raw)
-	key, err := decodeHexKeyBytes(raw, "--key-hex")
+	br := bufio.NewReader(io.LimitReader(stdin, maxCLIKeyBytes+1))
+	line, err := br.ReadBytes('\n')
+	defer clear(line)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, false, err
+	}
+	if len(line) > maxCLIKeyBytes {
+		return nil, false, errors.New("--key-stdin line exceeds maximum length")
+	}
+	key, err := decodeHexKeyBytes(line, "--key-stdin")
 	return key, err == nil, err
 }
 
@@ -546,20 +514,7 @@ func buildNumericOptions(cf *commonFlags, setFlags map[string]bool) ([]ghala.Opt
 		if cf.autoCheckpoint < 0 || cf.autoCheckpoint > math.MaxUint32 {
 			return nil, fmt.Errorf("invalid --auto-checkpoint %d", cf.autoCheckpoint)
 		}
-		if setFlags["disable-auto-checkpoint"] {
-			if (cf.autoCheckpoint == 0 && !cf.disableAutoCheckpoint) ||
-				(cf.autoCheckpoint > 0 && cf.disableAutoCheckpoint) {
-				return nil, fmt.Errorf(
-					"conflicting --auto-checkpoint=%d and --disable-auto-checkpoint=%v",
-					cf.autoCheckpoint,
-					cf.disableAutoCheckpoint,
-				)
-			}
-		}
 		opts = append(opts, ghala.WithAutoCheckpoint(uint32(cf.autoCheckpoint)))
-	}
-	if setFlags["disable-auto-checkpoint"] && cf.disableAutoCheckpoint {
-		opts = append(opts, ghala.WithAutoCheckpoint(0))
 	}
 	if setFlags["reserved-bytes"] {
 		if cf.reservedBytes < 0 || cf.reservedBytes > math.MaxUint16 {
@@ -623,7 +578,13 @@ func runExec(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			RowsAffected int64 `json:"rows_affected"`
 			LastInsertID int64 `json:"last_insert_id"`
 		}{res.RowsAffected, res.LastInsertID}
-		b, merr := json.Marshal(out)
+		var b []byte
+		var merr error
+		if cf.format == "json" {
+			b, merr = json.Marshal(out, jsontext.WithIndent("  "))
+		} else {
+			b, merr = json.Marshal(out)
+		}
 		if merr != nil {
 			return merr
 		}
@@ -739,31 +700,11 @@ func runExplain(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	}
 	defer func() { _ = db.Close() }()
 
-	if cf.format == "json" || cf.format == "jsonl" {
-		rep, err := db.Explain(ctx, queryText, ghala.WithExplainAnalyze(analyze))
-		if err != nil {
-			return err
-		}
-		return writeExplainReport(rep, cf.format, stdout)
-	}
-
-	prepared := prepareExplainQuery(queryText, analyze)
-	rows, err := db.Query(ctx, prepared)
+	rep, err := db.Explain(ctx, queryText, ghala.WithExplainAnalyze(analyze))
 	if err != nil {
 		return err
 	}
-	defer func() { _ = rows.Close() }()
-
-	for rows.Next() {
-		var plan string
-		if err := rows.Scan(&plan); err != nil {
-			return err
-		}
-		if _, err := fmt.Fprintln(stdout, plan); err != nil {
-			return err
-		}
-	}
-	return rows.Err()
+	return writeExplainReport(rep, cf.format, stdout)
 }
 
 func runSchema(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -785,8 +726,8 @@ func runSchema(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 }
 
 type statsJSON struct {
-	PlanCacheHits    uint64               `json:"cache_hits"`
-	PlanCacheMisses  uint64               `json:"cache_misses"`
+	PlanCacheHits    uint64               `json:"plan_cache_hits"`
+	PlanCacheMisses  uint64               `json:"plan_cache_misses"`
 	PlanCacheEntries int                  `json:"plan_cache_entries"`
 	Pager            pagerStatsJSON       `json:"pager"`
 	Telemetry        []metricJSON         `json:"telemetry,omitempty"`
@@ -794,16 +735,17 @@ type statsJSON struct {
 }
 
 type storageObjectJSON struct {
-	ObjectName    string   `json:"object_name"`
-	TableName     string   `json:"table_name"`
-	Kind          string   `json:"kind"`
-	RootPageID    *uint32  `json:"root_page_id"`
-	PageCount     int      `json:"page_count"`
-	LeafPages     *int     `json:"leaf_pages"`
-	InteriorPages *int     `json:"interior_pages"`
-	TreeHeight    *int     `json:"tree_height"`
-	ApproxFillPct *float64 `json:"approx_fill_pct"`
-	Bytes         int64    `json:"bytes"`
+	ObjectName     string   `json:"object_name"`
+	TableName      string   `json:"table_name"`
+	Kind           string   `json:"kind"`
+	RootPageID     *uint32  `json:"root_page_id"`
+	PageCount      int      `json:"page_count"`
+	LeafPages      *int     `json:"leaf_pages"`
+	InteriorPages  *int     `json:"interior_pages"`
+	TreeHeight     *int     `json:"tree_height"`
+	ApproxFillPct  *float64 `json:"approx_fill_pct"`
+	HasTreeMetrics bool     `json:"has_tree_metrics"`
+	Bytes          int64    `json:"bytes"`
 }
 
 type pagerStatsJSON struct {
@@ -829,6 +771,7 @@ type pagerStatsJSON struct {
 type metricJSON struct {
 	Name  string `json:"name"`
 	Value int64  `json:"value"`
+	Kind  string `json:"kind"`
 }
 
 func runStats(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -951,11 +894,12 @@ func buildStorageObjectsJSON(tableStats []ghala.StorageObjectStats) []storageObj
 	storage := make([]storageObjectJSON, len(tableStats))
 	for i, obj := range tableStats {
 		item := storageObjectJSON{
-			ObjectName: obj.ObjectName,
-			TableName:  obj.TableName,
-			Kind:       obj.Kind,
-			PageCount:  obj.PageCount,
-			Bytes:      obj.Bytes,
+			ObjectName:     obj.ObjectName,
+			TableName:      obj.TableName,
+			Kind:           obj.Kind,
+			PageCount:      obj.PageCount,
+			HasTreeMetrics: obj.HasTreeMetrics,
+			Bytes:          obj.Bytes,
 		}
 		if obj.Kind != "toast" && obj.RootPageID != 0 {
 			rp := obj.RootPageID
@@ -1008,7 +952,7 @@ func buildStatsJSON(
 	if len(st.Telemetry) > 0 {
 		payload.Telemetry = make([]metricJSON, len(st.Telemetry))
 		for i, m := range st.Telemetry {
-			payload.Telemetry[i] = metricJSON{Name: m.Name, Value: m.Value}
+			payload.Telemetry[i] = metricJSON{Name: m.Name, Value: m.Value, Kind: string(m.Kind)}
 		}
 	}
 	if showTables {
@@ -1083,7 +1027,13 @@ func printVerifyReport(rep ghala.VerifyReport, format string, w io.Writer) error
 			VerifiedIndexes:     rep.VerifiedIndexes,
 			VerifiedTextIndexes: rep.VerifiedTextIndexes,
 		}
-		b, merr := json.Marshal(payload)
+		var b []byte
+		var merr error
+		if format == "json" {
+			b, merr = json.Marshal(payload, jsontext.WithIndent("  "))
+		} else {
+			b, merr = json.Marshal(payload)
+		}
 		if merr != nil {
 			return merr
 		}
