@@ -102,12 +102,7 @@ func ParseTimestamp(rfc3339 string) (Value, error) {
 	if err != nil {
 		return Value{}, fmt.Errorf("%w: %w", ErrValueOutOfRange, err)
 	}
-	_, offset := t.Zone()
-	if offset < -MaxTimezoneOffsetSec || offset > MaxTimezoneOffsetSec {
-		return Value{}, fmt.Errorf("%w: timezone offset %d exceeds ±23:59", ErrValueOutOfRange, offset)
-	}
-	utc := t.UTC()
-	return TimestampValue(utc.Unix(), uint32(utc.Nanosecond()))
+	return timestampValueWithOffset(t)
 }
 
 // UUIDValue returns a 16-byte TypeUUID Value.

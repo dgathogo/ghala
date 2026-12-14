@@ -211,7 +211,8 @@ func UsableSize(reservedBytes uint16, encrypted bool) (int, error) {
 	return PageSize - int(reservedBytes), nil
 }
 
-func validUsableSize(usableSize int) bool {
+// ValidUsableSize reports whether usableSize matches PageSize or a valid encrypted usable size.
+func ValidUsableSize(usableSize int) bool {
 	return usableSize == PageSize ||
 		(PageSize-MaxEncryptedReserve <= usableSize && usableSize <= PageSize-MinEncryptedReserve)
 }
@@ -221,7 +222,7 @@ func InitEnvelope(buf *Buffer, usableSize int, kind Kind, flags uint8) error {
 	if buf == nil {
 		return ErrCorruptPage
 	}
-	if !validUsableSize(usableSize) {
+	if !ValidUsableSize(usableSize) {
 		return ErrInvalidReserve
 	}
 	if !kind.ValidEnvelopeKind() {

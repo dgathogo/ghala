@@ -325,14 +325,14 @@ func (idx Index) Insert(
 		if err != nil || done {
 			return err
 		}
-		return withInternalSavepoint(ctx, rw, func() error {
+		return pager.WithInternalSavepoint(ctx, rw, internalSavepointPrefix, func() error {
 			return idx.splitAndPropagate(
 				ctx, rw, payloadLen, path[:depth-1], leafID, slotIdx, key, rowKey, baseFlags, include,
 			)
 		})
 	}
 
-	return withInternalSavepoint(ctx, rw, func() error {
+	return pager.WithInternalSavepoint(ctx, rw, internalSavepointPrefix, func() error {
 		var ptrBuf [record.ToastPointerSize]byte
 		ptr, err := record.WriteToast(ctx, rw, include, effectiveMax)
 		if err != nil {
@@ -1044,7 +1044,7 @@ func (idx Index) Delete(
 	}
 
 	if hasOldToast || mustRebalance || eagerMerge {
-		if err := withInternalSavepoint(ctx, rw, applyDelete); err != nil {
+		if err := pager.WithInternalSavepoint(ctx, rw, internalSavepointPrefix, applyDelete); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -1896,7 +1896,7 @@ func (idx Index) Drop(ctx context.Context, rw pager.PageReadWriter) error {
 	if err != nil {
 		return err
 	}
-	return withInternalSavepoint(ctx, rw, func() error {
+	return pager.WithInternalSavepoint(ctx, rw, internalSavepointPrefix, func() error {
 		return dropBTree(ctx, rw, idx.Root, payloadLen, true)
 	})
 }

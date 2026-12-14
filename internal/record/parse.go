@@ -7,13 +7,7 @@ import (
 	"time"
 )
 
-const (
-	secondsPerDay  = 86_400
-	nanosPerSecond = 1_000_000_000
-	nanosPerMinute = 60 * nanosPerSecond
-	nanosPerHour   = 3600 * nanosPerSecond
-	dateOnlyLayout = "2006-01-02"
-)
+const dateOnlyLayout = "2006-01-02"
 
 var (
 	timeOfDayLayouts = []string{"15:04:05.999999999", "15:04:05", "15:04"}
@@ -36,7 +30,7 @@ func FloorDivInt64(a, b int64) int64 {
 }
 
 func dateValueFromTime(t time.Time) (Value, error) {
-	days := FloorDivInt64(t.UTC().Unix(), secondsPerDay)
+	days := FloorDivInt64(t.UTC().Unix(), SecondsPerDay)
 	if days < math.MinInt32 || days > math.MaxInt32 {
 		return Value{}, ErrValueOutOfRange
 	}
@@ -71,9 +65,9 @@ func ParseDate(s string) (Value, error) {
 func ParseTime(s string) (Value, error) {
 	for _, layout := range timeOfDayLayouts {
 		if t, err := time.Parse(layout, s); err == nil {
-			nanos := int64(t.Hour())*nanosPerHour +
-				int64(t.Minute())*nanosPerMinute +
-				int64(t.Second())*nanosPerSecond +
+			nanos := int64(t.Hour())*NanosPerHour +
+				int64(t.Minute())*NanosPerMinute +
+				int64(t.Second())*NanosPerSecond +
 				int64(t.Nanosecond())
 			return TimeValue(nanos)
 		}

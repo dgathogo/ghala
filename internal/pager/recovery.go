@@ -18,13 +18,158 @@ type recoveredWAL struct {
 	replayedFrames uint64
 }
 
-type recFrame struct {
+type walFrameRec struct {
 	pageID     page.ID
 	lsn        uint64
 	walOffset  int64
 	hdrCRC     uint32
 	payloadCRC uint32
 	page0Buf   *page.Buffer
+}
+
+type walFrameTxState struct {
+	activeTxID   uint64
+	txStartLSN   uint64
+	maxSeenTxID  uint64
+	activeFrames []walFrameRec
+}
+
+func (tx *walFrameTxState) reset() {
+	tx.activeTxID = 0
+	tx.activeFrames = tx.activeFrames[:0]
+}
+
+func (tx *walFrameTxState) advance(fh page.WALFrameHeader) bool {
+	if tx.activeTxID == 0 {
+		if fh.Type == page.FrameRollbackTo || fh.Type == page.FrameAbort || fh.TxID <= tx.maxSeenTxID {
+			return false
+		}
+		tx.activeTxID = fh.TxID
+		tx.maxSeenTxID = fh.TxID
+		tx.txStartLSN = fh.LSN
+		tx.activeFrames = tx.activeFrames[:0]
+		return true
+	}
+	if fh.TxID != tx.activeTxID {
+		if fh.TxID <= tx.maxSeenTxID || (fh.Type != page.FramePage && fh.Type != page.FrameCommit) {
+			return false
+		}
+		tx.activeTxID = fh.TxID
+		tx.maxSeenTxID = fh.TxID
+		tx.txStartLSN = fh.LSN
+		tx.activeFrames = tx.activeFrames[:0]
+	}
+	return true
+}
+
+func (tx *walFrameTxState) rollbackTo(baseCheckpointLSN uint64, fh page.WALFrameHeader) bool {
+	minTarget := max(baseCheckpointLSN, tx.txStartLSN-1)
+	if fh.Aux64 < minTarget || fh.Aux64 >= fh.LSN {
+		return false
+	}
+	for len(tx.activeFrames) > 0 && tx.activeFrames[len(tx.activeFrames)-1].lsn > fh.Aux64 {
+		tx.activeFrames = tx.activeFrames[:len(tx.activeFrames)-1]
+	}
+	return true
+}
+
+func (tx *walFrameTxState) prepareCommit(
+	fh page.WALFrameHeader,
+	encrypted bool,
+	prevEncWrites uint64,
+) (*page.Buffer, bool) {
+	var digest page.TxDigest
+	var lastPage0 *page.Buffer
+	for i := range tx.activeFrames {
+		f := &tx.activeFrames[i]
+		if uint32(f.pageID) >= fh.DBTotalPages {
+			return nil, false
+		}
+		digest.WriteFrame(f.walOffset, f.hdrCRC, f.payloadCRC)
+		if f.pageID == page.SuperblockPageID && f.page0Buf != nil {
+			lastPage0 = f.page0Buf
+		}
+	}
+	if fh.DBTotalPages == 0 || digest.Sum32() != fh.TxDigest {
+		return nil, false
+	}
+	if !encrypted {
+		if fh.Aux64 != 0 {
+			return nil, false
+		}
+	} else if fh.Aux64 == 0 || fh.Aux64 > page.MaxEncryptedPageWrites || fh.Aux64 < prevEncWrites {
+		return nil, false
+	}
+	return lastPage0, true
+}
+
+func decodeWALHeaderSlots(
+	hdrBytes []byte,
+	dbSalt uint64,
+	encrypted bool,
+	slotReports *[2]WALHeaderSlotInspect,
+) (page.WALHeaderSlot, bool, error) {
+	offs := [2]int{0, page.WALHeaderSlot1Off}
+	var slots [2]page.WALHeaderSlot
+	var valid [2]bool
+	var fatalErr error
+
+	for i, off := range offs {
+		if slotReports != nil {
+			slotReports[i].SlotIndex = i
+		}
+		if len(hdrBytes) < off+page.WALHeaderSlotSize {
+			if slotReports != nil {
+				slotReports[i].Error = ErrCorruptWAL.Error()
+			}
+			continue
+		}
+		slot, err := page.DecodeWALHeaderSlot(hdrBytes[off:off+page.WALHeaderSlotSize], i)
+		if err != nil {
+			if slotReports != nil {
+				slotReports[i].Error = err.Error()
+			}
+			if fatalErr == nil && errors.Is(err, page.ErrUnsupportedFormat) {
+				fatalErr = err
+			}
+			continue
+		}
+		if slot.DBSalt != dbSalt || slot.Encrypted() != encrypted {
+			if slotReports != nil {
+				slotReports[i].Error = ErrWALMismatch.Error()
+			}
+			if fatalErr == nil {
+				fatalErr = ErrWALMismatch
+			}
+			continue
+		}
+		if slotReports != nil {
+			slotReports[i].Valid = true
+			slotReports[i].Flags = slot.Flags
+			slotReports[i].WALGeneration = slot.WALGeneration
+			slotReports[i].BaseCheckpointLSN = slot.BaseCheckpointLSN
+		}
+		slots[i] = slot
+		valid[i] = true
+	}
+
+	if fatalErr != nil {
+		return page.WALHeaderSlot{}, false, fatalErr
+	}
+
+	switch {
+	case valid[0] && valid[1]:
+		if slots[1].WALGeneration > slots[0].WALGeneration {
+			return slots[1], true, nil
+		}
+		return slots[0], true, nil
+	case valid[0]:
+		return slots[0], true, nil
+	case valid[1]:
+		return slots[1], true, nil
+	default:
+		return page.WALHeaderSlot{}, false, nil
+	}
 }
 
 type recCommittedTx struct {
@@ -89,55 +234,7 @@ func writeFullAt(f vfs.File, buf []byte, off int64) error {
 }
 
 func selectWALHeaderSlot(hdrBytes []byte, sb *page.Superblock) (page.WALHeaderSlot, bool, error) {
-	var slots [2]page.WALHeaderSlot
-	var valid [2]bool
-
-	if len(hdrBytes) >= page.WALHeaderSlotSize {
-		s, err := page.DecodeWALHeaderSlot(hdrBytes[:page.WALHeaderSlotSize], 0)
-		if err != nil {
-			if errors.Is(err, page.ErrUnsupportedFormat) {
-				return page.WALHeaderSlot{}, false, err
-			}
-		} else {
-			if s.DBSalt != sb.DBSalt || s.Encrypted() != sb.Encrypted() {
-				return page.WALHeaderSlot{}, false, ErrWALMismatch
-			}
-			slots[0] = s
-			valid[0] = true
-		}
-	}
-
-	if len(hdrBytes) >= page.WALHeaderSlot1Off+page.WALHeaderSlotSize {
-		s, err := page.DecodeWALHeaderSlot(
-			hdrBytes[page.WALHeaderSlot1Off:page.WALHeaderSlot1Off+page.WALHeaderSlotSize],
-			1,
-		)
-		if err != nil {
-			if errors.Is(err, page.ErrUnsupportedFormat) {
-				return page.WALHeaderSlot{}, false, err
-			}
-		} else {
-			if s.DBSalt != sb.DBSalt || s.Encrypted() != sb.Encrypted() {
-				return page.WALHeaderSlot{}, false, ErrWALMismatch
-			}
-			slots[1] = s
-			valid[1] = true
-		}
-	}
-
-	switch {
-	case valid[0] && valid[1]:
-		if slots[1].WALGeneration > slots[0].WALGeneration {
-			return slots[1], true, nil
-		}
-		return slots[0], true, nil
-	case valid[0]:
-		return slots[0], true, nil
-	case valid[1]:
-		return slots[1], true, nil
-	default:
-		return page.WALHeaderSlot{}, false, nil
-	}
+	return decodeWALHeaderSlots(hdrBytes, sb.DBSalt, sb.Encrypted(), nil)
 }
 
 func writeWALHeaderImage(walFile vfs.File, h page.WALHeaderSlot) error {
@@ -322,9 +419,7 @@ type walScanState struct {
 	hdr                           page.WALHeaderSlot
 	readOnly                      bool
 	expectedLSN                   uint64
-	activeTxID                    uint64
-	txStartLSN                    uint64
-	maxSeenTxID                   uint64
+	tx                            walFrameTxState
 	prevWALCommitEncWrites        uint64
 	sawCheckpointAnchor           bool
 	lastValidCommitLSN            uint64
@@ -334,7 +429,6 @@ type walScanState struct {
 	replayedFrames                uint64
 	sawTornTail                   bool
 	priorMeta                     page.SuperblockMeta
-	activeFrames                  []recFrame
 	committedTxs                  []recCommittedTx
 	fatalErr                      error
 }
@@ -359,7 +453,7 @@ func (st *walScanState) scanLoop(walFile vfs.File, walSize int64) error {
 			break
 		}
 
-		if !st.advanceActiveTx(fh) {
+		if !st.tx.advance(fh) {
 			break
 		}
 
@@ -383,7 +477,7 @@ func (st *walScanState) scanLoop(walFile vfs.File, walSize int64) error {
 				cp := pageBuf
 				p0Copy = &cp
 			}
-			st.activeFrames = append(st.activeFrames, recFrame{
+			st.tx.activeFrames = append(st.tx.activeFrames, walFrameRec{
 				pageID:     fh.PageID,
 				lsn:        fh.LSN,
 				walOffset:  off,
@@ -392,22 +486,17 @@ func (st *walScanState) scanLoop(walFile vfs.File, walSize int64) error {
 				page0Buf:   p0Copy,
 			})
 			st.expectedLSN++
-			off += WALFrameHeaderSize + page.PageSize
+			off += walFrameStride
 
 		case page.FrameRollbackTo:
-			minTarget := max(st.hdr.BaseCheckpointLSN, st.txStartLSN-1)
-			if fh.Aux64 < minTarget || fh.Aux64 >= fh.LSN {
+			if !st.tx.rollbackTo(st.hdr.BaseCheckpointLSN, fh) {
 				return nil
-			}
-			for len(st.activeFrames) > 0 && st.activeFrames[len(st.activeFrames)-1].lsn > fh.Aux64 {
-				st.activeFrames = st.activeFrames[:len(st.activeFrames)-1]
 			}
 			st.expectedLSN++
 			off += WALFrameHeaderSize
 
 		case page.FrameAbort:
-			st.activeTxID = 0
-			st.activeFrames = st.activeFrames[:0]
+			st.tx.reset()
 			st.expectedLSN++
 			off += WALFrameHeaderSize
 
@@ -423,54 +512,9 @@ func (st *walScanState) scanLoop(walFile vfs.File, walSize int64) error {
 	return st.fatalErr
 }
 
-func (st *walScanState) advanceActiveTx(fh page.WALFrameHeader) bool {
-	if st.activeTxID == 0 {
-		if fh.Type == page.FrameRollbackTo || fh.Type == page.FrameAbort {
-			return false
-		}
-		if fh.TxID <= st.maxSeenTxID {
-			return false
-		}
-		st.activeTxID = fh.TxID
-		st.maxSeenTxID = fh.TxID
-		st.txStartLSN = fh.LSN
-		st.activeFrames = st.activeFrames[:0]
-		return true
-	}
-	if fh.TxID != st.activeTxID {
-		if fh.TxID <= st.maxSeenTxID || (fh.Type != page.FramePage && fh.Type != page.FrameCommit) {
-			return false
-		}
-		st.activeTxID = fh.TxID
-		st.maxSeenTxID = fh.TxID
-		st.txStartLSN = fh.LSN
-		st.activeFrames = st.activeFrames[:0]
-	}
-	return true
-}
-
 func (st *walScanState) validateAndApplyCommit(fh page.WALFrameHeader, frameEndOff int64) bool {
-	var digest page.TxDigest
-	var lastPage0 *page.Buffer
-	for i := range st.activeFrames {
-		f := &st.activeFrames[i]
-		if uint32(f.pageID) >= fh.DBTotalPages {
-			return false
-		}
-		digest.WriteFrame(f.walOffset, f.hdrCRC, f.payloadCRC)
-		if f.pageID == page.SuperblockPageID && f.page0Buf != nil {
-			lastPage0 = f.page0Buf
-		}
-	}
-	if fh.DBTotalPages == 0 || digest.Sum32() != fh.TxDigest {
-		return false
-	}
-
-	if !st.sb.Encrypted() {
-		if fh.Aux64 != 0 {
-			return false
-		}
-	} else if fh.Aux64 == 0 || fh.Aux64 > page.MaxEncryptedPageWrites || fh.Aux64 < st.prevWALCommitEncWrites {
+	lastPage0, ok := st.tx.prepareCommit(fh, st.sb.Encrypted(), st.prevWALCommitEncWrites)
+	if !ok {
 		return false
 	}
 
@@ -516,16 +560,15 @@ func (st *walScanState) validateAndApplyCommit(fh page.WALFrameHeader, frameEndO
 	st.trailingUncommittedPageFrames = 0
 
 	if fh.LSN > st.sb.Meta.CheckpointLSN {
-		st.replayedFrames += uint64(len(st.activeFrames) + 1)
+		st.replayedFrames += uint64(len(st.tx.activeFrames) + 1)
 		st.committedTxs = append(st.committedTxs, recCommittedTx{
 			commitLSN: fh.LSN,
 			postMeta:  postTxMeta,
-			versions:  dedupActiveVersions(st.activeFrames),
+			versions:  dedupActiveVersions(st.tx.activeFrames),
 		})
 	}
 
-	st.activeTxID = 0
-	st.activeFrames = st.activeFrames[:0]
+	st.tx.reset()
 	return true
 }
 
@@ -582,7 +625,7 @@ func validCommittedMetaBounds(m page.SuperblockMeta) bool {
 	return true
 }
 
-func dedupActiveVersions(frames []recFrame) []WALPageVersion {
+func dedupActiveVersions(frames []walFrameRec) []WALPageVersion {
 	if len(frames) == 0 {
 		return nil
 	}

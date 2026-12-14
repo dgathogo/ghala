@@ -138,11 +138,6 @@ type bufferPool struct {
 	pinnedFrames atomic.Int64
 }
 
-func validUsableSize(usableSize int) bool {
-	return usableSize == page.PageSize ||
-		(page.PageSize-page.MaxEncryptedReserve <= usableSize && usableSize <= page.PageSize-page.MinEncryptedReserve)
-}
-
 func newBufferPool(
 	cacheSizeBytes int64,
 	usableSize int,
@@ -150,7 +145,7 @@ func newBufferPool(
 	walLoad walLoadFn,
 	spill spillFn,
 ) (*bufferPool, error) {
-	if !validUsableSize(usableSize) {
+	if !page.ValidUsableSize(usableSize) {
 		return nil, page.ErrInvalidReserve
 	}
 
@@ -681,20 +676,7 @@ func (p *bufferPool) acquireVictimForWriterLocked(ctx context.Context, txID uint
 
 func (p *bufferPool) abortLoadingSlot(vIdx int32) {
 	p.mu.Lock()
-	s := &p.slots[vIdx]
-	s.loading = false
-	s.pageID = 0
-	s.versionLSN = 0
-	if s.dirtyTxID != 0 {
-		p.untrackDirtySlotLocked(vIdx)
-	}
-	s.dirtyTxID = 0
-	s.slotLSN = 0
-	s.verified.Store(0)
-	s.needsWALFlush = false
-	s.detached = false
-	s.markBusyLocked()
-	p.decPinLocked(s)
+	p.releaseLoadingSlotLocked(vIdx)
 	p.mu.Unlock()
 }
 

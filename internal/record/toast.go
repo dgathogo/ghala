@@ -1,12 +1,12 @@
 package record
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"slices"
-	"sort"
 	"unicode/utf8"
 
 	"ghala.dev/internal/page"
@@ -24,8 +24,7 @@ func resolveMaxValueBytes(maxValueBytes uint32) (uint32, error) {
 }
 
 func validateOverflowRW(usableSize int) (int, error) {
-	if usableSize != page.PageSize &&
-		(usableSize < MinUsableSize || usableSize > page.PageSize-page.MinEncryptedReserve) {
+	if !page.ValidUsableSize(usableSize) {
 		return 0, fmt.Errorf("%w: invalid usable size %d", ErrInvalidArgument, usableSize)
 	}
 	return usableSize - page.EnvelopeSize, nil
@@ -531,9 +530,9 @@ func EncodeRowWithTOASTTo(
 		return rowBytes, nil, nil
 	}
 
-	var candidates []toastCandidate
+	var candidateBuf [32]toastCandidate
+	candidates := candidateBuf[:0]
 	if hasToastCandidate {
-		candidates = make([]toastCandidate, 0, colCount)
 		for i := 0; i < colCount && i < len(vals); i++ {
 			col := schema.cols[i]
 			v := vals[i]
@@ -556,11 +555,11 @@ func EncodeRowWithTOASTTo(
 		}
 	}
 
-	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].size != candidates[j].size {
-			return candidates[i].size > candidates[j].size
+	slices.SortFunc(candidates, func(a, b toastCandidate) int {
+		if a.size != b.size {
+			return cmp.Compare(b.size, a.size)
 		}
-		return candidates[i].colIdx < candidates[j].colIdx
+		return cmp.Compare(a.colIdx, b.colIdx)
 	})
 
 	curPayload := totalPayload

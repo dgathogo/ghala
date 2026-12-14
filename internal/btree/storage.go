@@ -51,7 +51,7 @@ func CollectStorageStats(
 		return StorageWalkStats{}, err
 	}
 
-	isIndex, err := classifyStorageRoot(ctx, r, root, expectedKind)
+	_, isIndex, err := classifyRoot(ctx, r, root, expectedKind)
 	if err != nil {
 		return StorageWalkStats{}, err
 	}
@@ -134,15 +134,15 @@ func CollectStorageStats(
 	return stats, nil
 }
 
-func classifyStorageRoot(
+func classifyRoot(
 	ctx context.Context,
 	r pager.PageReader,
 	root page.ID,
 	expectedKind page.Kind,
-) (bool, error) {
+) (page.Kind, bool, error) {
 	vRoot, err := r.ReadPage(ctx, root)
 	if err != nil {
-		return false, wrapPageErr(err)
+		return 0, false, wrapPageErr(err)
 	}
 	rootKind := vRoot.Kind()
 	vRoot.Release()
@@ -154,24 +154,93 @@ func classifyStorageRoot(
 	case page.KindIndexLeaf, page.KindIndexInterior:
 		isIndex = true
 	default:
-		return false, ErrCorruptTree
+		return 0, false, ErrCorruptTree
 	}
 
 	if expectedKind != 0 {
 		switch expectedKind {
 		case page.KindTableLeaf, page.KindTableInterior:
 			if isIndex {
-				return false, ErrCorruptTree
+				return 0, false, ErrCorruptTree
 			}
 		case page.KindIndexLeaf, page.KindIndexInterior:
 			if !isIndex {
-				return false, ErrCorruptTree
+				return 0, false, ErrCorruptTree
 			}
 		default:
-			return false, ErrInvalidArgument
+			return 0, false, ErrInvalidArgument
 		}
 	}
-	return isIndex, nil
+	return rootKind, isIndex, nil
+}
+
+func collectLeafToasts(
+	pl []byte,
+	hdr slottedHeader,
+	isIndex bool,
+	collectOverflow bool,
+	wrapCorrupt bool,
+) ([]record.ToastPointer, error) {
+	var toasts []record.ToastPointer
+	n := int(hdr.cellCount)
+	for i := range n {
+		var (
+			raw  []byte
+			over bool
+			cerr error
+		)
+		if isIndex {
+			var flags uint8
+			_, _, flags, raw, _, cerr = readIndexLeafCellAt(pl, hdr, i)
+			over = flags&indexFlagOverflow != 0
+		} else {
+			var flags uint8
+			_, flags, raw, _, cerr = readLeafCellAt(pl, hdr, i)
+			over = flags == cellFlagOverflow
+		}
+		if cerr != nil {
+			return nil, cerr
+		}
+		if collectOverflow && over {
+			ptr, perr := record.DecodeToastPointer(raw)
+			if perr != nil {
+				if wrapCorrupt {
+					return nil, ErrCorruptTree
+				}
+				return nil, perr
+			}
+			toasts = append(toasts, ptr)
+		}
+	}
+	return toasts, nil
+}
+
+func collectInteriorChildren(
+	pl []byte,
+	hdr slottedHeader,
+	selfID, root page.ID,
+	totalPages uint32,
+	isIndex bool,
+) ([]page.ID, error) {
+	n := int(hdr.cellCount)
+	children := make([]page.ID, n+1)
+	for i := range n {
+		var (
+			cid  page.ID
+			cerr error
+		)
+		if isIndex {
+			cid, _, _, _, cerr = readIndexInteriorCellAt(pl, hdr, i, selfID, root, totalPages)
+		} else {
+			cid, _, cerr = readInteriorCellAt(pl, hdr, i, selfID, root, totalPages)
+		}
+		if cerr != nil {
+			return nil, cerr
+		}
+		children[i] = cid
+	}
+	children[n] = hdr.auxID1
+	return children, nil
 }
 
 func inspectStorageNode(
@@ -215,32 +284,9 @@ func inspectStorageNode(
 				return nil, nil, 0, true, verr
 			}
 		}
-		for i := range n {
-			if isIndex {
-				_, _, flags, inc, _, cerr := readIndexLeafCellAt(pl, hdr, i)
-				if cerr != nil {
-					return nil, nil, 0, true, cerr
-				}
-				if includeOverflow && flags&indexFlagOverflow != 0 {
-					ptr, perr := record.DecodeToastPointer(inc)
-					if perr != nil {
-						return nil, nil, 0, true, ErrCorruptTree
-					}
-					toasts = append(toasts, ptr)
-				}
-			} else {
-				_, flags, data, _, cerr := readLeafCellAt(pl, hdr, i)
-				if cerr != nil {
-					return nil, nil, 0, true, cerr
-				}
-				if includeOverflow && flags == cellFlagOverflow {
-					ptr, perr := record.DecodeToastPointer(data)
-					if perr != nil {
-						return nil, nil, 0, true, ErrCorruptTree
-					}
-					toasts = append(toasts, ptr)
-				}
-			}
+		toasts, cerr := collectLeafToasts(pl, hdr, isIndex, includeOverflow, true)
+		if cerr != nil {
+			return nil, nil, 0, true, cerr
 		}
 		return nil, toasts, used, true, nil
 	}
@@ -257,20 +303,9 @@ func inspectStorageNode(
 			return nil, nil, 0, false, verr
 		}
 	}
-	children = make([]page.ID, n+1)
-	for i := range n {
-		var cid page.ID
-		var cerr error
-		if isIndex {
-			cid, _, _, _, cerr = readIndexInteriorCellAt(pl, hdr, i, item.id, root, totalPages)
-		} else {
-			cid, _, cerr = readInteriorCellAt(pl, hdr, i, item.id, root, totalPages)
-		}
-		if cerr != nil {
-			return nil, nil, 0, false, cerr
-		}
-		children[i] = cid
+	children, err = collectInteriorChildren(pl, hdr, item.id, root, totalPages, isIndex)
+	if err != nil {
+		return nil, nil, 0, false, err
 	}
-	children[n] = hdr.auxID1
 	return children, nil, used, false, nil
 }

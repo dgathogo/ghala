@@ -447,16 +447,18 @@ func hashStep(h, v uint64) uint64 {
 	return mix64(h ^ v)
 }
 
-func hashBytes(h uint64, b []byte) uint64 {
+func hashBytes[T ~[]byte | ~string](h uint64, b T) uint64 {
 	h = hashStep(h, uint64(len(b)))
 	for len(b) >= 8 {
-		h = hashStep(h, binary.LittleEndian.Uint64(b[:8]))
+		w := uint64(b[0]) | uint64(b[1])<<8 | uint64(b[2])<<16 | uint64(b[3])<<24 |
+			uint64(b[4])<<32 | uint64(b[5])<<40 | uint64(b[6])<<48 | uint64(b[7])<<56
+		h = hashStep(h, w)
 		b = b[8:]
 	}
 	if len(b) > 0 {
 		var tail uint64
-		for i, by := range b {
-			tail |= uint64(by) << (8 * i)
+		for i := range len(b) {
+			tail |= uint64(b[i]) << (8 * i)
 		}
 		h = hashStep(h, tail)
 	}
@@ -569,23 +571,7 @@ func hashValueWithSeed(h uint64, v record.Value) (uint64, error) {
 	case record.TypeFloat:
 		return HashFloat(h, v.Float64()), nil
 	case record.TypeText:
-		h = hashStep(h, hashTagText)
-		s := v.Text()
-		h = hashStep(h, uint64(len(s)))
-		for len(s) >= 8 {
-			w := uint64(s[0]) | uint64(s[1])<<8 | uint64(s[2])<<16 | uint64(s[3])<<24 |
-				uint64(s[4])<<32 | uint64(s[5])<<40 | uint64(s[6])<<48 | uint64(s[7])<<56
-			h = hashStep(h, w)
-			s = s[8:]
-		}
-		if len(s) > 0 {
-			var tail uint64
-			for i := range len(s) {
-				tail |= uint64(s[i]) << (8 * i)
-			}
-			h = hashStep(h, tail)
-		}
-		return h, nil
+		return hashBytes(hashStep(h, hashTagText), v.Text()), nil
 	case record.TypeBlob:
 		return HashBlobBytes(h, v.Bytes()), nil
 	case record.TypeDate:

@@ -3,34 +3,14 @@ package btree
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"slices"
-	"strconv"
-	"sync/atomic"
 
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/record"
 )
 
-var btreeSavepointSeq atomic.Uint64
-
-func withInternalSavepoint(ctx context.Context, rw pager.PageReadWriter, fn func() error) error {
-	spName := "__ghala_btree_" + strconv.FormatUint(btreeSavepointSeq.Add(1), 10)
-	if err := rw.Savepoint(ctx, spName); err != nil {
-		return err
-	}
-	if err := fn(); err != nil {
-		if rbErr := rw.RollbackTo(context.WithoutCancel(ctx), spName); rbErr != nil {
-			return errors.Join(err, rbErr)
-		}
-		if relErr := rw.ReleaseSavepoint(spName); relErr != nil {
-			return errors.Join(err, relErr)
-		}
-		return err
-	}
-	return rw.ReleaseSavepoint(spName)
-}
+const internalSavepointPrefix = "__ghala_btree_"
 
 // Table represents a clustered int64-keyed B+Tree rooted at Root.
 // Root stays constant across splits and collapses.
@@ -348,7 +328,7 @@ func (t Table) upsert(
 	}
 
 	if len(row) > MaxInlineCellSize || hasOldToast {
-		return withInternalSavepoint(ctx, rw, applyUpsert)
+		return pager.WithInternalSavepoint(ctx, rw, internalSavepointPrefix, applyUpsert)
 	}
 
 	// Fast path for inline rows without old TOAST: try in-place first, and only take
@@ -380,7 +360,7 @@ func (t Table) upsert(
 		return err
 	}
 
-	return withInternalSavepoint(ctx, rw, func() error {
+	return pager.WithInternalSavepoint(ctx, rw, internalSavepointPrefix, func() error {
 		return t.splitAndPropagate(
 			ctx, rw, payloadLen, path[:depth-1], leafID, idx, found, key, cellFlagInline, row,
 		)
@@ -1008,7 +988,7 @@ func (t Table) Delete(ctx context.Context, rw pager.PageReadWriter, key int64) (
 	}
 
 	if hasOldToast || mustRebalance || eagerMerge {
-		if err := withInternalSavepoint(ctx, rw, applyDelete); err != nil {
+		if err := pager.WithInternalSavepoint(ctx, rw, internalSavepointPrefix, applyDelete); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -1632,7 +1612,7 @@ func (t Table) Drop(ctx context.Context, rw pager.PageReadWriter) error {
 	if err != nil {
 		return err
 	}
-	return withInternalSavepoint(ctx, rw, func() error {
+	return pager.WithInternalSavepoint(ctx, rw, internalSavepointPrefix, func() error {
 		return dropBTree(ctx, rw, t.Root, payloadLen, false)
 	})
 }
@@ -1716,47 +1696,21 @@ func dropBTree(
 
 		if kind == leafKind {
 			pl := v.Payload()
-			var toasts []record.ToastPointer
 			if isIndex {
 				if _, err := validateIndexLeafFull(pl, hdr); err != nil {
 					v.Release()
 					return err
-				}
-				for i := range int(hdr.cellCount) {
-					_, _, flags, inc, _, err := readIndexLeafCellAt(pl, hdr, i)
-					if err != nil {
-						v.Release()
-						return err
-					}
-					if flags&indexFlagOverflow != 0 {
-						ptr, err := record.DecodeToastPointer(inc)
-						if err != nil {
-							v.Release()
-							return err
-						}
-						toasts = append(toasts, ptr)
-					}
 				}
 			} else {
 				if _, err := validateLeafFull(pl, hdr); err != nil {
 					v.Release()
 					return err
 				}
-				for i := range int(hdr.cellCount) {
-					_, flags, data, _, err := readLeafCellAt(pl, hdr, i)
-					if err != nil {
-						v.Release()
-						return err
-					}
-					if flags == cellFlagOverflow {
-						ptr, err := record.DecodeToastPointer(data)
-						if err != nil {
-							v.Release()
-							return err
-						}
-						toasts = append(toasts, ptr)
-					}
-				}
+			}
+			toasts, err := collectLeafToasts(pl, hdr, isIndex, true, false)
+			if err != nil {
+				v.Release()
+				return err
 			}
 			v.Release()
 
@@ -1781,29 +1735,20 @@ func dropBTree(
 				v.Release()
 				return err
 			}
-			for i := range int(hdr.cellCount) {
-				cid, _, _, _, err := readIndexInteriorCellAt(pl, hdr, i, curr.id, root, totalPages)
-				if err != nil {
-					v.Release()
-					return err
-				}
-				stack = append(stack, dropNode{id: cid, depth: curr.depth + 1})
-			}
 		} else {
 			if err := validateInteriorFull(pl, hdr, curr.id, root, totalPages); err != nil {
 				v.Release()
 				return err
 			}
-			for i := range int(hdr.cellCount) {
-				cid, _, err := readInteriorCellAt(pl, hdr, i, curr.id, root, totalPages)
-				if err != nil {
-					v.Release()
-					return err
-				}
-				stack = append(stack, dropNode{id: cid, depth: curr.depth + 1})
-			}
 		}
-		stack = append(stack, dropNode{id: hdr.auxID1, depth: curr.depth + 1})
+		children, err := collectInteriorChildren(pl, hdr, curr.id, root, totalPages, isIndex)
+		if err != nil {
+			v.Release()
+			return err
+		}
+		for _, cid := range children {
+			stack = append(stack, dropNode{id: cid, depth: curr.depth + 1})
+		}
 		v.Release()
 
 		if err := rw.FreePage(ctx, curr.id); err != nil {

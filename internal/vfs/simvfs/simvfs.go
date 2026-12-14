@@ -332,7 +332,7 @@ func (s *SimFS) Open(name string, opts vfs.OpenOptions) (vfs.File, error) {
 	}
 
 	if opts.Lock != vfs.LockNone {
-		if err := inode.tryLock(opts.Lock); err != nil {
+		if err := inode.TryLock(opts.Lock); err != nil {
 			return nil, err
 		}
 	}

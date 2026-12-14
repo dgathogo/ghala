@@ -9,10 +9,9 @@ import (
 )
 
 type simInode struct {
-	id               uint64
-	openCount        int
-	sharedCount      int
-	exclusive        bool
+	id        uint64
+	openCount int
+	vfs.AdvisoryLock
 	osCache          []byte
 	osSize           int64
 	osSynced         []byte
@@ -28,36 +27,6 @@ func newSimInode(id uint64) *simInode {
 		id:             id,
 		dirtyFromOS:    make(map[uint64]struct{}),
 		dirtyFromMedia: make(map[uint64]struct{}),
-	}
-}
-
-func (n *simInode) tryLock(mode vfs.LockMode) error {
-	switch mode {
-	case vfs.LockShared:
-		if n.exclusive {
-			return vfs.ErrLocked
-		}
-		n.sharedCount++
-		return nil
-	case vfs.LockExclusive:
-		if n.exclusive || n.sharedCount > 0 {
-			return vfs.ErrLocked
-		}
-		n.exclusive = true
-		return nil
-	default:
-		return fmt.Errorf("%w: unknown lock mode %d", vfs.ErrInvalidOptions, mode)
-	}
-}
-
-func (n *simInode) unlock(mode vfs.LockMode) {
-	switch mode {
-	case vfs.LockShared:
-		if n.sharedCount > 0 {
-			n.sharedCount--
-		}
-	case vfs.LockExclusive:
-		n.exclusive = false
 	}
 }
 
@@ -302,28 +271,7 @@ func (f *SimFile) Lock(mode vfs.LockMode) error {
 	if f.closed {
 		return vfs.ErrClosed
 	}
-	if !mode.Valid() {
-		return fmt.Errorf("%w: unknown lock mode %d", vfs.ErrInvalidOptions, mode)
-	}
-	if f.readOnly && mode == vfs.LockExclusive {
-		return vfs.ErrReadOnly
-	}
-	if mode == vfs.LockNone {
-		f.inode.unlock(f.held)
-		f.held = vfs.LockNone
-		return nil
-	}
-	if f.held == mode {
-		return nil
-	}
-	if f.held != vfs.LockNone {
-		return vfs.ErrNotSupported
-	}
-	if err := f.inode.tryLock(mode); err != nil {
-		return err
-	}
-	f.held = mode
-	return nil
+	return f.inode.Transition(f.readOnly, &f.held, mode)
 }
 
 // Unlock releases any advisory lock held by this handle.
@@ -334,7 +282,7 @@ func (f *SimFile) Unlock() error {
 	if f.closed {
 		return vfs.ErrClosed
 	}
-	f.inode.unlock(f.held)
+	f.inode.Unlock(f.held)
 	f.held = vfs.LockNone
 	return nil
 }
@@ -353,7 +301,7 @@ func (f *SimFile) Close() error {
 		return nil
 	}
 	f.closed = true
-	f.inode.unlock(f.held)
+	f.inode.Unlock(f.held)
 	f.held = vfs.LockNone
 	if f.inode.openCount > 0 {
 		f.inode.openCount--

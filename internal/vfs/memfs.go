@@ -10,39 +10,8 @@ import (
 )
 
 type memInode struct {
-	data        []byte
-	sharedCount int
-	exclusive   bool
-}
-
-func (n *memInode) tryLock(mode LockMode) error {
-	switch mode {
-	case LockShared:
-		if n.exclusive {
-			return ErrLocked
-		}
-		n.sharedCount++
-		return nil
-	case LockExclusive:
-		if n.exclusive || n.sharedCount > 0 {
-			return ErrLocked
-		}
-		n.exclusive = true
-		return nil
-	default:
-		return fmt.Errorf("%w: unknown lock mode %d", ErrInvalidOptions, mode)
-	}
-}
-
-func (n *memInode) unlock(mode LockMode) {
-	switch mode {
-	case LockShared:
-		if n.sharedCount > 0 {
-			n.sharedCount--
-		}
-	case LockExclusive:
-		n.exclusive = false
-	}
+	data []byte
+	AdvisoryLock
 }
 
 type memFileInfo struct {
@@ -117,7 +86,7 @@ func (m *MemFS) Open(name string, opts OpenOptions) (File, error) {
 	}
 
 	if opts.Lock != LockNone {
-		if err := inode.tryLock(opts.Lock); err != nil {
+		if err := inode.TryLock(opts.Lock); err != nil {
 			return nil, err
 		}
 	}
@@ -401,28 +370,7 @@ func (f *MemFile) Lock(mode LockMode) error {
 	if f.closed {
 		return ErrClosed
 	}
-	if !mode.Valid() {
-		return fmt.Errorf("%w: unknown lock mode %d", ErrInvalidOptions, mode)
-	}
-	if f.readOnly && mode == LockExclusive {
-		return ErrReadOnly
-	}
-	if mode == LockNone {
-		f.inode.unlock(f.held)
-		f.held = LockNone
-		return nil
-	}
-	if f.held == mode {
-		return nil
-	}
-	if f.held != LockNone {
-		return ErrNotSupported
-	}
-	if err := f.inode.tryLock(mode); err != nil {
-		return err
-	}
-	f.held = mode
-	return nil
+	return f.inode.Transition(f.readOnly, &f.held, mode)
 }
 
 // Unlock releases any advisory lock held by this handle.
@@ -433,7 +381,7 @@ func (f *MemFile) Unlock() error {
 	if f.closed {
 		return ErrClosed
 	}
-	f.inode.unlock(f.held)
+	f.inode.Unlock(f.held)
 	f.held = LockNone
 	return nil
 }
@@ -452,7 +400,7 @@ func (f *MemFile) Close() error {
 		return nil
 	}
 	f.closed = true
-	f.inode.unlock(f.held)
+	f.inode.Unlock(f.held)
 	f.held = LockNone
 	return nil
 }

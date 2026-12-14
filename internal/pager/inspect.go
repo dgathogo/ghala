@@ -209,15 +209,6 @@ func (w *walInspectScan) close() {
 	}
 }
 
-type inspectFrameRec struct {
-	pageID     page.ID
-	lsn        uint64
-	walOffset  int64
-	hdrCRC     uint32
-	payloadCRC uint32
-	page0Buf   *page.Buffer
-}
-
 func scanWALForInspect(sess *inspectSession) (*walInspectScan, error) {
 	rep := WALInspectReport{
 		FromVacuumTemp: sess.fromVacuumTemp,
@@ -261,7 +252,12 @@ func scanWALForInspect(sess *inspectSession) (*walInspectScan, error) {
 		return scan, nil
 	}
 
-	activeHdr, found, hdrErr := decodeWALInspectHeaders(hdrBytes, &sess.sb, &scan.report)
+	activeHdr, found, hdrErr := decodeWALHeaderSlots(
+		hdrBytes,
+		sess.sb.DBSalt,
+		sess.sb.Encrypted,
+		&scan.report.HeaderSlots,
+	)
 	if hdrErr != nil {
 		scan.report.Errors = append(scan.report.Errors, hdrErr.Error())
 		return scan, nil
@@ -300,64 +296,6 @@ func scanWALForInspect(sess *inspectSession) (*walInspectScan, error) {
 	return scan, nil
 }
 
-func decodeWALInspectHeaders(
-	hdrBytes []byte,
-	sb *page.SuperblockInspect,
-	rep *WALInspectReport,
-) (page.WALHeaderSlot, bool, error) {
-	offs := [2]int{0, page.WALHeaderSlot1Off}
-	var valid [2]page.WALHeaderSlot
-	var ok [2]bool
-	var fatalErr error
-
-	for i, off := range offs {
-		rep.HeaderSlots[i].SlotIndex = i
-		if len(hdrBytes) < off+page.WALHeaderSlotSize {
-			rep.HeaderSlots[i].Error = ErrCorruptWAL.Error()
-			continue
-		}
-		slot, err := page.DecodeWALHeaderSlot(hdrBytes[off:off+page.WALHeaderSlotSize], i)
-		if err != nil {
-			rep.HeaderSlots[i].Error = err.Error()
-			if fatalErr == nil && errors.Is(err, page.ErrUnsupportedFormat) {
-				fatalErr = err
-			}
-			continue
-		}
-		if slot.DBSalt != sb.DBSalt || slot.Encrypted() != sb.Encrypted {
-			rep.HeaderSlots[i].Error = ErrWALMismatch.Error()
-			if fatalErr == nil {
-				fatalErr = ErrWALMismatch
-			}
-			continue
-		}
-		rep.HeaderSlots[i].Valid = true
-		rep.HeaderSlots[i].Flags = slot.Flags
-		rep.HeaderSlots[i].WALGeneration = slot.WALGeneration
-		rep.HeaderSlots[i].BaseCheckpointLSN = slot.BaseCheckpointLSN
-		valid[i] = slot
-		ok[i] = true
-	}
-
-	if fatalErr != nil {
-		return page.WALHeaderSlot{}, false, fatalErr
-	}
-
-	switch {
-	case ok[0] && ok[1]:
-		if valid[1].WALGeneration > valid[0].WALGeneration {
-			return valid[1], true, nil
-		}
-		return valid[0], true, nil
-	case ok[0]:
-		return valid[0], true, nil
-	case ok[1]:
-		return valid[1], true, nil
-	default:
-		return page.WALHeaderSlot{}, false, nil
-	}
-}
-
 func scanWALFramesForInspect(
 	scan *walInspectScan,
 	walSize int64,
@@ -369,8 +307,7 @@ func scanWALFramesForInspect(
 	var pageBuf page.Buffer
 	off := int64(WALHeaderSize)
 	expectedLSN := hdr.BaseCheckpointLSN + 1
-	var activeTxID, txStartLSN, maxSeenTxID uint64
-	var activeFrames []inspectFrameRec
+	var tx walFrameTxState
 
 	for off < walSize {
 		if err := readFullAt(scan.walFile, hdrBuf[:], off); err != nil {
@@ -393,7 +330,7 @@ func scanWALFramesForInspect(
 			}
 			break
 		}
-		if !advanceInspectTxState(fh, &activeTxID, &txStartLSN, &maxSeenTxID, &activeFrames) {
+		if !tx.advance(fh) {
 			scan.report.TornTailOffset = off
 			scan.report.Errors = append(scan.report.Errors, fmt.Sprintf("invalid tx transition at offset %d", off))
 			break
@@ -406,14 +343,14 @@ func scanWALFramesForInspect(
 				if !errors.Is(rerr, io.EOF) {
 					scan.report.Errors = append(scan.report.Errors, rerr.Error())
 				}
-				scan.report.UncommittedFrames = len(activeFrames)
+				scan.report.UncommittedFrames = len(tx.activeFrames)
 				return
 			}
 			payloadCRC := page.WALPayloadCRC32C(sb.DBSalt, hdr.WALGeneration, &pageBuf)
 			if payloadCRC != fh.PayloadCRC32C {
 				scan.report.TornTailOffset = off
 				scan.report.Errors = append(scan.report.Errors, fmt.Sprintf("payload CRC mismatch at offset %d", off))
-				scan.report.UncommittedFrames = len(activeFrames)
+				scan.report.UncommittedFrames = len(tx.activeFrames)
 				return
 			}
 			var p0Copy *page.Buffer
@@ -421,7 +358,7 @@ func scanWALFramesForInspect(
 				cp := pageBuf
 				p0Copy = &cp
 			}
-			activeFrames = append(activeFrames, inspectFrameRec{
+			tx.activeFrames = append(tx.activeFrames, walFrameRec{
 				pageID:     fh.PageID,
 				lsn:        fh.LSN,
 				walOffset:  off,
@@ -431,102 +368,51 @@ func scanWALFramesForInspect(
 			})
 			scan.report.TotalFrames++
 			expectedLSN++
-			off += WALFrameHeaderSize + page.PageSize
+			off += walFrameStride
 
 		case page.FrameRollbackTo:
-			minTarget := max(hdr.BaseCheckpointLSN, txStartLSN-1)
-			if fh.Aux64 < minTarget || fh.Aux64 >= fh.LSN {
+			if !tx.rollbackTo(hdr.BaseCheckpointLSN, fh) {
 				scan.report.TornTailOffset = off
 				scan.report.Errors = append(scan.report.Errors, fmt.Sprintf("invalid rollback LSN at offset %d", off))
-				scan.report.UncommittedFrames = len(activeFrames)
+				scan.report.UncommittedFrames = len(tx.activeFrames)
 				return
-			}
-			for len(activeFrames) > 0 && activeFrames[len(activeFrames)-1].lsn > fh.Aux64 {
-				activeFrames = activeFrames[:len(activeFrames)-1]
 			}
 			scan.report.TotalFrames++
 			expectedLSN++
 			off += WALFrameHeaderSize
 
 		case page.FrameAbort:
-			activeTxID = 0
-			activeFrames = activeFrames[:0]
+			tx.reset()
 			scan.report.TotalFrames++
 			scan.report.AbortedTxCount++
 			expectedLSN++
 			off += WALFrameHeaderSize
 
 		case page.FrameCommit:
-			if !applyInspectCommit(scan, fh, activeFrames, sb, cipher) {
+			if !applyInspectCommit(scan, fh, &tx, sb, cipher) {
 				scan.report.TornTailOffset = off
 				scan.report.Errors = append(scan.report.Errors, fmt.Sprintf("invalid commit frame at offset %d", off))
-				scan.report.UncommittedFrames = len(activeFrames)
+				scan.report.UncommittedFrames = len(tx.activeFrames)
 				return
 			}
-			activeTxID = 0
-			activeFrames = activeFrames[:0]
+			tx.reset()
 			scan.report.TotalFrames++
 			expectedLSN++
 			off += WALFrameHeaderSize
 		}
 	}
-	scan.report.UncommittedFrames = len(activeFrames)
-}
-
-func advanceInspectTxState(
-	fh page.WALFrameHeader,
-	activeTxID, txStartLSN, maxSeenTxID *uint64,
-	activeFrames *[]inspectFrameRec,
-) bool {
-	if *activeTxID == 0 {
-		if fh.Type == page.FrameRollbackTo || fh.Type == page.FrameAbort || fh.TxID <= *maxSeenTxID {
-			return false
-		}
-		*activeTxID = fh.TxID
-		*maxSeenTxID = fh.TxID
-		*txStartLSN = fh.LSN
-		*activeFrames = (*activeFrames)[:0]
-		return true
-	}
-	if fh.TxID != *activeTxID {
-		if fh.TxID <= *maxSeenTxID || (fh.Type != page.FramePage && fh.Type != page.FrameCommit) {
-			return false
-		}
-		*activeTxID = fh.TxID
-		*maxSeenTxID = fh.TxID
-		*txStartLSN = fh.LSN
-		*activeFrames = (*activeFrames)[:0]
-	}
-	return true
+	scan.report.UncommittedFrames = len(tx.activeFrames)
 }
 
 func applyInspectCommit(
 	scan *walInspectScan,
 	fh page.WALFrameHeader,
-	activeFrames []inspectFrameRec,
+	tx *walFrameTxState,
 	sb *page.SuperblockInspect,
 	cipher *page.Cipher,
 ) bool {
-	var digest page.TxDigest
-	var lastPage0 *page.Buffer
-	for i := range activeFrames {
-		f := &activeFrames[i]
-		if uint32(f.pageID) >= fh.DBTotalPages {
-			return false
-		}
-		digest.WriteFrame(f.walOffset, f.hdrCRC, f.payloadCRC)
-		if f.pageID == page.SuperblockPageID && f.page0Buf != nil {
-			lastPage0 = f.page0Buf
-		}
-	}
-	if fh.DBTotalPages == 0 || digest.Sum32() != fh.TxDigest {
-		return false
-	}
-	if !sb.Encrypted {
-		if fh.Aux64 != 0 {
-			return false
-		}
-	} else if fh.Aux64 == 0 || fh.Aux64 > page.MaxEncryptedPageWrites || fh.Aux64 < scan.latestEncWrites {
+	lastPage0, ok := tx.prepareCommit(fh, sb.Encrypted, scan.latestEncWrites)
+	if !ok {
 		return false
 	}
 	var page0Meta page.SuperblockMeta
@@ -568,8 +454,8 @@ func applyInspectCommit(
 	scan.lastValidCommitLSN = fh.LSN
 
 	recordPages := !scan.hasPriorMeta || sb.ActiveMeta == nil || fh.LSN > sb.ActiveMeta.CheckpointLSN
-	for i := range activeFrames {
-		f := &activeFrames[i]
+	for i := range tx.activeFrames {
+		f := &tx.activeFrames[i]
 		if recordPages {
 			if f.pageID != page.SuperblockPageID {
 				scan.committedPages[f.pageID] = committedWALPage{

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strconv"
 
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
@@ -98,7 +97,7 @@ func newBulkBase(
 		}
 	}
 
-	spName := "__ghala_btree_" + strconv.FormatUint(btreeSavepointSeq.Add(1), 10)
+	spName := pager.NextInternalSavepointName(internalSavepointPrefix)
 	if err := rw.Savepoint(ctx, spName); err != nil {
 		return nil, err
 	}

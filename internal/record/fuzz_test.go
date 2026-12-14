@@ -2,6 +2,7 @@ package record
 
 import (
 	"bytes"
+	"cmp"
 	"math"
 	"strings"
 	"testing"
@@ -147,9 +148,9 @@ func FuzzKeyEncodeOrder(f *testing.F) {
 		}
 		var cmpTuple int
 		for idx, colSpec := range spec {
-			c, cerr := CompareKeyValue(colSpec, v1[idx], v2[idx])
+			c, cerr := compareKeyValue(colSpec, v1[idx], v2[idx])
 			if cerr != nil {
-				t.Fatalf("CompareKeyValue[%d]: %v", idx, cerr)
+				t.Fatalf("compareKeyValue[%d]: %v", idx, cerr)
 			}
 			if c != 0 {
 				cmpTuple = c
@@ -161,4 +162,99 @@ func FuzzKeyEncodeOrder(f *testing.F) {
 			t.Fatalf("key order mismatch: tupleCmp=%d bytesCmp=%d v1=%v v2=%v", cmpTuple, cmpBytes, v1, v2)
 		}
 	})
+}
+
+func compareKeyValue(spec KeyColumnSpec, a, b Value) (int, error) {
+	if err := validateKeySpecs([]KeyColumnSpec{spec}); err != nil {
+		return 0, err
+	}
+	if err := validateKeyOperand(spec, a); err != nil {
+		return 0, err
+	}
+	if err := validateKeyOperand(spec, b); err != nil {
+		return 0, err
+	}
+
+	if a.IsNull() || b.IsNull() {
+		if a.IsNull() && b.IsNull() {
+			return 0, nil
+		}
+		if a.IsNull() {
+			if spec.NullsFirst {
+				return -1, nil
+			}
+			return 1, nil
+		}
+		if spec.NullsFirst {
+			return 1, nil
+		}
+		return -1, nil
+	}
+
+	var c int
+	if spec.Dynamic {
+		ta, okA := dynamicFamilyTag(a.Type())
+		tb, okB := dynamicFamilyTag(b.Type())
+		if !okA || !okB {
+			return 0, ErrTypeMismatch
+		}
+		if ta != tb {
+			c = cmp.Compare(ta, tb)
+			if spec.Desc {
+				c = -c
+			}
+			return c, nil
+		}
+		if ta == dynTagNumber {
+			ea, da := encodeDynamicNumberParts(a)
+			eb, db := encodeDynamicNumberParts(b)
+			c = cmp.Or(cmp.Compare(ea, eb), cmp.Compare(da, db))
+			if spec.Desc {
+				c = -c
+			}
+			return c, nil
+		}
+	}
+
+	switch a.Type() {
+	case TypeBool:
+		if a.Bool() != b.Bool() {
+			if !a.Bool() {
+				c = -1
+			} else {
+				c = 1
+			}
+		}
+	case TypeInt:
+		c = cmp.Compare(a.Int64(), b.Int64())
+	case TypeFloat:
+		c = cmp.Compare(encodeSortableFloatBits(a.Float64()), encodeSortableFloatBits(b.Float64()))
+	case TypeText:
+		c = cmp.Compare(a.Text(), b.Text())
+	case TypeBlob:
+		c = bytes.Compare(a.bytes, b.bytes)
+	case TypeDate:
+		c = cmp.Compare(a.DateDays(), b.DateDays())
+	case TypeTime:
+		c = cmp.Compare(a.TimeNanos(), b.TimeNanos())
+	case TypeTimestamp:
+		as, an := a.Timestamp()
+		bs, bn := b.Timestamp()
+		if as != bs {
+			c = cmp.Compare(as, bs)
+		} else {
+			c = cmp.Compare(an, bn)
+		}
+	case TypeUUID:
+		au := a.UUID()
+		bu := b.UUID()
+		c = bytes.Compare(au[:], bu[:])
+	case TypeEnum:
+		c = cmp.Compare(a.Enum(), b.Enum())
+	}
+
+	if spec.Desc {
+		c = -c
+	}
+	return c, nil
 }

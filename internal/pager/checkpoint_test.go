@@ -1235,3 +1235,78 @@ func TestCheckpointSimVFSPowerLossAndFaultMatrix(t *testing.T) {
 	}
 	_ = io.EOF
 }
+
+type walSyncHookFile struct {
+	vfs.File
+	onSync func()
+}
+
+func (f *walSyncHookFile) Sync(mode vfs.SyncMode) error {
+	if f.onSync != nil {
+		f.onSync()
+	}
+	return f.File.Sync(mode)
+}
+
+func TestEnforceMaxWALSize_RejectsStage2WhenBaseCkptMismatchesLatest(t *testing.T) {
+	ctx := context.Background()
+	fs := vfs.NewMemFS()
+	const walCap = WALHeaderSize + 2*walFrameStride
+	p, err := Open(ctx, "mismatch.db", Options{
+		FS:                    fs,
+		CacheSizeBytes:        MinCacheFrames * page.PageSize,
+		Durability:            DurabilityPowerLoss,
+		DisableAutoCheckpoint: true,
+		MaxWALSizeBytes:       walCap,
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	wtx, err := p.BeginWrite(ctx)
+	if err != nil {
+		t.Fatalf("BeginWrite 1: %v", err)
+	}
+	for range 2 {
+		pg, aerr := wtx.AllocPage(ctx, page.KindTableLeaf)
+		if aerr != nil {
+			t.Fatalf("AllocPage: %v", aerr)
+		}
+		writePatternPage(pg, 7)
+		pg.Release()
+	}
+	if err := wtx.Commit(ctx); err != nil {
+		t.Fatalf("Commit 1: %v", err)
+	}
+
+	var bumped atomic.Bool
+	origWAL := p.walFile
+	p.walFile = &walSyncHookFile{
+		File: origWAL,
+		onSync: func() {
+			if bumped.CompareAndSwap(false, true) {
+				p.stateMu.Lock()
+				p.walIndex.latestCommittedLSN++
+				p.stateMu.Unlock()
+			}
+		},
+	}
+
+	err = p.enforceMaxWALSize(ctx)
+	p.stateMu.Lock()
+	p.walIndex.latestCommittedLSN--
+	p.stateMu.Unlock()
+	if !errors.Is(err, ErrWALSizeLimitExceeded) {
+		t.Fatalf(
+			"enforceMaxWALSize with post-stage1 baseCkpt != latestCommitted = %v, want ErrWALSizeLimitExceeded",
+			err,
+		)
+	}
+	p.stateMu.RLock()
+	walGen := p.walGen
+	p.stateMu.RUnlock()
+	if walGen != 1 || p.Stats().WALSizeBytes < walCap {
+		t.Fatalf("WAL reset unexpectedly: gen=%d size=%d", walGen, p.Stats().WALSizeBytes)
+	}
+}

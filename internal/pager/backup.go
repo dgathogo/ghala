@@ -336,7 +336,7 @@ func (p *Pager) runBackupWithSnapshot(
 }
 
 func (p *Pager) streamBackupPages(ctx context.Context, snapTx *ReadTx, tmpFile vfs.File) error {
-	var frameBuf [WALFrameHeaderSize + page.PageSize]byte
+	var frameBuf [walFrameStride]byte
 	var plainBuf page.Buffer
 	pageBuf := (*page.Buffer)(frameBuf[WALFrameHeaderSize:])
 

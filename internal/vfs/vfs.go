@@ -117,3 +117,68 @@ type FS interface {
 	SyncDir(dir string) error
 	MkdirAll(dir string) error
 }
+
+// AdvisoryLock tracks shared/exclusive advisory locks on a backing inode.
+// Its zero value represents an unlocked state.
+type AdvisoryLock struct {
+	sharedCount int
+	exclusive   bool
+}
+
+// TryLock attempts to acquire mode on l.
+func (l *AdvisoryLock) TryLock(mode LockMode) error {
+	switch mode {
+	case LockShared:
+		if l.exclusive {
+			return ErrLocked
+		}
+		l.sharedCount++
+		return nil
+	case LockExclusive:
+		if l.exclusive || l.sharedCount > 0 {
+			return ErrLocked
+		}
+		l.exclusive = true
+		return nil
+	default:
+		return fmt.Errorf("%w: unknown lock mode %d", ErrInvalidOptions, mode)
+	}
+}
+
+// Unlock releases mode on l.
+func (l *AdvisoryLock) Unlock(mode LockMode) {
+	switch mode {
+	case LockShared:
+		if l.sharedCount > 0 {
+			l.sharedCount--
+		}
+	case LockExclusive:
+		l.exclusive = false
+	}
+}
+
+// Transition updates a file handle's held lock mode to target.
+func (l *AdvisoryLock) Transition(readOnly bool, held *LockMode, target LockMode) error {
+	if !target.Valid() {
+		return fmt.Errorf("%w: unknown lock mode %d", ErrInvalidOptions, target)
+	}
+	if readOnly && target == LockExclusive {
+		return ErrReadOnly
+	}
+	if target == LockNone {
+		l.Unlock(*held)
+		*held = LockNone
+		return nil
+	}
+	if *held == target {
+		return nil
+	}
+	if *held != LockNone {
+		return ErrNotSupported
+	}
+	if err := l.TryLock(target); err != nil {
+		return err
+	}
+	*held = target
+	return nil
+}

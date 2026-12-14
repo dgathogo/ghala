@@ -2,8 +2,6 @@ package page
 
 import (
 	"encoding/binary"
-	"encoding/hex"
-	"hash/crc32"
 )
 
 // String returns the human-readable Format v1 name of k.
@@ -69,155 +67,8 @@ type SuperblockInspect struct {
 // On an encrypted database without a key, InspectSuperblock returns prefix metadata with
 // Encrypted=true, Decrypted=false, ActiveSlot=-1 and nil error.
 func InspectSuperblock(src *Buffer, encryptionKey []byte) (SuperblockInspect, *Cipher, error) {
-	rep := SuperblockInspect{ActiveSlot: -1}
-	if src == nil {
-		rep.Error = ErrCorruptSuperblock.Error()
-		return rep, nil, ErrCorruptSuperblock
-	}
-
-	copy(rep.RawPrefix[:], src[:SuperblockPrefixLen])
-	rep.MagicValid = string(src[0:8]) == superblockMagic
-	if rep.MagicValid {
-		rep.Magic = "GHALA01"
-	} else {
-		rep.Magic = "hex:" + hex.EncodeToString(src[0:8])
-	}
-
-	gotPrefixCRC := binary.LittleEndian.Uint32(src[sbPrefixCRCOff:SuperblockPrefixLen])
-	wantPrefixCRC := crc32.Checksum(src[:sbPrefixCRCOff], castagnoliTable)
-	rep.PrefixCRCValid = gotPrefixCRC == wantPrefixCRC
-
-	if !rep.MagicValid {
-		rep.Error = ErrInvalidMagic.Error()
-		return rep, nil, ErrInvalidMagic
-	}
-	if !rep.PrefixCRCValid {
-		rep.Error = ErrCorruptSuperblock.Error()
-		return rep, nil, ErrCorruptSuperblock
-	}
-
-	rep.FormatMajor = binary.LittleEndian.Uint16(src[8:10])
-	rep.PageSize = binary.LittleEndian.Uint16(src[10:12])
-	rep.ReservedBytesPerPage = binary.LittleEndian.Uint16(src[12:14])
-	rep.HeaderFlags = binary.LittleEndian.Uint16(src[14:16])
-	rep.ReadCompatFlags = binary.LittleEndian.Uint32(src[16:20])
-	rep.WriteCompatFlags = binary.LittleEndian.Uint32(src[20:24])
-	rep.DBSalt = binary.LittleEndian.Uint64(src[24:32])
-	rep.CipherSuite = binary.LittleEndian.Uint32(src[64:68])
-	rep.KDFParams = binary.LittleEndian.Uint32(src[68:72])
-	rep.Encrypted = rep.HeaderFlags&HeaderFlagEncrypted != 0
-
-	if rep.FormatMajor != FormatMajor || rep.PageSize != PageSize ||
-		rep.HeaderFlags&^HeaderFlagEncrypted != 0 ||
-		rep.ReadCompatFlags&^ReadCompatEncrypted != 0 ||
-		rep.CipherSuite > CipherSuiteAES256GCM ||
-		rep.KDFParams != 0 {
-		rep.Error = ErrUnsupportedFormat.Error()
-		return rep, nil, ErrUnsupportedFormat
-	}
-
-	compatEnc := rep.ReadCompatFlags&ReadCompatEncrypted != 0
-	if rep.Encrypted != compatEnc || rep.Encrypted != (rep.CipherSuite == CipherSuiteAES256GCM) || rep.DBSalt == 0 {
-		rep.Error = ErrCorruptSuperblock.Error()
-		return rep, nil, ErrCorruptSuperblock
-	}
-	if !rep.Encrypted {
-		if rep.ReservedBytesPerPage != 0 ||
-			!isAllZero(src[32:64]) ||
-			!isAllZero(src[sbKeyVerifierOff:sbReservedImmOff]) {
-			rep.Error = ErrCorruptSuperblock.Error()
-			return rep, nil, ErrCorruptSuperblock
-		}
-	} else {
-		if rep.ReservedBytesPerPage < MinEncryptedReserve ||
-			rep.ReservedBytesPerPage > MaxEncryptedReserve ||
-			!isAllZero(src[sbKeyVerifierOff+sbKeyVerifierNonceEnd:sbReservedImmOff]) {
-			rep.Error = ErrCorruptSuperblock.Error()
-			return rep, nil, ErrCorruptSuperblock
-		}
-	}
-	if rep.WriteCompatFlags == 0 && !isAllZero(src[sbReservedImmOff:sbPrefixCRCOff]) {
-		rep.Error = ErrCorruptSuperblock.Error()
-		return rep, nil, ErrCorruptSuperblock
-	}
-
-	var c *Cipher
-	if !rep.Encrypted {
-		if len(encryptionKey) > 0 {
-			rep.Error = ErrInvalidKey.Error()
-			return rep, nil, ErrInvalidKey
-		}
-	} else {
-		if len(encryptionKey) == 0 {
-			return rep, nil, nil
-		}
-		if len(encryptionKey) != 32 {
-			rep.Error = ErrInvalidKey.Error()
-			return rep, nil, ErrInvalidKey
-		}
-		var kdfSalt [32]byte
-		copy(kdfSalt[:], src[32:64])
-		var keyVerifier [sbKeyVerifierLen]byte
-		copy(keyVerifier[:], src[sbKeyVerifierOff:sbReservedImmOff])
-
-		var derr error
-		c, derr = DeriveCipher(encryptionKey, kdfSalt, rep.DBSalt)
-		if derr != nil {
-			rep.Error = ErrInvalidKey.Error()
-			return rep, nil, ErrInvalidKey
-		}
-		var plainVerifier [16]byte
-		out, verr := c.verifierAEAD.Open(
-			plainVerifier[:0],
-			keyVerifier[sbKeyVerifierCipherLen:sbKeyVerifierNonceEnd],
-			keyVerifier[:sbKeyVerifierCipherLen],
-			src[:sbKeyVerifierAADLen],
-		)
-		if verr != nil || string(out) != keyVerifierPlain {
-			rep.Error = ErrInvalidKey.Error()
-			return rep, nil, ErrInvalidKey
-		}
-	}
-
-	slotOffs := [2]int{SuperblockSlot0Off, SuperblockSlot1Off}
-	for i, off := range slotOffs {
-		rep.Slots[i].SlotIndex = i
-		meta, serr := decodeSlot(&rep.RawPrefix, rep.WriteCompatFlags, src[off:off+SuperblockSlotSize], i, c)
-		if serr != nil {
-			rep.Slots[i].Error = serr.Error()
-			continue
-		}
-		metaCopy := meta
-		rep.Slots[i].Valid = true
-		rep.Slots[i].Meta = &metaCopy
-	}
-	rep.Decrypted = true
-
-	switch {
-	case rep.Slots[0].Valid && rep.Slots[1].Valid:
-		if rep.Slots[1].Meta.MetaSeq > rep.Slots[0].Meta.MetaSeq {
-			rep.ActiveSlot = 1
-		} else {
-			rep.ActiveSlot = 0
-		}
-	case rep.Slots[0].Valid:
-		rep.ActiveSlot = 0
-	case rep.Slots[1].Valid:
-		rep.ActiveSlot = 1
-	default:
-		rep.Error = ErrCorruptSuperblock.Error()
-		return rep, c, ErrCorruptSuperblock
-	}
-	activeCopy := *rep.Slots[rep.ActiveSlot].Meta
-	rep.ActiveMeta = &activeCopy
-	if rep.ActiveMeta.DynamicReadCompatFlags != 0 {
-		rep.Error = ErrUnsupportedFormat.Error()
-		return rep, c, ErrUnsupportedFormat
-	}
-	if c != nil {
-		c.AdvanceWrites(rep.ActiveMeta.EncryptedPageWrites)
-	}
-	return rep, c, nil
+	rep, _, _, c, err := decodeSuperblockCore(src, encryptionKey, true, true)
+	return rep, c, err
 }
 
 // InspectWALPage0 decodes a Slot-0-normalized Page 0 image recovered from a committed WAL frame.
@@ -227,31 +78,7 @@ func InspectWALPage0(
 	writeCompatFlags uint32,
 	c *Cipher,
 ) (SuperblockMeta, error) {
-	if src == nil {
-		return SuperblockMeta{}, ErrCorruptSuperblock
-	}
-	prefixMatch := true
-	for i := range SuperblockPrefixLen {
-		if src[i] != rawPrefix[i] {
-			prefixMatch = false
-			break
-		}
-	}
-	if !prefixMatch {
-		return SuperblockMeta{}, ErrCorruptSuperblock
-	}
-	slotSlice := src[SuperblockSlot0Off : SuperblockSlot0Off+SuperblockSlotSize]
-	meta, err := decodeSlot(&rawPrefix, writeCompatFlags, slotSlice, 0, c)
-	if err != nil {
-		return SuperblockMeta{}, err
-	}
-	if meta.DynamicReadCompatFlags != 0 {
-		return SuperblockMeta{}, ErrUnsupportedFormat
-	}
-	if meta.MetaSeq != 1 {
-		return SuperblockMeta{}, ErrCorruptSuperblock
-	}
-	return meta, nil
+	return decodeWALPage0(src, &rawPrefix, writeCompatFlags, c)
 }
 
 // SlottedHeaderInspect describes the 16-byte TypeHeader of a table or index B+Tree page.

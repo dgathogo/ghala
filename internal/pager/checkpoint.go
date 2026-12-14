@@ -41,6 +41,25 @@ func tryAcquireSem(sem chan struct{}) bool {
 	}
 }
 
+func (p *Pager) checkOpenLocked() error {
+	if p.closed || p.closing {
+		return ErrClosed
+	}
+	if p.brokenErr != nil {
+		return p.brokenErr
+	}
+	return nil
+}
+
+func (p *Pager) recordBgCheckpointErr(ctx context.Context, msg string, err error) {
+	if ctx.Err() == nil && !errors.Is(err, ErrClosed) {
+		p.backgroundErrors.Add(1)
+		if p.logger != nil && p.logger.Enabled(ctx, slog.LevelWarn) {
+			p.logger.Warn(msg, slog.String("error", err.Error()))
+		}
+	}
+}
+
 // Checkpoint flushes committed WAL frames into the base database file and, in
 // CheckpointRestart mode, drains active readers and resets the WAL generation.
 func (p *Pager) Checkpoint(ctx context.Context, mode CheckpointMode) (CheckpointResult, error) {
@@ -74,12 +93,7 @@ func (p *Pager) Checkpoint(ctx context.Context, mode CheckpointMode) (Checkpoint
 	defer func() { <-p.ckptSem }()
 
 	p.stateMu.RLock()
-	if p.closed || p.closing {
-		p.stateMu.RUnlock()
-		return result, ErrClosed
-	}
-	if p.brokenErr != nil {
-		err := p.brokenErr
+	if err := p.checkOpenLocked(); err != nil {
 		p.stateMu.RUnlock()
 		return result, err
 	}
@@ -128,13 +142,7 @@ func (p *Pager) Checkpoint(ctx context.Context, mode CheckpointMode) (Checkpoint
 
 	for {
 		p.stateMu.Lock()
-		if p.closed || p.closing {
-			p.stateMu.Unlock()
-			<-p.writeSem
-			return result, ErrClosed
-		}
-		if p.brokenErr != nil {
-			err := p.brokenErr
+		if err := p.checkOpenLocked(); err != nil {
 			p.stateMu.Unlock()
 			<-p.writeSem
 			return result, err
@@ -210,12 +218,7 @@ func (p *Pager) runCheckpointStage1(ctx context.Context) (uint64, uint32, time.D
 		defer trace.StartRegion(traceCtx(ctx), "ghala.checkpoint_stage1").End()
 	}
 	p.stateMu.RLock()
-	if p.closed || p.closing {
-		p.stateMu.RUnlock()
-		return 0, 0, 0, ErrClosed
-	}
-	if p.brokenErr != nil {
-		err := p.brokenErr
+	if err := p.checkOpenLocked(); err != nil {
 		p.stateMu.RUnlock()
 		return 0, 0, 0, err
 	}
@@ -375,12 +378,7 @@ func (p *Pager) executeStage2Reset(ctx context.Context) (uint64, bool, uint64, t
 		defer trace.StartRegion(traceCtx(ctx), "ghala.checkpoint_stage2").End()
 	}
 	p.stateMu.RLock()
-	if p.closed || p.closing {
-		p.stateMu.RUnlock()
-		return 0, false, 0, 0, ErrClosed
-	}
-	if p.brokenErr != nil {
-		err := p.brokenErr
+	if err := p.checkOpenLocked(); err != nil {
 		p.stateMu.RUnlock()
 		return 0, false, 0, 0, err
 	}
@@ -616,12 +614,7 @@ func (p *Pager) enforceMaxWALSize(ctx context.Context) error {
 	defer func() { <-p.ckptSem }()
 
 	p.stateMu.RLock()
-	if p.closed || p.closing {
-		p.stateMu.RUnlock()
-		return ErrClosed
-	}
-	if p.brokenErr != nil {
-		err := p.brokenErr
+	if err := p.checkOpenLocked(); err != nil {
 		p.stateMu.RUnlock()
 		return err
 	}
@@ -645,12 +638,7 @@ func (p *Pager) enforceMaxWALSize(ctx context.Context) error {
 	}()
 
 	p.stateMu.RLock()
-	if p.closed || p.closing {
-		p.stateMu.RUnlock()
-		return ErrClosed
-	}
-	if p.brokenErr != nil {
-		err := p.brokenErr
+	if err := p.checkOpenLocked(); err != nil {
 		p.stateMu.RUnlock()
 		return err
 	}
@@ -667,59 +655,18 @@ func (p *Pager) enforceMaxWALSize(ctx context.Context) error {
 	}
 	defer func() { <-p.writeSem }()
 
-	p.stateMu.RLock()
-	if p.closed || p.closing {
-		p.stateMu.RUnlock()
-		return ErrClosed
-	}
-	if p.brokenErr != nil {
-		err := p.brokenErr
-		p.stateMu.RUnlock()
-		return err
-	}
-	if p.activeReaders.Load() > 0 {
-		p.stateMu.RUnlock()
+	var blocked bool
+	walReset, blocked, _, err = p.runLockedStage1AndReset(ctx, prevBase, &advanced)
+	if blocked {
 		p.logWALSizeLimitExceeded()
 		return ErrWALSizeLimitExceeded
 	}
-	baseCkpt := p.walIndex.BaseCheckpointLSN()
-	latestCommitted, _ := p.walIndex.LatestSnapshot()
-	p.stateMu.RUnlock()
-
-	if baseCkpt < latestCommitted {
-		sLSN, _, _, err := p.runCheckpointStage1(ctx)
-		if err != nil {
-			return err
-		}
-		if sLSN > prevBase {
-			advanced = true
-		}
-	}
-
-	p.stateMu.RLock()
-	if p.closed || p.closing {
-		p.stateMu.RUnlock()
-		return ErrClosed
-	}
-	if p.brokenErr != nil {
-		err := p.brokenErr
-		p.stateMu.RUnlock()
-		return err
-	}
-	if p.activeReaders.Load() > 0 {
-		p.stateMu.RUnlock()
-		p.logWALSizeLimitExceeded()
-		return ErrWALSizeLimitExceeded
-	}
-	p.stateMu.RUnlock()
-
-	_, walReset, _, _, err = p.executeStage2Reset(ctx)
 	return err
 }
 
 func (p *Pager) evaluateAutoCheckpointState() (canStage1, canStage2, ok bool) {
 	p.stateMu.RLock()
-	if p.closed || p.closing || p.brokenErr != nil {
+	if err := p.checkOpenLocked(); err != nil {
 		p.stateMu.RUnlock()
 		return false, false, false
 	}
@@ -782,7 +729,7 @@ func (p *Pager) runAutoCheckpointStep() {
 	defer func() { <-p.ckptSem }()
 
 	p.stateMu.RLock()
-	if p.closed || p.closing || p.brokenErr != nil {
+	if err := p.checkOpenLocked(); err != nil {
 		p.stateMu.RUnlock()
 		return
 	}
@@ -806,12 +753,7 @@ func (p *Pager) runAutoCheckpointStep() {
 	if canStage1 {
 		safeLSN, _, _, err := p.runCheckpointStage1(p.bgCtx)
 		if err != nil {
-			if p.bgCtx.Err() == nil && !errors.Is(err, ErrClosed) {
-				p.backgroundErrors.Add(1)
-				if p.logger != nil && p.logger.Enabled(p.bgCtx, slog.LevelWarn) {
-					p.logger.Warn("background checkpoint failed", slog.String("error", err.Error()))
-				}
-			}
+			p.recordBgCheckpointErr(p.bgCtx, "background checkpoint failed", err)
 			return
 		}
 		if safeLSN > prevBase {
@@ -843,26 +785,28 @@ func (p *Pager) runAutoCheckpointStep() {
 	}
 }
 
-func (p *Pager) tryAutoStage2LockedCkptAndWrite(prevBase uint64, advanced *bool) bool {
+func (p *Pager) runLockedStage1AndReset(
+	ctx context.Context,
+	prevBase uint64,
+	advanced *bool,
+) (walReset, blocked bool, errStage int, err error) {
 	p.stateMu.RLock()
-	if p.closed || p.closing || p.brokenErr != nil || p.activeReaders.Load() > 0 {
+	if err := p.checkOpenLocked(); err != nil {
 		p.stateMu.RUnlock()
-		return false
+		return false, false, 1, err
+	}
+	if p.activeReaders.Load() > 0 {
+		p.stateMu.RUnlock()
+		return false, true, 1, nil
 	}
 	baseCkpt := p.walIndex.BaseCheckpointLSN()
 	latestCommitted, _ := p.walIndex.LatestSnapshot()
 	p.stateMu.RUnlock()
 
 	if baseCkpt < latestCommitted {
-		sLSN, _, _, err := p.runCheckpointStage1(p.bgCtx)
+		sLSN, _, _, err := p.runCheckpointStage1(ctx)
 		if err != nil {
-			if p.bgCtx.Err() == nil && !errors.Is(err, ErrClosed) {
-				p.backgroundErrors.Add(1)
-				if p.logger != nil && p.logger.Enabled(p.bgCtx, slog.LevelWarn) {
-					p.logger.Warn("background checkpoint stage 1 failed", slog.String("error", err.Error()))
-				}
-			}
-			return false
+			return false, false, 1, err
 		}
 		if sLSN > prevBase {
 			*advanced = true
@@ -870,26 +814,37 @@ func (p *Pager) tryAutoStage2LockedCkptAndWrite(prevBase uint64, advanced *bool)
 	}
 
 	p.stateMu.RLock()
-	if p.closed || p.closing || p.brokenErr != nil || p.activeReaders.Load() > 0 {
+	if err := p.checkOpenLocked(); err != nil {
 		p.stateMu.RUnlock()
-		return false
+		return false, false, 2, err
+	}
+	if p.activeReaders.Load() > 0 {
+		p.stateMu.RUnlock()
+		return false, true, 2, nil
 	}
 	baseCkpt = p.walIndex.BaseCheckpointLSN()
 	latestCommitted, _ = p.walIndex.LatestSnapshot()
 	p.stateMu.RUnlock()
 
 	if baseCkpt != latestCommitted {
-		return false
+		return false, true, 2, nil
 	}
 
-	_, walReset, _, _, err := p.executeStage2Reset(p.bgCtx)
+	_, walReset, _, _, err = p.executeStage2Reset(ctx)
+	return walReset, false, 2, err
+}
+
+func (p *Pager) tryAutoStage2LockedCkptAndWrite(prevBase uint64, advanced *bool) bool {
+	walReset, blocked, stage, err := p.runLockedStage1AndReset(p.bgCtx, prevBase, advanced)
 	if err != nil {
-		if p.bgCtx.Err() == nil && !errors.Is(err, ErrClosed) {
-			p.backgroundErrors.Add(1)
-			if p.logger != nil && p.logger.Enabled(p.bgCtx, slog.LevelWarn) {
-				p.logger.Warn("background checkpoint WAL reset failed", slog.String("error", err.Error()))
-			}
+		msg := "background checkpoint WAL reset failed"
+		if stage == 1 {
+			msg = "background checkpoint stage 1 failed"
 		}
+		p.recordBgCheckpointErr(p.bgCtx, msg, err)
+		return false
+	}
+	if blocked {
 		return false
 	}
 	return walReset

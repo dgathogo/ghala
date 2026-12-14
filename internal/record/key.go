@@ -1,8 +1,6 @@
 package record
 
 import (
-	"bytes"
-	"cmp"
 	"encoding/binary"
 	"fmt"
 	"math"
@@ -129,102 +127,6 @@ func validateKeyOperand(spec KeyColumnSpec, v Value) error {
 		}
 	}
 	return nil
-}
-
-// CompareKeyValue compares two Values according to a single KeyColumnSpec.
-func CompareKeyValue(spec KeyColumnSpec, a, b Value) (int, error) {
-	if err := validateKeySpecs([]KeyColumnSpec{spec}); err != nil {
-		return 0, err
-	}
-	if err := validateKeyOperand(spec, a); err != nil {
-		return 0, err
-	}
-	if err := validateKeyOperand(spec, b); err != nil {
-		return 0, err
-	}
-
-	if a.IsNull() || b.IsNull() {
-		if a.IsNull() && b.IsNull() {
-			return 0, nil
-		}
-		if a.IsNull() {
-			if spec.NullsFirst {
-				return -1, nil
-			}
-			return 1, nil
-		}
-		if spec.NullsFirst {
-			return 1, nil
-		}
-		return -1, nil
-	}
-
-	var c int
-	if spec.Dynamic {
-		ta, okA := dynamicFamilyTag(a.Type())
-		tb, okB := dynamicFamilyTag(b.Type())
-		if !okA || !okB {
-			return 0, ErrTypeMismatch
-		}
-		if ta != tb {
-			c = cmp.Compare(ta, tb)
-			if spec.Desc {
-				c = -c
-			}
-			return c, nil
-		}
-		if ta == dynTagNumber {
-			ea, da := encodeDynamicNumberParts(a)
-			eb, db := encodeDynamicNumberParts(b)
-			c = cmp.Or(cmp.Compare(ea, eb), cmp.Compare(da, db))
-			if spec.Desc {
-				c = -c
-			}
-			return c, nil
-		}
-	}
-
-	switch a.Type() {
-	case TypeBool:
-		if a.Bool() != b.Bool() {
-			if !a.Bool() {
-				c = -1
-			} else {
-				c = 1
-			}
-		}
-	case TypeInt:
-		c = cmp.Compare(a.Int64(), b.Int64())
-	case TypeFloat:
-		c = cmp.Compare(encodeSortableFloatBits(a.Float64()), encodeSortableFloatBits(b.Float64()))
-	case TypeText:
-		c = cmp.Compare(a.Text(), b.Text())
-	case TypeBlob:
-		c = bytes.Compare(a.bytes, b.bytes)
-	case TypeDate:
-		c = cmp.Compare(a.DateDays(), b.DateDays())
-	case TypeTime:
-		c = cmp.Compare(a.TimeNanos(), b.TimeNanos())
-	case TypeTimestamp:
-		as, an := a.Timestamp()
-		bs, bn := b.Timestamp()
-		if as != bs {
-			c = cmp.Compare(as, bs)
-		} else {
-			c = cmp.Compare(an, bn)
-		}
-	case TypeUUID:
-		au := a.UUID()
-		bu := b.UUID()
-		c = bytes.Compare(au[:], bu[:])
-	case TypeEnum:
-		c = cmp.Compare(a.Enum(), b.Enum())
-	}
-
-	if spec.Desc {
-		c = -c
-	}
-	return c, nil
 }
 
 // EncodeKey encodes vals according to specs into a memcomparable composite key appended to dst.

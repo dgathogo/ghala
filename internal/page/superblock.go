@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"hash/crc32"
 	"math"
 )
@@ -378,24 +379,17 @@ func decodeSlot(
 	return meta, nil
 }
 
-// DecodeWALPage0 verifies RawPrefix and decodes a Slot-0-normalized WAL Page 0 image.
-func (sb *Superblock) DecodeWALPage0(src *Buffer, c *Cipher) (SuperblockMeta, error) {
-	if sb == nil || src == nil {
+func decodeWALPage0(
+	src *Buffer,
+	rawPrefix *[SuperblockPrefixLen]byte,
+	writeCompatFlags uint32,
+	c *Cipher,
+) (SuperblockMeta, error) {
+	if src == nil || !bytes.Equal(src[:SuperblockPrefixLen], rawPrefix[:]) {
 		return SuperblockMeta{}, ErrCorruptSuperblock
 	}
-	if (c != nil) != sb.Encrypted() {
-		return SuperblockMeta{}, ErrInvalidKey
-	}
-	if !bytes.Equal(src[:SuperblockPrefixLen], sb.RawPrefix[:]) {
-		return SuperblockMeta{}, ErrCorruptSuperblock
-	}
-	meta, err := decodeSlot(
-		&sb.RawPrefix,
-		sb.WriteCompatFlags,
-		src[SuperblockSlot0Off:SuperblockSlot0Off+SuperblockSlotSize],
-		0,
-		c,
-	)
+	slotSlice := src[SuperblockSlot0Off : SuperblockSlot0Off+SuperblockSlotSize]
+	meta, err := decodeSlot(rawPrefix, writeCompatFlags, slotSlice, 0, c)
 	if err != nil {
 		return SuperblockMeta{}, err
 	}
@@ -408,157 +402,190 @@ func (sb *Superblock) DecodeWALPage0(src *Buffer, c *Cipher) (SuperblockMeta, er
 	return meta, nil
 }
 
-// DecodeSuperblock validates and decodes a Page 0 superblock and optional Cipher from src.
-func DecodeSuperblock(src *Buffer, encryptionKey []byte, readOnly bool) (*Superblock, *Cipher, error) {
+// DecodeWALPage0 verifies RawPrefix and decodes a Slot-0-normalized WAL Page 0 image.
+func (sb *Superblock) DecodeWALPage0(src *Buffer, c *Cipher) (SuperblockMeta, error) {
+	if sb == nil || src == nil {
+		return SuperblockMeta{}, ErrCorruptSuperblock
+	}
+	if (c != nil) != sb.Encrypted() {
+		return SuperblockMeta{}, ErrInvalidKey
+	}
+	return decodeWALPage0(src, &sb.RawPrefix, sb.WriteCompatFlags, c)
+}
+
+func decodeSuperblockCore(
+	src *Buffer,
+	encryptionKey []byte,
+	readOnly bool,
+	allowKeyless bool,
+) (rep SuperblockInspect, kdfSalt [32]byte, keyVerifier [sbKeyVerifierLen]byte, c *Cipher, err error) {
+	rep = SuperblockInspect{ActiveSlot: -1}
 	if src == nil {
-		return nil, nil, ErrCorruptSuperblock
+		rep.Error = ErrCorruptSuperblock.Error()
+		return rep, kdfSalt, keyVerifier, nil, ErrCorruptSuperblock
 	}
 
-	// 1. Magic check before PrefixCRC32C.
-	if string(src[0:8]) != superblockMagic {
-		return nil, nil, ErrInvalidMagic
+	copy(rep.RawPrefix[:], src[:SuperblockPrefixLen])
+	rep.MagicValid = string(src[0:8]) == superblockMagic
+	if rep.MagicValid {
+		rep.Magic = "GHALA01"
+	} else {
+		rep.Magic = "hex:" + hex.EncodeToString(src[0:8])
 	}
 
-	// 2. PrefixCRC32C check.
 	gotPrefixCRC := binary.LittleEndian.Uint32(src[sbPrefixCRCOff:SuperblockPrefixLen])
 	wantPrefixCRC := crc32.Checksum(src[:sbPrefixCRCOff], castagnoliTable)
-	if gotPrefixCRC != wantPrefixCRC {
-		return nil, nil, ErrCorruptSuperblock
+	rep.PrefixCRCValid = gotPrefixCRC == wantPrefixCRC
+
+	if !rep.MagicValid {
+		rep.Error = ErrInvalidMagic.Error()
+		return rep, kdfSalt, keyVerifier, nil, ErrInvalidMagic
+	}
+	if !rep.PrefixCRCValid {
+		rep.Error = ErrCorruptSuperblock.Error()
+		return rep, kdfSalt, keyVerifier, nil, ErrCorruptSuperblock
 	}
 
-	// 3. Format version, page size, cipher suite, KDF params, and static compatibility bitmasks.
-	formatMajor := binary.LittleEndian.Uint16(src[8:10])
-	pageSize := binary.LittleEndian.Uint16(src[10:12])
-	reservedBytes := binary.LittleEndian.Uint16(src[12:14])
-	headerFlags := binary.LittleEndian.Uint16(src[14:16])
-	readCompatFlags := binary.LittleEndian.Uint32(src[16:20])
-	writeCompatFlags := binary.LittleEndian.Uint32(src[20:24])
-	cipherSuite := binary.LittleEndian.Uint32(src[64:68])
-	kdfParams := binary.LittleEndian.Uint32(src[68:72])
+	rep.FormatMajor = binary.LittleEndian.Uint16(src[8:10])
+	rep.PageSize = binary.LittleEndian.Uint16(src[10:12])
+	rep.ReservedBytesPerPage = binary.LittleEndian.Uint16(src[12:14])
+	rep.HeaderFlags = binary.LittleEndian.Uint16(src[14:16])
+	rep.ReadCompatFlags = binary.LittleEndian.Uint32(src[16:20])
+	rep.WriteCompatFlags = binary.LittleEndian.Uint32(src[20:24])
+	rep.DBSalt = binary.LittleEndian.Uint64(src[24:32])
+	rep.CipherSuite = binary.LittleEndian.Uint32(src[64:68])
+	rep.KDFParams = binary.LittleEndian.Uint32(src[68:72])
+	rep.Encrypted = rep.HeaderFlags&HeaderFlagEncrypted != 0
 
-	if formatMajor != FormatMajor || pageSize != PageSize ||
-		headerFlags&^HeaderFlagEncrypted != 0 ||
-		readCompatFlags&^ReadCompatEncrypted != 0 ||
-		(!readOnly && writeCompatFlags != 0) ||
-		cipherSuite > CipherSuiteAES256GCM ||
-		kdfParams != 0 {
-		return nil, nil, ErrUnsupportedFormat
+	if rep.FormatMajor != FormatMajor || rep.PageSize != PageSize ||
+		rep.HeaderFlags&^HeaderFlagEncrypted != 0 ||
+		rep.ReadCompatFlags&^ReadCompatEncrypted != 0 ||
+		(!readOnly && rep.WriteCompatFlags != 0) ||
+		rep.CipherSuite > CipherSuiteAES256GCM ||
+		rep.KDFParams != 0 {
+		rep.Error = ErrUnsupportedFormat.Error()
+		return rep, kdfSalt, keyVerifier, nil, ErrUnsupportedFormat
 	}
 
-	// 4. Symmetry, DBSalt != 0, reserved bounds, and plaintext/unused zero validation.
-	hdrEnc := headerFlags&HeaderFlagEncrypted != 0
-	compatEnc := readCompatFlags&ReadCompatEncrypted != 0
-	dbSalt := binary.LittleEndian.Uint64(src[24:32])
-	if hdrEnc != compatEnc || hdrEnc != (cipherSuite == CipherSuiteAES256GCM) || dbSalt == 0 {
-		return nil, nil, ErrCorruptSuperblock
+	compatEnc := rep.ReadCompatFlags&ReadCompatEncrypted != 0
+	if rep.Encrypted != compatEnc || rep.Encrypted != (rep.CipherSuite == CipherSuiteAES256GCM) || rep.DBSalt == 0 {
+		rep.Error = ErrCorruptSuperblock.Error()
+		return rep, kdfSalt, keyVerifier, nil, ErrCorruptSuperblock
 	}
-	if !hdrEnc {
-		if reservedBytes != 0 {
-			return nil, nil, ErrCorruptSuperblock
-		}
-		if !isAllZero(src[32:64]) || !isAllZero(src[sbKeyVerifierOff:sbReservedImmOff]) {
-			return nil, nil, ErrCorruptSuperblock
+	if !rep.Encrypted {
+		if rep.ReservedBytesPerPage != 0 ||
+			!isAllZero(src[32:64]) ||
+			!isAllZero(src[sbKeyVerifierOff:sbReservedImmOff]) {
+			rep.Error = ErrCorruptSuperblock.Error()
+			return rep, kdfSalt, keyVerifier, nil, ErrCorruptSuperblock
 		}
 	} else {
-		if reservedBytes < MinEncryptedReserve || reservedBytes > MaxEncryptedReserve {
-			return nil, nil, ErrCorruptSuperblock
-		}
-		if !isAllZero(src[sbKeyVerifierOff+sbKeyVerifierNonceEnd : sbReservedImmOff]) {
-			return nil, nil, ErrCorruptSuperblock
+		if rep.ReservedBytesPerPage < MinEncryptedReserve ||
+			rep.ReservedBytesPerPage > MaxEncryptedReserve ||
+			!isAllZero(src[sbKeyVerifierOff+sbKeyVerifierNonceEnd:sbReservedImmOff]) {
+			rep.Error = ErrCorruptSuperblock.Error()
+			return rep, kdfSalt, keyVerifier, nil, ErrCorruptSuperblock
 		}
 	}
-	if writeCompatFlags == 0 && !isAllZero(src[sbReservedImmOff:sbPrefixCRCOff]) {
-		return nil, nil, ErrCorruptSuperblock
+	if rep.WriteCompatFlags == 0 && !isAllZero(src[sbReservedImmOff:sbPrefixCRCOff]) {
+		rep.Error = ErrCorruptSuperblock.Error()
+		return rep, kdfSalt, keyVerifier, nil, ErrCorruptSuperblock
 	}
 
-	// 5. Key validation and immutable-AAD KeyVerifier check.
-	var kdfSalt [32]byte
 	copy(kdfSalt[:], src[32:64])
-	var keyVerifier [sbKeyVerifierLen]byte
 	copy(keyVerifier[:], src[sbKeyVerifierOff:sbReservedImmOff])
 
-	var c *Cipher
-	if !hdrEnc {
+	if !rep.Encrypted {
 		if len(encryptionKey) > 0 {
-			return nil, nil, ErrInvalidKey
+			rep.Error = ErrInvalidKey.Error()
+			return rep, kdfSalt, keyVerifier, nil, ErrInvalidKey
 		}
 	} else {
-		if len(encryptionKey) != 32 {
-			return nil, nil, ErrInvalidKey
+		if len(encryptionKey) == 0 && allowKeyless {
+			return rep, kdfSalt, keyVerifier, nil, nil
 		}
-		var err error
-		c, err = DeriveCipher(encryptionKey, kdfSalt, dbSalt)
+		if len(encryptionKey) != 32 {
+			rep.Error = ErrInvalidKey.Error()
+			return rep, kdfSalt, keyVerifier, nil, ErrInvalidKey
+		}
+		c, err = DeriveCipher(encryptionKey, kdfSalt, rep.DBSalt)
 		if err != nil {
-			return nil, nil, ErrInvalidKey
+			rep.Error = ErrInvalidKey.Error()
+			return rep, kdfSalt, keyVerifier, nil, ErrInvalidKey
 		}
 		var plainVerifier [16]byte
-		out, err := c.verifierAEAD.Open(
+		out, verr := c.verifierAEAD.Open(
 			plainVerifier[:0],
 			keyVerifier[sbKeyVerifierCipherLen:sbKeyVerifierNonceEnd],
 			keyVerifier[:sbKeyVerifierCipherLen],
 			src[:sbKeyVerifierAADLen],
 		)
-		if err != nil || string(out) != keyVerifierPlain {
-			return nil, nil, ErrInvalidKey
+		if verr != nil || string(out) != keyVerifierPlain {
+			rep.Error = ErrInvalidKey.Error()
+			return rep, kdfSalt, keyVerifier, nil, ErrInvalidKey
 		}
 	}
 
-	// 6. Preserve RawPrefix verbatim, decode both ping-pong slots for integrity, select higher MetaSeq,
-	//    and then enforce DynamicReadCompatFlags / DynamicWriteCompatFlags on the winning slot.
-	sb := &Superblock{
-		FormatMajor:          formatMajor,
-		ReservedBytesPerPage: reservedBytes,
-		HeaderFlags:          headerFlags,
-		ReadCompatFlags:      readCompatFlags,
-		WriteCompatFlags:     writeCompatFlags,
-		DBSalt:               dbSalt,
-		KDFSalt:              kdfSalt,
-		CipherSuite:          cipherSuite,
-		KDFParams:            kdfParams,
-		KeyVerifier:          keyVerifier,
+	slotOffs := [2]int{SuperblockSlot0Off, SuperblockSlot1Off}
+	for i, off := range slotOffs {
+		rep.Slots[i].SlotIndex = i
+		meta, serr := decodeSlot(&rep.RawPrefix, rep.WriteCompatFlags, src[off:off+SuperblockSlotSize], i, c)
+		if serr != nil {
+			rep.Slots[i].Error = serr.Error()
+			continue
+		}
+		metaCopy := meta
+		rep.Slots[i].Valid = true
+		rep.Slots[i].Meta = &metaCopy
 	}
-	copy(sb.RawPrefix[:], src[:SuperblockPrefixLen])
-
-	slot0Meta, err0 := decodeSlot(
-		&sb.RawPrefix,
-		writeCompatFlags,
-		src[SuperblockSlot0Off:SuperblockSlot0Off+SuperblockSlotSize],
-		0,
-		c,
-	)
-	slot1Meta, err1 := decodeSlot(
-		&sb.RawPrefix,
-		writeCompatFlags,
-		src[SuperblockSlot1Off:SuperblockSlot1Off+SuperblockSlotSize],
-		1,
-		c,
-	)
+	rep.Decrypted = true
 
 	switch {
-	case err0 == nil && err1 == nil:
-		if slot1Meta.MetaSeq > slot0Meta.MetaSeq {
-			sb.ActiveSlot = 1
-			sb.Meta = slot1Meta
+	case rep.Slots[0].Valid && rep.Slots[1].Valid:
+		if rep.Slots[1].Meta.MetaSeq > rep.Slots[0].Meta.MetaSeq {
+			rep.ActiveSlot = 1
 		} else {
-			sb.ActiveSlot = 0
-			sb.Meta = slot0Meta
+			rep.ActiveSlot = 0
 		}
-	case err0 == nil:
-		sb.ActiveSlot = 0
-		sb.Meta = slot0Meta
-	case err1 == nil:
-		sb.ActiveSlot = 1
-		sb.Meta = slot1Meta
+	case rep.Slots[0].Valid:
+		rep.ActiveSlot = 0
+	case rep.Slots[1].Valid:
+		rep.ActiveSlot = 1
 	default:
-		return nil, nil, ErrCorruptSuperblock
+		rep.Error = ErrCorruptSuperblock.Error()
+		return rep, kdfSalt, keyVerifier, c, ErrCorruptSuperblock
 	}
-
-	if sb.Meta.DynamicReadCompatFlags != 0 || (!readOnly && sb.Meta.DynamicWriteCompatFlags != 0) {
-		return nil, nil, ErrUnsupportedFormat
+	activeCopy := *rep.Slots[rep.ActiveSlot].Meta
+	rep.ActiveMeta = &activeCopy
+	if rep.ActiveMeta.DynamicReadCompatFlags != 0 || (!readOnly && rep.ActiveMeta.DynamicWriteCompatFlags != 0) {
+		rep.Error = ErrUnsupportedFormat.Error()
+		return rep, kdfSalt, keyVerifier, c, ErrUnsupportedFormat
 	}
-
 	if c != nil {
-		c.AdvanceWrites(sb.Meta.EncryptedPageWrites)
+		c.AdvanceWrites(rep.ActiveMeta.EncryptedPageWrites)
 	}
-	return sb, c, nil
+	return rep, kdfSalt, keyVerifier, c, nil
+}
+
+// DecodeSuperblock validates and decodes a Page 0 superblock and optional Cipher from src.
+func DecodeSuperblock(src *Buffer, encryptionKey []byte, readOnly bool) (*Superblock, *Cipher, error) {
+	rep, kdfSalt, keyVerifier, c, err := decodeSuperblockCore(src, encryptionKey, readOnly, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &Superblock{
+		FormatMajor:          rep.FormatMajor,
+		ReservedBytesPerPage: rep.ReservedBytesPerPage,
+		HeaderFlags:          rep.HeaderFlags,
+		ReadCompatFlags:      rep.ReadCompatFlags,
+		WriteCompatFlags:     rep.WriteCompatFlags,
+		DBSalt:               rep.DBSalt,
+		KDFSalt:              kdfSalt,
+		CipherSuite:          rep.CipherSuite,
+		KDFParams:            rep.KDFParams,
+		KeyVerifier:          keyVerifier,
+		ActiveSlot:           rep.ActiveSlot,
+		Meta:                 *rep.ActiveMeta,
+		RawPrefix:            rep.RawPrefix,
+	}, c, nil
 }

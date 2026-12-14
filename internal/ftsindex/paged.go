@@ -2,33 +2,13 @@ package ftsindex
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"strconv"
-	"sync/atomic"
 
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 )
 
-var ftsSavepointSeq atomic.Uint64
-
-func withInternalSavepoint(ctx context.Context, rw pager.PageReadWriter, fn func() error) error {
-	spName := "__ghala_fts_" + strconv.FormatUint(ftsSavepointSeq.Add(1), 10)
-	if err := rw.Savepoint(ctx, spName); err != nil {
-		return err
-	}
-	if err := fn(); err != nil {
-		if rbErr := rw.RollbackTo(context.WithoutCancel(ctx), spName); rbErr != nil {
-			return errors.Join(err, rbErr)
-		}
-		if relErr := rw.ReleaseSavepoint(spName); relErr != nil {
-			return errors.Join(err, relErr)
-		}
-		return err
-	}
-	return rw.ReleaseSavepoint(spName)
-}
+const internalSavepointPrefix = "__ghala_fts_"
 
 func validateUsableSize(usableSize int) (int, error) {
 	if usableSize != page.PageSize &&

@@ -3,15 +3,43 @@ package pager
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"runtime/trace"
 	"slices"
+	"strconv"
+	"sync/atomic"
 	"time"
 
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/vfs"
 )
+
+var internalSavepointSeq atomic.Uint64
+
+// NextInternalSavepointName returns a unique internal savepoint name with prefix.
+func NextInternalSavepointName(prefix string) string {
+	return prefix + strconv.FormatUint(internalSavepointSeq.Add(1), 10)
+}
+
+// WithInternalSavepoint runs fn inside a uniquely named savepoint, rolling back and releasing on error.
+func WithInternalSavepoint(ctx context.Context, rw PageReadWriter, prefix string, fn func() error) error {
+	spName := NextInternalSavepointName(prefix)
+	if err := rw.Savepoint(ctx, spName); err != nil {
+		return err
+	}
+	if err := fn(); err != nil {
+		if rbErr := rw.RollbackTo(context.WithoutCancel(ctx), spName); rbErr != nil {
+			return errors.Join(err, rbErr)
+		}
+		if relErr := rw.ReleaseSavepoint(spName); relErr != nil {
+			return errors.Join(err, relErr)
+		}
+		return err
+	}
+	return rw.ReleaseSavepoint(spName)
+}
 
 type writeTxState uint8
 
@@ -175,7 +203,7 @@ type WriteTx struct {
 	allocatedFromBase map[page.ID]struct{}
 	freelistOps       []freelistUndoOp
 	pins              pinTable
-	frameScratch      [WALFrameHeaderSize + page.PageSize]byte
+	frameScratch      [walFrameStride]byte
 	dirtySpills       uint64
 	groupCommitSize   int
 	startTime         time.Time
@@ -249,7 +277,7 @@ func (tx *WriteTx) loadFromWALOrBuf(
 	dst *page.Buffer,
 ) error {
 	p := tx.pager
-	if tx.walBufContains(walOffset, WALFrameHeaderSize+page.PageSize) {
+	if tx.walBufContains(walOffset, walFrameStride) {
 		if err := checkContext(ctx); err != nil {
 			return err
 		}

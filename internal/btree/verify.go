@@ -52,36 +52,9 @@ func Verify(
 		return nil, VerifyStats{}, err
 	}
 
-	vRoot, err := r.ReadPage(ctx, root)
+	rootKind, isIndex, err := classifyRoot(ctx, r, root, opts.ExpectedKind)
 	if err != nil {
-		return nil, VerifyStats{}, wrapPageErr(err)
-	}
-	rootKind := vRoot.Kind()
-	vRoot.Release()
-
-	var isIndex bool
-	switch rootKind {
-	case page.KindTableLeaf, page.KindTableInterior:
-		isIndex = false
-	case page.KindIndexLeaf, page.KindIndexInterior:
-		isIndex = true
-	default:
-		return nil, VerifyStats{}, ErrCorruptTree
-	}
-
-	if opts.ExpectedKind != 0 {
-		switch opts.ExpectedKind {
-		case page.KindTableLeaf, page.KindTableInterior:
-			if isIndex {
-				return nil, VerifyStats{}, ErrCorruptTree
-			}
-		case page.KindIndexLeaf, page.KindIndexInterior:
-			if !isIndex {
-				return nil, VerifyStats{}, ErrCorruptTree
-			}
-		default:
-			return nil, VerifyStats{}, ErrInvalidArgument
-		}
+		return nil, VerifyStats{}, err
 	}
 
 	vs := &verifyState{
@@ -262,20 +235,11 @@ func (vs *verifyState) walkTable(
 			vs.stats.UniqueKeys += int64(n)
 
 			if !vs.opts.SkipOverflow {
-				for i := range n {
-					_, flags, data, _, err := readLeafCellAt(pl, hdr, i)
-					if err != nil {
-						v.Release()
-						return err
-					}
-					if flags == cellFlagOverflow {
-						ptr, err := record.DecodeToastPointer(data)
-						if err != nil {
-							v.Release()
-							return ErrCorruptTree
-						}
-						toasts = append(toasts, ptr)
-					}
+				var terr error
+				toasts, terr = collectLeafToasts(pl, hdr, false, true, true)
+				if terr != nil {
+					v.Release()
+					return terr
 				}
 			}
 		}

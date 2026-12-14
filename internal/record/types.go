@@ -32,6 +32,12 @@ const (
 	MaxTimeNanos             int64  = 86_400_000_000_000
 	MaxTimestampNanos        uint32 = 999_999_999
 	MaxTimezoneOffsetSec     int    = 86_340
+	SecondsPerDay            int64  = 86_400
+	NanosPerMicrosecond      int64  = 1_000
+	NanosPerMillisecond      int64  = 1_000_000
+	NanosPerSecond           int64  = 1_000_000_000
+	NanosPerMinute           int64  = 60 * NanosPerSecond
+	NanosPerHour             int64  = 3600 * NanosPerSecond
 	CanonicalNaNBits         uint64 = 0x7ff8000000000000
 )
 

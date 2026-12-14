@@ -46,7 +46,7 @@ func Create(ctx context.Context, rw pager.PageReadWriter, cfg Config) (page.ID, 
 	}
 
 	var manifestID page.ID
-	err = withInternalSavepoint(ctx, rw, func() error {
+	err = pager.WithInternalSavepoint(ctx, rw, internalSavepointPrefix, func() error {
 		id, _, writeErr := writeNewChain(ctx, rw, page.KindFTSManifest, data, payloadLen)
 		if writeErr != nil {
 			return writeErr
@@ -144,7 +144,7 @@ func FlushSegment(
 		return err
 	}
 
-	return withInternalSavepoint(ctx, rw, func() error {
+	return pager.WithInternalSavepoint(ctx, rw, internalSavepointPrefix, func() error {
 		headID, pageCount, err := writeNewChain(ctx, rw, page.KindFTSSegment, segBytes, payloadLen)
 		if err != nil {
 			return err
@@ -249,7 +249,7 @@ func Drop(ctx context.Context, rw pager.PageReadWriter, manifestID page.ID) erro
 	toFree = append(toFree, contIDs...)
 	toFree = append(toFree, manifestID)
 
-	return withInternalSavepoint(ctx, rw, func() error {
+	return pager.WithInternalSavepoint(ctx, rw, internalSavepointPrefix, func() error {
 		for _, id := range toFree {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -720,7 +720,7 @@ func CopyCompacted(
 	}
 
 	var newManifestID page.ID
-	err = withInternalSavepoint(ctx, dst, func() error {
+	err = pager.WithInternalSavepoint(ctx, dst, internalSavepointPrefix, func() error {
 		if len(segBytes) > 0 {
 			headID, pageCount, err := writeNewChain(ctx, dst, page.KindFTSSegment, segBytes, dstPayloadLen)
 			if err != nil {
@@ -893,7 +893,7 @@ func compactRange(
 		}
 	}
 
-	return withInternalSavepoint(ctx, rw, func() error {
+	return pager.WithInternalSavepoint(ctx, rw, internalSavepointPrefix, func() error {
 		var replacement []segmentMeta
 		if len(segBytes) > 0 {
 			headID, pageCount, err := writeNewChain(ctx, rw, page.KindFTSSegment, segBytes, payloadLen)

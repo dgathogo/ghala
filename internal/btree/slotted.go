@@ -127,8 +127,7 @@ type slottedHeader struct {
 }
 
 func validateUsableSize(usableSize int) (int, error) {
-	if usableSize != page.PageSize &&
-		(usableSize < record.MinUsableSize || usableSize > page.PageSize-page.MinEncryptedReserve) {
+	if !page.ValidUsableSize(usableSize) {
 		return 0, fmt.Errorf("%w: invalid usable size %d", ErrInvalidArgument, usableSize)
 	}
 	return usableSize - page.EnvelopeSize, nil
