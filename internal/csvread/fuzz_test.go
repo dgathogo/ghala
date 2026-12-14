@@ -2,18 +2,19 @@ package csvread
 
 import (
 	"bytes"
+	"io"
 	"testing"
 	"unicode/utf8"
 )
 
 // Fuzz targets for the CSV reader. Contracts:
-//   - Read returns a table or an error — never panics — on arbitrary bytes.
+//   - InferAndStream returns typed columns and rows or an error — never panics — on arbitrary bytes.
 //   - On success every row has exactly one value per column, and each non-nil
 //     value's Go type matches its column's inferred Kind.
 //   - ParseSeparator returns a single rune or an error, and never a rune the
 //     csv.Reader would reject (quote, CR, LF).
 
-func FuzzRead(f *testing.F) {
+func FuzzInferAndStream(f *testing.F) {
 	f.Add([]byte("a,b\n1,2\n"), uint8(','), false)
 	f.Add([]byte("1,2,3\n4,5,6\n"), uint8(','), true)
 	f.Add([]byte("x;y\n1;2\n"), uint8(';'), false)
@@ -27,37 +28,51 @@ func FuzzRead(f *testing.F) {
 		if sep == 0 || sep == '"' || sep == '\r' || sep == '\n' || !utf8.ValidRune(sep) {
 			return
 		}
-		tbl, err := Read(bytes.NewReader(data), Options{Separator: sep, NoHeader: noHeader})
+		var cols []Column
+		ri := 0
+		err := InferAndStream(
+			t.Context(),
+			func() (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(data)), nil
+			},
+			Options{Separator: sep, NoHeader: noHeader},
+			func(c []Column) error {
+				cols = append([]Column(nil), c...)
+				return nil
+			},
+			func(row []any) error {
+				if len(row) != len(cols) {
+					t.Fatalf("row %d has %d values for %d columns", ri, len(row), len(cols))
+				}
+				for ci, v := range row {
+					if v == nil {
+						continue
+					}
+					switch cols[ci].Kind {
+					case KindInt:
+						if _, ok := v.(int64); !ok {
+							t.Fatalf("row %d col %d: %T for KindInt", ri, ci, v)
+						}
+					case KindFloat:
+						if _, ok := v.(float64); !ok {
+							t.Fatalf("row %d col %d: %T for KindFloat", ri, ci, v)
+						}
+					case KindBool:
+						if _, ok := v.(bool); !ok {
+							t.Fatalf("row %d col %d: %T for KindBool", ri, ci, v)
+						}
+					case KindText:
+						if _, ok := v.(string); !ok {
+							t.Fatalf("row %d col %d: %T for KindText", ri, ci, v)
+						}
+					}
+				}
+				ri++
+				return nil
+			},
+		)
 		if err != nil {
 			return
-		}
-		for ri, row := range tbl.Rows {
-			if len(row) != len(tbl.Columns) {
-				t.Fatalf("row %d has %d values for %d columns", ri, len(row), len(tbl.Columns))
-			}
-			for ci, v := range row {
-				if v == nil {
-					continue
-				}
-				switch tbl.Columns[ci].Kind {
-				case KindInt:
-					if _, ok := v.(int64); !ok {
-						t.Fatalf("row %d col %d: %T for KindInt", ri, ci, v)
-					}
-				case KindFloat:
-					if _, ok := v.(float64); !ok {
-						t.Fatalf("row %d col %d: %T for KindFloat", ri, ci, v)
-					}
-				case KindBool:
-					if _, ok := v.(bool); !ok {
-						t.Fatalf("row %d col %d: %T for KindBool", ri, ci, v)
-					}
-				case KindText:
-					if _, ok := v.(string); !ok {
-						t.Fatalf("row %d col %d: %T for KindText", ri, ci, v)
-					}
-				}
-			}
 		}
 	})
 }
