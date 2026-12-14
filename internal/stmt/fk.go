@@ -305,7 +305,7 @@ func applyParentDeleteAction(
 
 	childTbl := inc.childTbl
 	childCol := childTbl.Columns[inc.childColIdx]
-	childPRQL := tablePRQLColumns(cat, childTbl)
+	childPRQL := cat.TablePRQLColumns(childTbl)
 	childBT := btree.Table{Root: childTbl.RootPageID, MaxValueBytes: st.maxValueBytes}
 
 	if action == "set null" {

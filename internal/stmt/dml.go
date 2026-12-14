@@ -41,7 +41,7 @@ func executeInsertWithPlan(
 		}
 		return nil, ExecResult{}, fmt.Errorf("%w: table %q", catalog.ErrNotFound, s.Table)
 	}
-	tablePRQL := tablePRQLColumns(cat, tbl)
+	tablePRQL := cat.TablePRQLColumns(tbl)
 
 	var retBuilder *returningBuilder
 	if len(s.Returning) > 0 {
@@ -708,7 +708,7 @@ func executeUpdateWithPlan(
 	if err != nil {
 		return nil, ExecResult{}, err
 	}
-	tablePRQL := tablePRQLColumns(cat, tbl)
+	tablePRQL := cat.TablePRQLColumns(tbl)
 	var (
 		origins          []targetColOrigin
 		needPipelineVals bool
@@ -1041,7 +1041,7 @@ func executeDeleteWithPlan(
 	if err != nil {
 		return nil, ExecResult{}, err
 	}
-	tablePRQL := tablePRQLColumns(cat, tbl)
+	tablePRQL := cat.TablePRQLColumns(tbl)
 	var (
 		origins          []targetColOrigin
 		needPipelineVals bool

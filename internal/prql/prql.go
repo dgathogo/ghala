@@ -114,14 +114,40 @@ func Compile(query string, schema SchemaProvider) ([]ir.Statement, error) {
 	return out, nil
 }
 
-// CompileExpr parses and resolves a standalone expression against cols. The
-// backend uses it to re-parse a stored CHECK predicate at write time.
+// CompileExpr parses and resolves a standalone expression against cols.
 func CompileExpr(text string, cols []ir.Column) (ir.Expr, error) {
 	e, err := syntax.ParseExpr(text)
 	if err != nil {
 		return nil, err
 	}
 	return sema.ResolveExpr(e, cols)
+}
+
+// CompileDefaultExpr parses and resolves a column default expression against targetType/typeName.
+func CompileDefaultExpr(
+	text string,
+	targetType ir.Type,
+	typeName string,
+	schema SchemaProvider,
+) (ir.Expr, error) {
+	e, err := syntax.ParseExpr(text)
+	if err != nil {
+		return nil, err
+	}
+	return sema.ResolveDefaultExpr(e, targetType, typeName, schema)
+}
+
+// CompileTableExpr parses and resolves a standalone expression in the scope of tableName and cols.
+func CompileTableExpr(
+	text, tableName string,
+	cols []ir.Column,
+	schema SchemaProvider,
+) (ir.Expr, error) {
+	e, err := syntax.ParseExpr(text)
+	if err != nil {
+		return nil, err
+	}
+	return sema.ResolveTableExpr(e, tableName, cols, schema)
 }
 
 // CompilePipeline parses and resolves a single read query into an executable IR pipeline.

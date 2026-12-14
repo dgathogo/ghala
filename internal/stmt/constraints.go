@@ -164,11 +164,9 @@ func compileTableChecks(cat *catalog.Catalog, tbl *catalog.TableDef) (compiledTa
 		checks:     make([]compiledCheck, 0, len(raw)),
 		neededCols: make([]bool, len(tbl.Columns)),
 	}
-	tblIdent := ir.FormatIdent(tbl.Name)
 	for _, rc := range raw {
-		filterSrc := fmt.Sprintf("from %s | filter (%s)", tblIdent, rc.expr)
-		pl, err := prql.CompileQuery(filterSrc, cat)
-		if err != nil || len(pl.Transforms) != 1 {
+		pred, err := prql.CompileTableExpr(rc.expr, tbl.Name, tablePRQL, cat)
+		if err != nil {
 			return compiledTableChecks{}, fmt.Errorf(
 				"%w: compile check %q on %s: %w",
 				catalog.ErrInvalidSchema,
@@ -177,17 +175,8 @@ func compileTableChecks(cat *catalog.Catalog, tbl *catalog.TableDef) (compiledTa
 				err,
 			)
 		}
-		flt, ok := pl.Transforms[0].(*ir.Filter)
-		if !ok || flt.Predicate == nil {
-			return compiledTableChecks{}, fmt.Errorf(
-				"%w: invalid check predicate %q on %s",
-				catalog.ErrInvalidSchema,
-				rc.name,
-				tbl.Name,
-			)
-		}
-		collectReferencedCols(flt.Predicate, out.neededCols, &out.needAll)
-		ev, err := eval.NewExprEvaluator(flt.Predicate, nil, tablePRQL)
+		collectReferencedCols(pred, out.neededCols, &out.needAll)
+		ev, err := eval.NewExprEvaluator(pred, nil, tablePRQL)
 		if err != nil {
 			return compiledTableChecks{}, fmt.Errorf(
 				"%w: build check evaluator %q on %s: %w",

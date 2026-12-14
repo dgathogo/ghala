@@ -171,7 +171,7 @@ func TestOnDeleteSetNullTargetNotNullColumnRollback(t *testing.T) {
 		sctx := &StmtContext{RW: rw, WCat: wcat, Now: time.Unix(0, 0).UTC()}
 		delErr := withStmtSavepoint(ctx, sctx, func(st *execState) error {
 			_, err := deleteOneTableRow(
-				st, customCat, pTbl, tablePRQLColumns(customCat, pTbl), parentBT, 1,
+				st, customCat, pTbl, customCat.TablePRQLColumns(pTbl), parentBT, 1,
 				nil, nil, nil, nil, nil, 0, newCascadeDeleteState(),
 			)
 			return err

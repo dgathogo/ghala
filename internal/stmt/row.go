@@ -23,13 +23,6 @@ func (stmtFolder) FoldConst(expr ir.Expr) (record.Value, bool, error) {
 	return eval.FoldConstant(expr)
 }
 
-func tablePRQLColumns(cat *catalog.Catalog, tbl *catalog.TableDef) []ir.Column {
-	if cols, err := cat.Schema(tbl.Name); err == nil {
-		return cols
-	}
-	return nil
-}
-
 func prqlTypeToRecordType(t ir.Type) (record.Type, bool) {
 	if t == ir.TypeTuple {
 		return 0, false

@@ -34,7 +34,7 @@ func TestStmtInternalDriftGuards(t *testing.T) {
 		t.Fatalf("estimateSpoolTargetBytes(1 col) = %d, want %d", got, 64+slotSize)
 	}
 
-	// 3. indexKeyExprType covers all IR expression variants.
+	// 3. ir.ExprType covers all IR expression variants.
 	cases := []struct {
 		expr ir.Expr
 		want ir.Type
@@ -50,8 +50,8 @@ func TestStmtInternalDriftGuards(t *testing.T) {
 		{&ir.EnumRef{Type: ir.TypeEnum}, ir.TypeEnum},
 	}
 	for _, tc := range cases {
-		if got := indexKeyExprType(tc.expr); got != tc.want {
-			t.Fatalf("indexKeyExprType(%T) = %v, want %v", tc.expr, got, tc.want)
+		if got := ir.ExprType(tc.expr); got != tc.want {
+			t.Fatalf("ir.ExprType(%T) = %v, want %v", tc.expr, got, tc.want)
 		}
 	}
 }

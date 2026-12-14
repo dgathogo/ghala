@@ -147,7 +147,7 @@ func TestComputeAffectedIndexes_KeysIncludeAndExpr(t *testing.T) {
 	}
 
 	// Verify matchPointLookup acceptance & rejection rules.
-	pCols := tablePRQLColumns(cat, tbl)
+	pCols := cat.TablePRQLColumns(tbl)
 	mkFilter := func(pred ir.Expr) *ir.Pipeline {
 		return &ir.Pipeline{
 			Source:     "t",

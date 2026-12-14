@@ -2125,25 +2125,129 @@ func TestSchemaBuilderParityAndCatalogEdgeChecks(t *testing.T) {
 
 	// 5. DropEnum rejects enum referenced only inside Window.Order inside Group.Body.
 	{
-		e := &EnumDef{ID: 7, Name: "Pri"}
-		winPipe := &ir.Pipeline{
-			Transforms: []ir.Transform{
-				&ir.Group{
-					Keys: []ir.Assignment{{Name: "k"}},
-					Body: &ir.Window{
-						Order: []ir.SortField{{
-							Expr: &ir.EnumRef{EnumID: 7, TypeName: "Pri", Member: "hi"},
-						}},
-						Assignments: []ir.Assignment{{
-							Name:  "rn",
-							Value: &ir.Call{Func: "std.row_number"},
-						}},
-					},
-				},
-			},
+		ctx := t.Context()
+		p, mgr := setupEmptyCatalogManager(t, "drop_enum_win.db")
+		tx, err := p.BeginWrite(ctx)
+		if err != nil {
+			t.Fatalf("Begin: %v", err)
 		}
-		if !pipelineReferencesEnum(winPipe, e) {
-			t.Fatal("expected pipelineReferencesEnum to detect EnumRef inside Group.Body Window.Order")
+		w, err := mgr.BeginWrite(ctx, tx)
+		if err != nil {
+			t.Fatalf("BeginWrite: %v", err)
+		}
+		if _, err := w.CreateEnum(ctx, mustCompileStmt[*ir.CreateEnumStmt](
+			t,
+			`create enum Pri { lo = 0, hi = 1 }`,
+			w.Current(),
+		)); err != nil {
+			t.Fatalf("CreateEnum Pri: %v", err)
+		}
+		if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
+			t,
+			`create table win_tasks { id = int primary_key, dept = text, score = int }`,
+			w.Current(),
+		)); err != nil {
+			t.Fatalf("CreateTable win_tasks: %v", err)
+		}
+		if _, err := w.CreateView(ctx, &ir.CreateViewStmt{
+			Name:           "v_win_enum",
+			CanonicalQuery: `from win_tasks | group { dept } (sort { Pri.hi == Pri.hi } | window (derive { rn = row_number }))`,
+		}); err != nil {
+			t.Fatalf("CreateView v_win_enum: %v", err)
+		}
+		if err := w.DropEnum(ctx, "Pri", false); !errors.Is(err, ErrDependency) {
+			t.Fatalf("DropEnum(Pri) used inside Window.Order err = %v, want ErrDependency", err)
+		}
+		if err := w.DropView(ctx, "v_win_enum", false); err != nil {
+			t.Fatalf("DropView v_win_enum: %v", err)
+		}
+		if err := w.DropEnum(ctx, "Pri", false); err != nil {
+			t.Fatalf("DropEnum(Pri) after dropping view: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("Commit: %v", err)
 		}
 	}
+}
+
+func TestFormatTableCanonicalDDL_PopulatesDefaultExprText(t *testing.T) {
+	b := NewBuilder(1, 0)
+	if err := b.AddEnum(EnumDef{
+		ID:      1,
+		Name:    "Pri",
+		Members: []ir.EnumMember{{Name: "lo", Value: 0}, {Name: "hi", Value: 1}},
+	}); err != nil {
+		t.Fatalf("AddEnum: %v", err)
+	}
+	if err := b.AddTable(TableDef{
+		Name:       "items",
+		RootPageID: 2,
+		Columns: []ColumnDef{
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+			{
+				Name:       "tag",
+				Type:       ir.TypeText,
+				Nullable:   true,
+				HasDefault: true,
+				DefaultExpr: &ir.Call{
+					Func: "std.to_text",
+					Args: []ir.CallArg{{Value: &ir.EnumRef{EnumID: 1, TypeName: "Pri", Member: "hi"}}},
+				},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("AddTable: %v", err)
+	}
+	cat, err := b.Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	tbl, ok := cat.Table("items")
+	if !ok {
+		t.Fatal("missing items table")
+	}
+	if tbl.Columns[1].DefaultExprText == "" {
+		t.Fatalf("DefaultExprText = %q, want populated from DefaultExpr", tbl.Columns[1].DefaultExprText)
+	}
+}
+
+func TestWriteCatalog_DropTableErrDependency(t *testing.T) {
+	ctx := t.Context()
+	p, mgr := setupEmptyCatalogManager(t, "drop_tbl_dep.db")
+
+	tx, err := p.BeginWrite(ctx)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	w, err := mgr.BeginWrite(ctx, tx)
+	if err != nil {
+		t.Fatalf("BeginWrite: %v", err)
+	}
+	if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
+		t,
+		`create table parent { id = int primary_key }`,
+		w.Current(),
+	)); err != nil {
+		t.Fatalf("CreateTable parent: %v", err)
+	}
+	if _, err := w.CreateTable(ctx, mustCompileStmt[*ir.CreateTableStmt](
+		t,
+		`create table child { id = int primary_key, pid = int references parent (id) }`,
+		w.Current(),
+	)); err != nil {
+		t.Fatalf("CreateTable child: %v", err)
+	}
+	if _, err := w.CreateView(ctx, &ir.CreateViewStmt{
+		Name:           "v_child",
+		CanonicalQuery: `from child | select { id }`,
+	}); err != nil {
+		t.Fatalf("CreateView v_child: %v", err)
+	}
+	if _, err := w.DropTable(ctx, "parent", false); !errors.Is(err, ErrDependency) {
+		t.Fatalf("DropTable(parent) with FK err = %v, want ErrDependency", err)
+	}
+	if _, err := w.DropTable(ctx, "child", false); !errors.Is(err, ErrDependency) {
+		t.Fatalf("DropTable(child) with view err = %v, want ErrDependency", err)
+	}
+	_ = tx.Rollback()
 }

@@ -157,7 +157,7 @@ func compileInsertDML(cat *catalog.Catalog, s *ir.InsertStmt) (*compiledInsert, 
 		}
 		return nil, fmt.Errorf("%w: table %q", catalog.ErrNotFound, s.Table)
 	}
-	tablePRQL := tablePRQLColumns(cat, tbl)
+	tablePRQL := cat.TablePRQLColumns(tbl)
 	ci := &compiledInsert{}
 
 	var err error
@@ -257,7 +257,7 @@ func compileUpdateDML(cat *catalog.Catalog, s *ir.UpdateStmt) (*compiledUpdate, 
 	if err != nil {
 		return nil, err
 	}
-	tablePRQL := tablePRQLColumns(cat, tbl)
+	tablePRQL := cat.TablePRQLColumns(tbl)
 	origins := tracePipelineTargetOrigins(tbl, s.Pipeline)
 	needPipeVals := pipelineHasSelectOrDerive(s.Pipeline) || pipelineHasComplexOps(s.Pipeline)
 	var (

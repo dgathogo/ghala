@@ -1069,25 +1069,14 @@ func replayViews(cat *Catalog, b *Builder, rows []sysViewRow) error {
 }
 
 func oneColDefaultSchema(cat *Catalog, col ColumnDef) (*record.Schema, error) {
-	recType, ok := prqlTypeToRecordType(col.Type)
-	if !ok {
-		return nil, fmt.Errorf("unsupported column type %s", col.Type)
+	spec, err := cat.BuildSingleColSpec(col.Name, col.Type, col.TypeName, col.Nullable)
+	if err != nil {
+		return nil, err
 	}
-	var structSchema *record.Schema
-	if recType == record.TypeStruct {
-		var err error
-		structSchema, err = buildStructSchema(cat, col.TypeName, make(map[string]bool))
-		if err != nil {
-			return nil, err
-		}
+	if col.EnumID != 0 {
+		spec.EnumID = col.EnumID
 	}
-	return record.NewSchema([]record.ColumnSpec{{
-		Name:         col.Name,
-		Type:         recType,
-		Nullable:     col.Nullable,
-		StructSchema: structSchema,
-		EnumID:       col.EnumID,
-	}})
+	return record.NewSchema([]record.ColumnSpec{spec})
 }
 
 func encodeInitialDefault(cat *Catalog, col ColumnDef) ([]byte, error) {

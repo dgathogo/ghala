@@ -426,22 +426,7 @@ func lowerColumnDef(c syntax.ColumnDef, provider SchemaProvider) (ir.ColumnDef, 
 	}
 	var def ir.Expr
 	if c.Default != nil {
-		sc := &scope{provider: provider}
-		def, err = sc.resolveExpr(c.Default)
-		if err != nil {
-			return ir.ColumnDef{}, ir.TypeUnknown, err
-		}
-		resolvedTyp := typ
-		resolvedEnumID := 0
-		if typeName != "" && provider != nil {
-			if et, isEnum := provider.Enum(typeName); isEnum {
-				resolvedTyp = ir.TypeEnum
-				resolvedEnumID = et.ID
-			} else if _, isComp := provider.Composite(typeName); isComp {
-				resolvedTyp = ir.TypeComposite
-			}
-		}
-		def, err = sc.coerceAndCheckTargetType(def, resolvedTyp, typeName, resolvedEnumID, "default for column "+c.Name)
+		def, err = resolveDefaultExpr(c.Default, typ, typeName, "default for column "+c.Name, provider)
 		if err != nil {
 			return ir.ColumnDef{}, ir.TypeUnknown, err
 		}
@@ -1619,6 +1604,64 @@ func checkColumnFromDef(col ir.ColumnDef, t ir.Type, provider SchemaProvider) ir
 		EnumID:   enumID,
 		Fields:   fields,
 	}
+}
+
+// ResolveDefaultExpr resolves and coerces a standalone column default expression
+// against the given target type (or typeName via provider for enums/composites).
+func ResolveDefaultExpr(
+	e syntax.Expr,
+	targetType ir.Type,
+	typeName string,
+	provider SchemaProvider,
+) (ir.Expr, error) {
+	return resolveDefaultExpr(e, targetType, typeName, "default expression", provider)
+}
+
+func resolveDefaultExpr(
+	e syntax.Expr,
+	targetType ir.Type,
+	typeName, targetLabel string,
+	provider SchemaProvider,
+) (ir.Expr, error) {
+	sc := &scope{provider: provider}
+	def, err := sc.resolveExpr(e)
+	if err != nil {
+		return nil, err
+	}
+	resolvedTyp := targetType
+	if resolvedTyp == ir.TypeUnknown && typeName != "" {
+		resolvedTyp = resolveTypeName(&syntax.NamedType{Name: typeName})
+	}
+	resolvedEnumID := 0
+	if typeName != "" && provider != nil {
+		if et, isEnum := provider.Enum(typeName); isEnum {
+			resolvedTyp = ir.TypeEnum
+			resolvedEnumID = et.ID
+		} else if _, isComp := provider.Composite(typeName); isComp {
+			resolvedTyp = ir.TypeComposite
+		}
+	}
+	return sc.coerceAndCheckTargetType(def, resolvedTyp, typeName, resolvedEnumID, targetLabel)
+}
+
+// ResolveTableExpr resolves a standalone expression in the scope of a table's columns.
+func ResolveTableExpr(
+	e syntax.Expr,
+	tableName string,
+	cols []ir.Column,
+	provider SchemaProvider,
+) (ir.Expr, error) {
+	if isWindowCall(e) {
+		return nil, fmt.Errorf("%w: expression cannot contain aggregates or window functions", ErrInvalidArgument)
+	}
+	enriched := enrichColumns(cols, provider)
+	sc := &scope{
+		provider:   provider,
+		columns:    enriched,
+		source:     tableName,
+		sourceCols: enriched,
+	}
+	return sc.resolveExpr(e)
 }
 
 func validateColumnCheck(col syntax.ColumnDef, checkCols []ir.Column, provider SchemaProvider) (string, error) {

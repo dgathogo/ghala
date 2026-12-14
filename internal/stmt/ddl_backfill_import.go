@@ -205,7 +205,7 @@ func validateInitialDefaultSize(
 			st.maxValueBytes,
 		)
 	}
-	spec, err := buildSingleColSpec(cat, targetType, targetTypeName)
+	spec, err := cat.BuildSingleColSpec("default_val", targetType, targetTypeName, true)
 	if err != nil {
 		return err
 	}
@@ -236,48 +236,6 @@ func valueRawSize(val record.Value) uint64 {
 	}
 }
 
-func buildSingleColSpec(
-	cat *catalog.Catalog,
-	targetType ir.Type,
-	targetTypeName string,
-) (record.ColumnSpec, error) {
-	rt, ok := prqlTypeToRecordType(targetType)
-	if !ok {
-		return record.ColumnSpec{}, fmt.Errorf("%w: unsupported column type %s", record.ErrTypeMismatch, targetType)
-	}
-	spec := record.ColumnSpec{Name: "default_val", Type: rt, Nullable: true}
-	switch rt {
-	case record.TypeEnum:
-		if et, ok := cat.Enum(targetTypeName); ok {
-			spec.EnumID = et.ID
-		}
-	case record.TypeStruct:
-		comp, ok := cat.Type(targetTypeName)
-		if !ok {
-			return record.ColumnSpec{}, fmt.Errorf(
-				"%w: unknown composite type %q",
-				catalog.ErrInvalidSchema,
-				targetTypeName,
-			)
-		}
-		fields := make([]record.ColumnSpec, len(comp.Fields))
-		for i, cf := range comp.Fields {
-			fs, err := buildSingleColSpec(cat, cf.Type, cf.TypeName)
-			if err != nil {
-				return record.ColumnSpec{}, err
-			}
-			fs.Name = cf.Name
-			fields[i] = fs
-		}
-		ss, err := record.NewSchema(fields)
-		if err != nil {
-			return record.ColumnSpec{}, err
-		}
-		spec.StructSchema = ss
-	}
-	return spec, nil
-}
-
 func validateAddColumnChecks(
 	st *execState,
 	updatedTbl *catalog.TableDef,
@@ -287,7 +245,7 @@ func validateAddColumnChecks(
 	cat := st.sctx.WCat.Current()
 	newColIdx := len(updatedTbl.Columns) - 1
 	newCol := updatedTbl.Columns[newColIdx]
-	tablePRQL := tablePRQLColumns(cat, updatedTbl)
+	tablePRQL := cat.TablePRQLColumns(updatedTbl)
 
 	compiled, err := st.getTableChecks(cat, updatedTbl)
 	if err != nil {
@@ -555,7 +513,7 @@ func backfillIndex(st *execState, cat *catalog.Catalog, tbl *catalog.TableDef, i
 		return err
 	}
 
-	tablePRQL := tablePRQLColumns(cat, tbl)
+	tablePRQL := cat.TablePRQLColumns(tbl)
 	schema := tbl.RecordSchema()
 	hasTextKey := indexHasTextKey(cat, tbl, idx)
 	valsBuf := make([]record.Value, 0, schema.NumColumns())
@@ -701,7 +659,7 @@ func backfillIndexStreaming(
 func indexHasTextKey(cat *catalog.Catalog, tbl *catalog.TableDef, idx *catalog.IndexDef) bool {
 	for _, k := range idx.Keys {
 		if k.Expr != nil {
-			et := indexKeyExprType(k.Expr)
+			et := ir.ExprType(k.Expr)
 			if et == ir.TypeText || et == ir.TypeUnknown {
 				return true
 			}
@@ -724,80 +682,12 @@ func indexHasTextKey(cat *catalog.Catalog, tbl *catalog.TableDef, idx *catalog.I
 			}
 			continue
 		}
-		if leafCompositeFieldType(cat, col, segs[1:]) == ir.TypeText {
+		leafType, _, _, err := cat.ResolveCompositePath(col.Type, col.TypeName, segs[1:])
+		if err == nil && leafType == ir.TypeText {
 			return true
 		}
 	}
 	return false
-}
-
-func indexKeyExprType(e ir.Expr) ir.Type {
-	switch ex := e.(type) {
-	case *ir.Literal:
-		return ex.Type
-	case *ir.BlobLit:
-		return ex.Type
-	case *ir.ColumnRef:
-		return ex.Type
-	case *ir.ExcludedRef:
-		return ex.Type
-	case *ir.Param:
-		return ex.Type
-	case *ir.Unary:
-		return ex.Type
-	case *ir.Binary:
-		return ex.Type
-	case *ir.IsNull:
-		return ir.TypeBool
-	case *ir.Call:
-		return ex.Type
-	case *ir.FString:
-		return ir.TypeText
-	case *ir.Array:
-		return ex.Type
-	case *ir.Tuple:
-		return ex.Type
-	case *ir.Range:
-		return ex.Type
-	case *ir.Case:
-		return ex.Type
-	case *ir.RowRef:
-		return ex.Type
-	case *ir.EnumRef:
-		return ex.Type
-	default:
-		return ir.TypeUnknown
-	}
-}
-
-func leafCompositeFieldType(cat *catalog.Catalog, col catalog.ColumnDef, path []string) ir.Type {
-	if cat == nil {
-		return ir.TypeUnknown
-	}
-	curType := col.Type
-	curTypeName := col.TypeName
-	for _, seg := range path {
-		if curType != ir.TypeComposite || curTypeName == "" {
-			return ir.TypeUnknown
-		}
-		comp, ok := cat.Type(curTypeName)
-		if !ok {
-			return ir.TypeUnknown
-		}
-		found := false
-		for _, f := range comp.Fields {
-			if strings.EqualFold(f.Name, seg) {
-				curType = f.Type
-				curTypeName = f.TypeName
-				found = true
-				break
-			}
-		}
-		if !found {
-			return ir.TypeUnknown
-		}
-	}
-	return curType
 }
 
 func wrapIndexKeySizeErr(err error, hasTextKey bool) error {
