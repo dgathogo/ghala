@@ -68,3 +68,15 @@ func TestLowerCheckConstraintRejectsUnknownColumn(t *testing.T) {
 		t.Fatalf("err = %v, want ErrColumnNotFound", err)
 	}
 }
+
+func TestLowerCheckConstraintRejectsVolatile(t *testing.T) {
+	for _, query := range []string{
+		`create table t { created_at = timestamp check (created_at <= date.now) }`,
+		`create table t { age = int check ((sum age) > 0) }`,
+		`create table t { age = int check (age > $1) }`,
+	} {
+		if _, err := lowerCreateTableStmt(t, query); !errors.Is(err, ErrInvalidArgument) {
+			t.Fatalf("expected ErrInvalidArgument for %q, got %v", query, err)
+		}
+	}
+}

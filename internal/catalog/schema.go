@@ -894,9 +894,6 @@ func (b *Builder) Build() (*Catalog, error) {
 	if err := b.buildTables(cat); err != nil {
 		return nil, err
 	}
-	if err := b.validateForeignKeys(cat); err != nil {
-		return nil, err
-	}
 	if err := b.buildIndexes(cat); err != nil {
 		return nil, err
 	}
@@ -904,6 +901,9 @@ func (b *Builder) Build() (*Catalog, error) {
 		return nil, err
 	}
 	if err := validatePKBackingIndexes(cat); err != nil {
+		return nil, err
+	}
+	if err := b.validateForeignKeys(cat); err != nil {
 		return nil, err
 	}
 	if err := b.buildViews(cat); err != nil {
@@ -1280,38 +1280,8 @@ func syncAndValidateTableChecks(cat *Catalog, tbl *TableDef, seenCols map[string
 }
 
 func validateTableColumnCheck(cat *Catalog, tbl *TableDef, targetIdx int) (string, error) {
-	var b strings.Builder
-	b.WriteString("create table __chk_probe { ")
-	for i, col := range tbl.Columns {
-		if i > 0 {
-			b.WriteString(", ")
-		}
-		typeName := col.TypeName
-		if typeName == "" {
-			typeName = col.Type.String()
-		}
-		b.WriteString(prql.FormatIdent(col.Name))
-		b.WriteString(" = ")
-		b.WriteString(prql.FormatIdent(typeName))
-		if i == targetIdx {
-			b.WriteString(" check (")
-			b.WriteString(col.CheckText)
-			b.WriteByte(')')
-		}
-	}
-	b.WriteString(" }")
-	stmts, err := prql.Compile(b.String(), cat)
-	if err != nil {
-		return "", fmt.Errorf("invalid check expression %q: %w", tbl.Columns[targetIdx].CheckText, err)
-	}
-	if len(stmts) != 1 {
-		return "", fmt.Errorf("invalid check expression %q", tbl.Columns[targetIdx].CheckText)
-	}
-	ct, ok := stmts[0].(*prql.CreateTableStmt)
-	if !ok || targetIdx >= len(ct.Columns) {
-		return "", fmt.Errorf("invalid check expression %q", tbl.Columns[targetIdx].CheckText)
-	}
-	return ct.Columns[targetIdx].CheckText, nil
+	probe := &probeSchemaProvider{base: cat, overrideTbl: tbl}
+	return validateProbeCheckExpr(probe, cat, tbl, targetIdx)
 }
 
 func syncTablePKAndSequence(tbl *TableDef, seenCols map[string]int, autoIncCol string) error {
@@ -1538,24 +1508,20 @@ func (b *Builder) validateForeignKeys(cat *Catalog) error {
 	for _, t := range cat.Tables() {
 		for i := range t.ForeignKeys {
 			fk := &t.ForeignKeys[i]
-			if _, _, ok := t.Column(fk.ColumnName); !ok {
-				return fmt.Errorf("%w: foreign key column %s.%s not found",
-					ErrInvalidSchema, t.Name, fk.ColumnName)
-			}
-			refTbl, ok := cat.Table(fk.ReferencedTable)
-			if !ok {
-				return fmt.Errorf("%w: foreign key %s.%s references unknown table %q",
-					ErrInvalidSchema, t.Name, fk.ColumnName, fk.ReferencedTable)
-			}
-			refCol, _, ok := refTbl.Column(fk.ReferencedColumn)
-			if !ok {
-				return fmt.Errorf("%w: foreign key %s.%s references unknown column %s.%s",
-					ErrInvalidSchema, t.Name, fk.ColumnName, fk.ReferencedTable, fk.ReferencedColumn)
-			}
 			fk.TableName = t.Name
+			fk.OnDelete = strings.ToLower(fk.OnDelete)
+			if err := validateForeignKeyDef(cat, t, *fk); err != nil {
+				return err
+			}
+			var refTbl *TableDef
+			if strings.EqualFold(fk.ReferencedTable, t.Name) {
+				refTbl = t
+			} else {
+				refTbl, _ = cat.Table(fk.ReferencedTable)
+			}
+			refCol, _, _ := refTbl.Column(fk.ReferencedColumn)
 			fk.ReferencedTable = refTbl.Name
 			fk.ReferencedColumn = refCol.Name
-			fk.OnDelete = strings.ToLower(fk.OnDelete)
 		}
 	}
 	return nil
@@ -1584,20 +1550,39 @@ func (b *Builder) buildIndexes(cat *Catalog) error {
 		if len(rawIdx.Keys) == 0 || len(rawIdx.Keys) > prql.MaxIndexKeys {
 			return fmt.Errorf("%w: index %q key count %d", ErrInvalidSchema, rawIdx.Name, len(rawIdx.Keys))
 		}
+		if len(rawIdx.Include) > prql.MaxColumns {
+			return fmt.Errorf("%w: too many include columns on index %q", ErrInvalidSchema, rawIdx.Name)
+		}
 		idx := rawIdx.clone()
 		idx.TableName = tbl.Name
 		for i := range idx.Keys {
 			k := &idx.Keys[i]
-			if k.ExprText != "" && k.Expr == nil {
-				expr, normText, err := compileIndexKeyExpr(cat, tbl, k.ExprText)
-				if err != nil {
-					return fmt.Errorf("%w: index %q key %q: %w", ErrInvalidSchema, idx.Name, k.ExprText, err)
+			if k.Expr != nil || k.ExprText != "" {
+				if k.Expr == nil {
+					expr, normText, err := compileIndexKeyExpr(cat, tbl, k.ExprText)
+					if err != nil {
+						return fmt.Errorf("%w: index %q key %q: %w", ErrInvalidSchema, idx.Name, k.ExprText, err)
+					}
+					k.Expr = expr
+					k.ExprText = normText
+				} else if k.ExprText == "" {
+					exprText, err := prql.FormatExpr(k.Expr)
+					if err != nil {
+						return fmt.Errorf("%w: index %q expression key: %w", ErrInvalidSchema, idx.Name, err)
+					}
+					k.ExprText = exprText
 				}
-				k.Expr = expr
-				k.ExprText = normText
-				continue
-			}
-			if k.Expr != nil {
+				if err := validateExprPurity(k.Expr, true, false); err != nil {
+					return fmt.Errorf("%w: index %q expression key: %w", ErrInvalidSchema, idx.Name, err)
+				}
+				typ := exprResultType(k.Expr)
+				if typ != prql.TypeUnknown {
+					recType, ok := prqlTypeToRecordType(typ)
+					if !ok || !recType.KeyOrderable() {
+						return fmt.Errorf("%w: index %q expression key returns non-orderable type %s",
+							ErrInvalidSchema, idx.Name, typ)
+					}
+				}
 				continue
 			}
 			segs, err := validateIndexColumnPath(cat, tbl, k.ColumnName, k.Segments)
@@ -1609,11 +1594,20 @@ func (b *Builder) buildIndexes(cat *Catalog) error {
 				k.ColumnName = strings.Join(segs, ".")
 			}
 		}
-		for _, inc := range idx.Include {
-			if _, _, ok := tbl.Column(inc); !ok {
+		seenInc := make(map[string]struct{}, len(idx.Include))
+		for i, inc := range idx.Include {
+			col, _, ok := tbl.Column(inc)
+			if !ok {
 				return fmt.Errorf("%w: index %q include column %q not found in %q",
 					ErrInvalidSchema, idx.Name, inc, tbl.Name)
 			}
+			ik := strings.ToLower(col.Name)
+			if _, dup := seenInc[ik]; dup {
+				return fmt.Errorf("%w: duplicate include column %q on index %q",
+					ErrInvalidSchema, inc, idx.Name)
+			}
+			seenInc[ik] = struct{}{}
+			idx.Include[i] = col.Name
 		}
 		tbl.Indexes = append(tbl.Indexes, idx)
 		cat.indexes[nameKey] = indexLookup{

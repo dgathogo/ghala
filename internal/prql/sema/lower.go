@@ -878,78 +878,82 @@ func lowerCreateIndex(
 }
 
 func validateIndexExpr(e ir.Expr) error {
+	return validatePureExpr(e, "index expression key")
+}
+
+func validatePureExpr(e ir.Expr, kind string) error {
 	if e == nil {
 		return nil
 	}
 	switch ex := e.(type) {
 	case *ir.Param:
-		return fmt.Errorf("%w: index expression key cannot contain bound parameters", ErrInvalidArgument)
+		return fmt.Errorf("%w: %s cannot contain bound parameters", ErrInvalidArgument, kind)
 	case *ir.RowRef, *ir.ExcludedRef:
-		return fmt.Errorf("%w: index expression key cannot reference whole rows", ErrInvalidArgument)
+		return fmt.Errorf("%w: %s cannot reference whole rows", ErrInvalidArgument, kind)
 	case *ir.Unary:
-		return validateIndexExpr(ex.Expr)
+		return validatePureExpr(ex.Expr, kind)
 	case *ir.Binary:
-		if err := validateIndexExpr(ex.Left); err != nil {
+		if err := validatePureExpr(ex.Left, kind); err != nil {
 			return err
 		}
-		return validateIndexExpr(ex.Right)
+		return validatePureExpr(ex.Right, kind)
 	case *ir.IsNull:
-		return validateIndexExpr(ex.Expr)
+		return validatePureExpr(ex.Expr, kind)
 	case *ir.Call:
 		if fn, ok := lookupFunc(ex.Func); ok {
 			if fn.Kind == FuncAggregate {
 				return fmt.Errorf(
-					"%w: index expression key cannot contain aggregate/window function %q",
-					ErrInvalidArgument, ex.Func,
+					"%w: %s cannot contain aggregate/window function %q",
+					ErrInvalidArgument, kind, ex.Func,
 				)
 			}
 			if fn.Kind == FuncTransform {
 				return fmt.Errorf(
-					"%w: index expression key cannot contain subquery/transform %q",
-					ErrInvalidArgument, ex.Func,
+					"%w: %s cannot contain subquery/transform %q",
+					ErrInvalidArgument, kind, ex.Func,
 				)
 			}
 		}
 		if ex.Func == "std.date.now" {
 			return fmt.Errorf(
-				"%w: index expression key must be deterministic (cannot use date.now)",
-				ErrInvalidArgument,
+				"%w: %s must be deterministic (cannot use date.now)",
+				ErrInvalidArgument, kind,
 			)
 		}
 		for _, a := range ex.Args {
-			if err := validateIndexExpr(a.Value); err != nil {
+			if err := validatePureExpr(a.Value, kind); err != nil {
 				return err
 			}
 		}
 	case *ir.FString:
 		for _, p := range ex.Parts {
-			if err := validateIndexExpr(p.Expr); err != nil {
+			if err := validatePureExpr(p.Expr, kind); err != nil {
 				return err
 			}
 		}
 	case *ir.Array:
 		for _, it := range ex.Items {
-			if err := validateIndexExpr(it); err != nil {
+			if err := validatePureExpr(it, kind); err != nil {
 				return err
 			}
 		}
 	case *ir.Tuple:
 		for _, f := range ex.Fields {
-			if err := validateIndexExpr(f.Value); err != nil {
+			if err := validatePureExpr(f.Value, kind); err != nil {
 				return err
 			}
 		}
 	case *ir.Range:
-		if err := validateIndexExpr(ex.Start); err != nil {
+		if err := validatePureExpr(ex.Start, kind); err != nil {
 			return err
 		}
-		return validateIndexExpr(ex.End)
+		return validatePureExpr(ex.End, kind)
 	case *ir.Case:
 		for _, br := range ex.Branches {
-			if err := validateIndexExpr(br.Condition); err != nil {
+			if err := validatePureExpr(br.Condition, kind); err != nil {
 				return err
 			}
-			if err := validateIndexExpr(br.Value); err != nil {
+			if err := validatePureExpr(br.Value, kind); err != nil {
 				return err
 			}
 		}
@@ -1634,6 +1638,12 @@ func validateColumnCheck(col ast.ColumnDef, checkCols []ir.Column, provider Sche
 		return "", fmt.Errorf(
 			"%w: check constraint on column %q must be boolean, got %s",
 			ErrInvalidArgument, col.Name, t,
+		)
+	}
+	if err := validatePureExpr(resolved, "check constraint"); err != nil {
+		return "", fmt.Errorf(
+			"%w: check constraint on column %q: %w",
+			ErrInvalidArgument, col.Name, err,
 		)
 	}
 	return format.FormatExpr(resolved)

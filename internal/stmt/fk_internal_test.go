@@ -109,12 +109,47 @@ func TestOnDeleteSetNullTargetNotNullColumnRollback(t *testing.T) {
 		}); err != nil {
 			return err
 		}
-		customCat, err = b.Build()
+		if _, err := b.Build(); !errors.Is(err, catalog.ErrInvalidSchema) {
+			t.Fatalf("expected Builder.Build() to reject SET NULL on NOT NULL column, got %v", err)
+		}
+
+		bSafe := catalog.NewBuilder(1, 0)
+		if err := bSafe.AddTable(catalog.TableDef{
+			Name:       "p_nn",
+			RootPageID: parentBT.Root,
+			Columns: []catalog.ColumnDef{
+				{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
+			},
+		}); err != nil {
+			return err
+		}
+		if err := bSafe.AddTable(catalog.TableDef{
+			Name:       "c_nn",
+			RootPageID: childBT.Root,
+			Columns: []catalog.ColumnDef{
+				{Name: "id", Type: prql.TypeInt, PrimaryKey: true, Nullable: false},
+				{Name: "pid", Type: prql.TypeInt, Nullable: false},
+			},
+			ForeignKeys: []catalog.ForeignKeyDef{
+				{
+					Name:             "fk_c_nn_pid",
+					TableName:        "c_nn",
+					ColumnName:       "pid",
+					ReferencedTable:  "p_nn",
+					ReferencedColumn: "id",
+					OnDelete:         "restrict",
+				},
+			},
+		}); err != nil {
+			return err
+		}
+		customCat, err = bSafe.Build()
 		if err != nil {
 			return err
 		}
 		pTbl, _ := customCat.Table("p_nn")
 		cTbl, _ := customCat.Table("c_nn")
+		cTbl.ForeignKeys[0].OnDelete = "set null"
 		pRow, err := record.EncodeRow(nil, pTbl.RecordSchema(), []record.Value{record.IntValue(1)})
 		if err != nil {
 			return err

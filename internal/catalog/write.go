@@ -2588,7 +2588,7 @@ func validateProbeCheckExpr(
 	if !ok || flt.Predicate == nil {
 		return "", fmt.Errorf("invalid check expression %q", col.CheckText)
 	}
-	if err := validateExprPurity(flt.Predicate, true, true); err != nil {
+	if err := validateExprPurity(flt.Predicate, true, false); err != nil {
 		return "", err
 	}
 	return norm, nil
@@ -2661,43 +2661,54 @@ func validateExprPurity(expr prql.Expr, allowColumns, allowNonDet bool) error {
 	return err
 }
 
-func walkExpr(expr prql.Expr, visit func(prql.Expr) bool) {
-	if expr == nil || !visit(expr) {
-		return
+func walkExpr(expr prql.Expr, visit func(prql.Expr) bool) bool {
+	if expr == nil {
+		return true
+	}
+	if !visit(expr) {
+		return false
 	}
 	switch ex := expr.(type) {
 	case *prql.Unary:
-		walkExpr(ex.Expr, visit)
+		return walkExpr(ex.Expr, visit)
 	case *prql.Binary:
-		walkExpr(ex.Left, visit)
-		walkExpr(ex.Right, visit)
+		return walkExpr(ex.Left, visit) && walkExpr(ex.Right, visit)
 	case *prql.IsNull:
-		walkExpr(ex.Expr, visit)
+		return walkExpr(ex.Expr, visit)
 	case *prql.Call:
 		for _, a := range ex.Args {
-			walkExpr(a.Value, visit)
+			if !walkExpr(a.Value, visit) {
+				return false
+			}
 		}
 	case *prql.FString:
 		for _, p := range ex.Parts {
-			walkExpr(p.Expr, visit)
+			if !walkExpr(p.Expr, visit) {
+				return false
+			}
 		}
 	case *prql.Array:
 		for _, it := range ex.Items {
-			walkExpr(it, visit)
+			if !walkExpr(it, visit) {
+				return false
+			}
 		}
 	case *prql.Tuple:
 		for _, f := range ex.Fields {
-			walkExpr(f.Value, visit)
+			if !walkExpr(f.Value, visit) {
+				return false
+			}
 		}
 	case *prql.Range:
-		walkExpr(ex.Start, visit)
-		walkExpr(ex.End, visit)
+		return walkExpr(ex.Start, visit) && walkExpr(ex.End, visit)
 	case *prql.Case:
 		for _, br := range ex.Branches {
-			walkExpr(br.Condition, visit)
-			walkExpr(br.Value, visit)
+			if !walkExpr(br.Condition, visit) || !walkExpr(br.Value, visit) {
+				return false
+			}
 		}
 	}
+	return true
 }
 
 func exprResultType(expr prql.Expr) prql.Type {
@@ -2864,6 +2875,8 @@ func transformReferencesEnum(tr prql.Transform, e *EnumDef) bool {
 	case *prql.Window:
 		return slices.ContainsFunc(x.Assignments, func(a prql.Assignment) bool {
 			return exprReferencesEnum(a.Value, e)
+		}) || slices.ContainsFunc(x.Order, func(sf prql.SortField) bool {
+			return exprReferencesEnum(sf.Expr, e)
 		})
 	default:
 		return false

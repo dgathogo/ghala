@@ -637,8 +637,10 @@ func validateCoercedLiteral(s string, to ir.Type) error {
 		if _, err := time.Parse(dateOnlyLayout, s); err == nil {
 			return nil
 		}
-		if _, err := time.Parse(time.RFC3339Nano, s); err == nil {
-			return nil
+		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			if _, off := t.Zone(); off >= -86340 && off <= 86340 {
+				return nil
+			}
 		}
 		return fmt.Errorf("%w: %q is not a valid date", ErrInvalidLiteral, s)
 	case ir.TypeTime:
@@ -657,7 +659,12 @@ func validateCoercedLiteral(s string, to ir.Type) error {
 		if _, err := time.Parse(dateOnlyLayout, s); err == nil {
 			return nil
 		}
-		for _, layout := range []string{"2006-01-02T15:04:05", "2006-01-02 15:04:05"} {
+		for _, layout := range []string{
+			"2006-01-02T15:04:05.999999999",
+			"2006-01-02 15:04:05.999999999",
+			"2006-01-02T15:04:05",
+			"2006-01-02 15:04:05",
+		} {
 			if _, err := time.Parse(layout, s); err == nil {
 				return nil
 			}

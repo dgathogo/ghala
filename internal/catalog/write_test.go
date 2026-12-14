@@ -310,6 +310,7 @@ func TestWriteCatalog_CreateTable_ConstraintsFKsChecksAndIndexes(t *testing.T) {
 		"row_number > 0",
 		"(from other | take 1 | count) > 0",
 		"$1 > 0",
+		"date.now != null",
 		"x + 1", // non-boolean
 	}
 	for _, chk := range badChecks {
@@ -1962,5 +1963,186 @@ func TestWriteCatalog_ExprAndJSONGetIndexesReload(t *testing.T) {
 	idxJSON, _, ok := reloaded.Index("idx_docs_json_kind")
 	if !ok || len(idxJSON.Keys) != 1 || idxJSON.Keys[0].Expr == nil || idxJSON.Keys[0].ExprText == "" {
 		t.Fatalf("idx_docs_json_kind after reopen = %+v", idxJSON)
+	}
+}
+
+func TestSchemaBuilderParityAndCatalogEdgeChecks(t *testing.T) {
+	// 1. Builder.Build enforces CHECK purity (including rejecting date.now) while DEFAULT date.now stays valid.
+	{
+		b := NewBuilder(1, 0)
+		_ = b.AddTable(TableDef{
+			Name:       "t_chk",
+			RootPageID: 2,
+			Columns: []ColumnDef{
+				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
+				{Name: "ts", Type: prql.TypeTimestamp, Nullable: true, CheckText: "ts <= date.now"},
+			},
+		})
+		if _, err := b.Build(); !errors.Is(err, ErrInvalidSchema) {
+			t.Fatalf("Builder volatile CHECK err = %v, want ErrInvalidSchema", err)
+		}
+
+		bDef := NewBuilder(1, 0)
+		_ = bDef.AddTable(TableDef{
+			Name:       "t_def",
+			RootPageID: 2,
+			Columns: []ColumnDef{
+				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
+				{
+					Name:            "ts",
+					Type:            prql.TypeTimestamp,
+					DefaultExpr:     &prql.Call{Func: "std.date.now", Type: prql.TypeTimestamp},
+					DefaultExprText: "date.now",
+					HasDefault:      true,
+				},
+			},
+		})
+		if _, err := bDef.Build(); err != nil {
+			t.Fatalf("Builder DEFAULT date.now unexpected err = %v", err)
+		}
+	}
+
+	// 2. Builder.Build FK validation runs AFTER buildIndexes (allowing FKs referencing standalone UNIQUE indexes)
+	// and rejects type mismatch / non-unique targets / invalid ON DELETE.
+	{
+		bOK := NewBuilder(1, 0)
+		_ = bOK.AddTable(TableDef{
+			Name:       "p",
+			RootPageID: 2,
+			Columns: []ColumnDef{
+				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
+				{Name: "code", Type: prql.TypeText, Nullable: false},
+			},
+		})
+		_ = bOK.AddIndex(IndexDef{
+			Name:       "uidx_p_code",
+			TableName:  "p",
+			RootPageID: 3,
+			Unique:     true,
+			Keys:       []IndexKeyDef{{ColumnName: "code", Segments: []string{"code"}}},
+		})
+		_ = bOK.AddTable(TableDef{
+			Name:       "c",
+			RootPageID: 4,
+			Columns: []ColumnDef{
+				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
+				{Name: "p_code", Type: prql.TypeText, Nullable: false},
+			},
+			ForeignKeys: []ForeignKeyDef{{
+				Name:             "fk_c_p_code",
+				TableName:        "c",
+				ColumnName:       "p_code",
+				ReferencedTable:  "p",
+				ReferencedColumn: "code",
+				OnDelete:         "restrict",
+			}},
+		})
+		if _, err := bOK.Build(); err != nil {
+			t.Fatalf("Builder FK to standalone unique index err = %v", err)
+		}
+
+		bMismatch := NewBuilder(1, 0)
+		_ = bMismatch.AddTable(TableDef{
+			Name:       "p",
+			RootPageID: 2,
+			Columns:    []ColumnDef{{Name: "id", Type: prql.TypeInt, PrimaryKey: true}},
+		})
+		_ = bMismatch.AddTable(TableDef{
+			Name:       "c",
+			RootPageID: 3,
+			Columns: []ColumnDef{
+				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
+				{Name: "pid", Type: prql.TypeText},
+			},
+			ForeignKeys: []ForeignKeyDef{{
+				Name:             "fk_bad",
+				TableName:        "c",
+				ColumnName:       "pid",
+				ReferencedTable:  "p",
+				ReferencedColumn: "id",
+			}},
+		})
+		if _, err := bMismatch.Build(); !errors.Is(err, ErrInvalidSchema) {
+			t.Fatalf("Builder FK type mismatch err = %v, want ErrInvalidSchema", err)
+		}
+	}
+
+	// 3. Builder.Build index checks enforce duplicate Include and non-orderable/volatile expression keys.
+	{
+		bDupInc := NewBuilder(1, 0)
+		_ = bDupInc.AddTable(TableDef{
+			Name:       "t",
+			RootPageID: 2,
+			Columns: []ColumnDef{
+				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
+				{Name: "a", Type: prql.TypeInt},
+			},
+		})
+		_ = bDupInc.AddIndex(IndexDef{
+			Name:       "idx_dup_inc",
+			TableName:  "t",
+			RootPageID: 3,
+			Keys:       []IndexKeyDef{{ColumnName: "id", Segments: []string{"id"}}},
+			Include:    []string{"a", "A"},
+		})
+		if _, err := bDupInc.Build(); !errors.Is(err, ErrInvalidSchema) {
+			t.Fatalf("Builder duplicate Include err = %v, want ErrInvalidSchema", err)
+		}
+
+		bJSONExpr := NewBuilder(1, 0)
+		_ = bJSONExpr.AddTable(TableDef{
+			Name:       "t",
+			RootPageID: 2,
+			Columns: []ColumnDef{
+				{Name: "id", Type: prql.TypeInt, PrimaryKey: true},
+				{Name: "meta", Type: prql.TypeJSON},
+			},
+		})
+		_ = bJSONExpr.AddIndex(IndexDef{
+			Name:       "idx_json_expr",
+			TableName:  "t",
+			RootPageID: 3,
+			Keys:       []IndexKeyDef{{ExprText: "meta"}},
+		})
+		if _, err := bJSONExpr.Build(); !errors.Is(err, ErrInvalidSchema) {
+			t.Fatalf("Builder non-orderable JSON expr key err = %v, want ErrInvalidSchema", err)
+		}
+	}
+
+	// 4. validateExprPurity halts sibling traversal on first error.
+	{
+		twoBad := &prql.Binary{
+			Left:  &prql.Param{Name: "1"},
+			Right: &prql.RowRef{},
+			Type:  prql.TypeBool,
+		}
+		err := validateExprPurity(twoBad, true, true)
+		if err == nil || !strings.Contains(err.Error(), "bound parameters") {
+			t.Fatalf("validateExprPurity err = %v, want first (bound parameters) error", err)
+		}
+	}
+
+	// 5. DropEnum rejects enum referenced only inside Window.Order inside Group.Body.
+	{
+		e := &EnumDef{ID: 7, Name: "Pri"}
+		winPipe := &prql.Pipeline{
+			Transforms: []prql.Transform{
+				&prql.Group{
+					Keys: []prql.Assignment{{Name: "k"}},
+					Body: &prql.Window{
+						Order: []prql.SortField{{
+							Expr: &prql.EnumRef{EnumID: 7, TypeName: "Pri", Member: "hi"},
+						}},
+						Assignments: []prql.Assignment{{
+							Name:  "rn",
+							Value: &prql.Call{Func: "std.row_number"},
+						}},
+					},
+				},
+			},
+		}
+		if !pipelineReferencesEnum(winPipe, e) {
+			t.Fatal("expected pipelineReferencesEnum to detect EnumRef inside Group.Body Window.Order")
+		}
 	}
 }
