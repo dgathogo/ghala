@@ -24,8 +24,7 @@ go run . -compare old.json -with new.json  # compare two saved JSON reports offl
 |:---|:---|:---|
 | `-n` | `10000` | stations to load |
 | `-engine` | `both` | `both`, `sqlite`, or `ghala` |
-| `-suite` | `default` | `default`, `ycsb`, `churn`, `native`, or `anchor` |
-| `-churn-ops` | `50000` | mixed insert/update/delete ops for `-suite=churn` |
+| `-suite` | `default` | `default`, `native`, or `anchor` |
 | `-iters` | `200` | measured iterations per case |
 | `-warmup` | `20` | warmup iterations per case |
 | `-concurrency` | `1` | concurrent workers per case |
@@ -64,11 +63,9 @@ reports.
 cd benchmarks/e2e
 go run . -suite native -n 5000 -iters 200          # primary native *ghala.DB workload suite
 go run . -suite anchor -n 5000 -iters 200          # 12-case SQLite/FTS5 comparison anchor
-go run . -suite ycsb -n 3000 -iters 200 -out -
-go run . -suite churn -churn-ops 50000 -out -
 ```
 
-Note: `-suite=native` and `-suite=anchor` honor `-filter`, `-out`, `-compare`, `-cpuprofile`, `-membase`, and `-memprofile`. `-suite=ycsb` and `-suite=churn` ignore those flags, and all non-default `-suite` modes focus on suite-specific tables and ignore `-verify`, `-explain`, and `-concurrency`.
+Note: `-suite=native` and `-suite=anchor` honor `-filter`, `-out`, `-compare`, `-cpuprofile`, `-membase`, and `-memprofile`, and all non-default `-suite` modes focus on suite-specific tables and ignore `-verify`, `-explain`, and `-concurrency`.
 
 ## Verification and measurement
 

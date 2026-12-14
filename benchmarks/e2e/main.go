@@ -61,8 +61,7 @@ func main() {
 	membase := flag.String("membase", "", "write a baseline heap profile before the measurement loop to this file")
 	memprofile := flag.String("memprofile", "", "write a heap profile after the measurement loop to this file")
 	out := flag.String("out", "-", "results file path ('-' prints only)")
-	suite := flag.String("suite", "default", "benchmark suite: default, ycsb, churn, native, or anchor")
-	churnOps := flag.Int("churn-ops", 50000, "mixed insert/update/delete ops for -suite=churn")
+	suite := flag.String("suite", "default", "benchmark suite: default, native, or anchor")
 	flag.Parse()
 
 	if *compare != "" && *with != "" {
@@ -92,7 +91,6 @@ func main() {
 			concurrency: *concurrency,
 			durability:  *durability,
 			sqliteSync:  *sqliteSync,
-			churnOps:    *churnOps,
 			filter:      *filter,
 			out:         *out,
 			compare:     *compare,
@@ -237,16 +235,12 @@ func parseEngines(s string) ([]string, error) {
 
 func runSuite(ctx context.Context, name string, cfg suiteConfig) error {
 	switch name {
-	case "ycsb":
-		return runYCSBSuite(ctx, cfg)
-	case "churn":
-		return runChurnSuite(ctx, cfg)
 	case "native":
 		return runNativeSuite(ctx, cfg)
 	case "anchor":
 		return runAnchorSuite(ctx, cfg)
 	default:
-		return fmt.Errorf("unknown -suite %q (want default, ycsb, churn, native, or anchor)", name)
+		return fmt.Errorf("unknown -suite %q (want default, native, or anchor)", name)
 	}
 }
 

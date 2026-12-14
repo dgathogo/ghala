@@ -3,16 +3,12 @@ set -euo pipefail
 
 # Usage: ./scripts/profile.sh [options] [package...]
 # Examples:
-#   ./scripts/profile.sh catalog                  (profiles & opens dashboard by default)
-#   ./scripts/profile.sh internal/pager           (profiles & opens dashboard by default)
-#   ./scripts/profile.sh catalog --no-open        (profiles only, headless/CI)
+#   ./scripts/profile.sh catalog
+#   ./scripts/profile.sh internal/pager
 #   ./scripts/profile.sh --out perf/run1 catalog btree
-#   ./scripts/profile.sh --all --out perf/all --no-open
+#   ./scripts/profile.sh --all --out perf/all
 #   ./scripts/profile.sh --out perf/run1 --suffix base catalog btree
 #   ./scripts/profile.sh --bench BenchmarkInsert --duration 10s catalog
-#   ./scripts/profile.sh profile-20260920-140405  (re-opens dashboard for existing profile)
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
     cat <<'EOF'
@@ -36,8 +32,6 @@ Options:
                       give more stable numbers at the cost of runtime.
   -a, --all           Profile every package that defines benchmarks.
       --trace         Also collect an execution trace (large; off by default).
-      --open          Open the dashboard when done (default).
-      --no-open       Do not open the dashboard (alias: --headless).
   -h, --help          Show this help.
 
 Output layout:
@@ -50,9 +44,8 @@ Examples:
   ./scripts/profile.sh catalog
   ./scripts/profile.sh --out perf/run1 catalog btree
   ./scripts/profile.sh --out perf/run1 --suffix base catalog btree
-  ./scripts/profile.sh --all --out perf/all --no-open
+  ./scripts/profile.sh --all --out perf/all
   ./scripts/profile.sh --bench BenchmarkInsert --duration 10s catalog
-  ./scripts/profile.sh profile-20260920-140405   # re-open an existing profile
 EOF
 }
 
@@ -64,7 +57,6 @@ DURATION="5s"
 COUNT="1"
 ALL="false"
 TRACE="false"
-OPEN_DASHBOARD="true"
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -156,14 +148,6 @@ while [[ $# -gt 0 ]]; do
             ALL="true"
             shift
             ;;
-        --open)
-            OPEN_DASHBOARD="true"
-            shift
-            ;;
-        --no-open|--headless)
-            OPEN_DASHBOARD="false"
-            shift
-            ;;
         -h|--help)
             usage
             exit 0
@@ -179,16 +163,6 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
-
-# Quick viewer mode: a single existing profile directory opens the dashboard
-# immediately instead of re-profiling.
-if [[ "$ALL" == "false" && ${#PACKAGES[@]} -eq 1 ]]; then
-    CANDIDATE="${PACKAGES[0]}"
-    if [[ -d "$CANDIDATE" ]] && { [[ -f "$CANDIDATE/cpu.prof" ]] || [[ -f "$CANDIDATE/memory.prof" ]] || [[ -f "$CANDIDATE/benchmarks.txt" ]]; }; then
-        echo "Opening existing profile: $CANDIDATE"
-        exec go run "$SCRIPT_DIR/dashboard.go" "$CANDIDATE"
-    fi
-fi
 
 # Expand "all" into every package that defines benchmarks.
 discover_all_packages() {
@@ -315,27 +289,6 @@ run_profile() {
         2> "$OUT/escape-analysis.txt" \
         > /dev/null || true
     echo "Escape analysis written to $OUT/escape-analysis.txt"
-
-    # Create helper script to open unified web dashboard
-    cat > "$OUT/open-profiles.sh" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SEARCH_DIR="$DIR"
-while [ "$SEARCH_DIR" != "/" ] && [ ! -f "$SEARCH_DIR/scripts/dashboard.go" ]; do
-    SEARCH_DIR="$(dirname "$SEARCH_DIR")"
-done
-
-if [ -f "$SEARCH_DIR/scripts/dashboard.go" ]; then
-    exec go run "$SEARCH_DIR/scripts/dashboard.go" "$DIR"
-else
-    echo "Error: could not locate scripts/dashboard.go from $DIR"
-    exit 1
-fi
-EOF
-
-    chmod +x "$OUT/open-profiles.sh"
 }
 
 # print_summary OUT: prints the top CPU and allocation hotspots for one profile.
@@ -392,16 +345,9 @@ if [[ "$MULTI" == "false" ]]; then
     echo "   - $OUT/inuse-space.txt"
     echo "   - $OUT/escape-analysis.txt"
     echo "============================================================"
-
-    if [ "$OPEN_DASHBOARD" = "true" ]; then
-        echo
-        echo "Starting unified dashboard at http://localhost:8080 ..."
-        exec go run "$SCRIPT_DIR/dashboard.go" "$OUT"
-    else
-        echo
-        echo "To view the dashboard later, run:"
-        echo "  ./scripts/profile.sh $OUT"
-    fi
+    echo
+    echo "Inspect profiles interactively with:"
+    echo "  go tool pprof -http=:8080 $OUT/cpu.prof"
 else
     OUT_DIRS=()
     SEEN_SLUGS=$'\n'
@@ -441,8 +387,6 @@ else
     done
     echo "============================================================"
     echo
-    echo "View a package dashboard with:"
-    for d in "${OUT_DIRS[@]}"; do
-        echo "  ./scripts/profile.sh $d"
-    done
+    echo "Inspect a package CPU profile interactively with:"
+    echo "  go tool pprof -http=:8080 <dir>/cpu.prof"
 fi

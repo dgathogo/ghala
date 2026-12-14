@@ -7,7 +7,6 @@ import (
 	"os"
 	"runtime"
 	"slices"
-	"syscall"
 	"time"
 
 	"ghala.dev"
@@ -21,7 +20,6 @@ type suiteConfig struct {
 	concurrency int
 	durability  string
 	sqliteSync  string
-	churnOps    int
 	filter      string
 	out         string
 	compare     string
@@ -103,41 +101,6 @@ func dbFileBytes(basePath string) int64 {
 		}
 	}
 	return total
-}
-
-func currentRSSBytes() uint64 {
-	var ru syscall.Rusage
-	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ru); err != nil || ru.Maxrss <= 0 {
-		return 0
-	}
-	if runtime.GOOS == "darwin" {
-		return uint64(ru.Maxrss)
-	}
-	return uint64(ru.Maxrss) * 1024
-}
-
-func heapInuseBytes() uint64 {
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	return ms.HeapInuse
-}
-
-func readGhalaTelemetry(ctx context.Context, db *sql.DB) (map[string]int64, error) {
-	rows, err := db.QueryContext(ctx, `from information_schema.telemetry | select { metric, value }`)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	out := make(map[string]int64, 16)
-	for rows.Next() {
-		var name string
-		var val int64
-		if err := rows.Scan(&name, &val); err != nil {
-			return nil, err
-		}
-		out[name] = val
-	}
-	return out, rows.Err()
 }
 
 func measureLoop(warmup, iters int, fn func(i int) error) (stats, error) {

@@ -37,10 +37,8 @@ jobs:
 
       - name: Filter Out Non-Code Paths
         run: |
-          # Exclude docs and dev-only tooling (scripts/): its remainder is
-          # side-effectful main()/browser/subprocess orchestration, which is
-          # exercised by tests but not meaningful to gate on coverage.
-          grep -v "docs/" coverage.out | grep -v "scripts/" > coverage.filtered.out || true
+          # Exclude docs/ before evaluating package coverage thresholds.
+          grep -v "docs/" coverage.out > coverage.filtered.out || true
 
       - name: Check Coverage Threshold
         run: |

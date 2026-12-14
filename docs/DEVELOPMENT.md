@@ -44,10 +44,9 @@ cd benchmarks/e2e && go run . -suite anchor -n 5000 -iters 200
 # Full 64-case differential end-to-end smoke check against SQLite
 cd benchmarks/e2e && go run . -n 1000 -iters 3 -warmup 1 -verify -explain -out -
 
-# Package CPU/memory profiling and interactive comparison dashboard
+# Package CPU/memory profiling
 ./scripts/profile.sh vfs
-./scripts/profile.sh --all --out perf --suffix latest --no-open
-go run scripts/dashboard.go perf/run/base perf/run/new
+./scripts/profile.sh --all --out perf --suffix latest
 ```
 
 When comparing runs:
