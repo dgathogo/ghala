@@ -1221,7 +1221,7 @@ func TestEval_CastMatrixAndBatchEdgePaths(t *testing.T) {
 	jsBool, _ := record.JSONTextValue([]byte(`true`))
 	tsVal, _ := record.TimestampValue(1_700_000_000, 500_000_000)
 
-	// Exercise remaining cast paths cleanly
+	// Exercise remaining cast paths.
 	casts := []struct {
 		to   string
 		val  record.Value

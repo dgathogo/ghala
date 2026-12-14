@@ -284,7 +284,7 @@ func TestOptimizeQuery_ToastSkippingColumnPruning(t *testing.T) {
 		t.Fatalf("reindexed select id ref.Index = %d, want 0", ref.Index)
 	}
 
-	// Zero-column projection (e.g. select { one = 1 } sorted by PK) keeps empty ProjectedCols cleanly.
+	// Zero-column projection (e.g. select { one = 1 } sorted by PK) keeps empty ProjectedCols.
 	pZero := compilePipeline(t, cat, `from users | sort { id } | select { one = 1 }`)
 	physZero, err := plan.OptimizeQuery(pZero, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
 	if err != nil {
@@ -687,7 +687,7 @@ func TestOptimizeQuery_EdgeCasesAndExplain(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 
-	// View expands cleanly and SearchTransform on table with text index produces PhysicalFTSSearch.
+	// View expands and SearchTransform on table with text index produces PhysicalFTSSearch.
 	if physView, err := plan.OptimizeQuery(
 		&prql.Pipeline{Source: "v_docs"},
 		plan.OptimizeOptions{Catalog: cat},

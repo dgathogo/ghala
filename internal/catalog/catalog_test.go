@@ -234,7 +234,7 @@ func TestLookupVirtualTable_AllNineTablesAndSchemaProvider(t *testing.T) {
 		if err != nil || len(scols) != len(wantCols) {
 			t.Fatalf("cat.Schema(%q): len=%d err=%v", name, len(scols), err)
 		}
-		// Must compile cleanly via prql.CompileQuery!
+		// Must compile via prql.CompileQuery.
 		p, err := prql.CompileQuery("from "+name+" | take 5", cat)
 		if err != nil {
 			t.Fatalf("CompileQuery(%s): %v", name, err)
@@ -568,7 +568,7 @@ func TestPersistAndDependencyOrderedReload(t *testing.T) {
 		if rs == nil || rs.NumColumns() != 5 {
 			return fmt.Errorf("users RecordSchema = %v", rs)
 		}
-		// Verify RecordSchema decodes trailing InitialDefault columns cleanly from a 3-column old row!
+		// Verify RecordSchema decodes trailing InitialDefault columns from a 3-column old row.
 		shortSchema, err := record.NewSchema([]record.ColumnSpec{
 			rs.Column(0), rs.Column(1), rs.Column(2),
 		})

@@ -494,7 +494,7 @@ func TestFormatPipelineAllTransformsAndDepth(t *testing.T) {
 		t.Errorf("multi-segment PK DDL = %q, err=%v", pkSegDDL, err)
 	}
 
-	// Negative zero window bound formats cleanly as 0, not -0.
+	// Negative zero window bound formats as 0, not -0.
 	negZero := math.Copysign(0, -1)
 	winZero, err := format.FormatPipeline(&ir.Pipeline{
 		Source: "t",

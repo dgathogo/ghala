@@ -1217,7 +1217,7 @@ func TestAllocFailureCleanupAndCorruptEdgePaths(t *testing.T) {
 
 	// Verify cursor & error paths on invalid/closed states and corrupt sibling pointers.
 	err = p.Update(ctx, func(rw pager.PageReadWriter) error {
-		// Split root cleanly now.
+		// Split root now.
 		for k := int64(5); k <= 12; k++ {
 			if err := tbl.Insert(ctx, rw, k, makeRowPayload(k, 1800)); err != nil {
 				return err
@@ -1270,7 +1270,7 @@ func TestAllocFailureCleanupAndCorruptEdgePaths(t *testing.T) {
 		t.Fatalf("cursor closed/invalid view: %v", err)
 	}
 
-	// Corrupt NextLeaf pointer on leftmost leaf and verify Seek/Next/Drop wrap or catch it cleanly.
+	// Corrupt NextLeaf pointer on leftmost leaf and verify Seek/Next/Drop wrap or catch it.
 	err = p.Update(ctx, func(rw pager.PageReadWriter) error {
 		v, err := rw.ReadPage(ctx, tbl.Root)
 		if err != nil {
@@ -1897,7 +1897,7 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 			binary.LittleEndian.PutUint32(wmid.TypeHeader()[8:12], origMidPrev)
 			wmid.Release()
 
-			// 5. Corrupt interior Root by making cell[0].LeftChild == RightChild, then Drop -> must fail and roll back cleanly!
+			// 5. Corrupt interior Root by making cell[0].LeftChild == RightChild, then Drop -> must fail and roll back.
 			wr, _ = rw.WritePage(ctx, tbl.Root)
 			rOff := int(binary.LittleEndian.Uint16(wr.Payload()[0:2]))
 			binary.LittleEndian.PutUint32(wr.Payload()[rOff:rOff+4], uint32(rightLeaf))

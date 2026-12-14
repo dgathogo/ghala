@@ -8,8 +8,8 @@ const (
 	// `select`, …) or a relation producer (`from`). `from_text`/`from_csv` are
 	// the sources accepted by `create table … from_csv/from_text`.
 	FuncTransform FuncKind = iota
-	// FuncAggregate summarizes a column into a scalar, or — used outside
-	// `aggregate` — a window over the relation.
+	// FuncAggregate summarizes a column into a scalar, or (when used outside
+	// `aggregate`) a window over the relation.
 	FuncAggregate
 	// FuncScalar is an ordinary scalar function.
 	FuncScalar

@@ -14,8 +14,8 @@ const maxPooledTokens = lexer.MaxQueryBytes/4 + 14
 // tokenBufPool recycles token slices across parses. Parsing consumes the tokens
 // and the resulting AST retains only token.Pos values and strings (never the
 // token slice itself), so the slice is dead once parsing returns and can be
-// reused by the next parse. This removes the token slice — the single largest
-// allocation in the parser's profile — from the steady-state hot path.
+// reused by the next parse. This removes the token slice (the single largest
+// allocation in the parser's profile) from the steady-state hot path.
 var tokenBufPool = sync.Pool{New: func() any { return new([]token.Token) }}
 
 // releaseTokens returns bufp to tokenBufPool when its capacity is within maxPooledTokens.

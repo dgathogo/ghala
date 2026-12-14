@@ -778,7 +778,7 @@ func TestProjectOp_OwnershipSafePassThroughAndMemoryAccount(t *testing.T) {
 		t.Fatalf("mem leak after opInspect.Close = %d, want 0", mem.Used())
 	}
 
-	// 3. Error mid-projection must release previously evaluated columns cleanly.
+	// 3. Error mid-projection must release previously evaluated columns.
 	errProj := &plan.PhysicalProject{
 		Input: src,
 		Exprs: []prql.Expr{

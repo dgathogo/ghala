@@ -31,7 +31,7 @@ func TestMemoryAccount_BasicsAndHierarchy(t *testing.T) {
 		t.Fatalf("used mismatch: childA=%d root=%d", childA.Used(), root.Used())
 	}
 
-	// Parent overflow must roll back cleanly without leaking child or parent bytes.
+	// Parent overflow must roll back without leaking child or parent bytes.
 	if err := childB.Reserve(550); !errors.Is(err, exec.ErrMemoryLimitExceeded) {
 		t.Fatalf("childB.Reserve(550) = %v, want ErrMemoryLimitExceeded", err)
 	}
@@ -108,7 +108,7 @@ func TestMemoryAccount_BasicsAndHierarchy(t *testing.T) {
 		t.Fatalf("root.Used() = %d, want 200", root.Used())
 	}
 	root.Release(-5)
-	root.Release(1000) // clamps cleanly to 0
+	root.Release(1000) // clamps to 0
 	if root.Used() != 0 {
 		t.Fatalf("root.Used() = %d after clamped Release, want 0", root.Used())
 	}

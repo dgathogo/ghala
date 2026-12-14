@@ -335,7 +335,7 @@ func (a *TypeAnnotation) Pos() token.Pos { return a.Position }
 // -------------------------------------------------------------------------
 
 // PipelineStmt represents a full PRQL pipeline: a sequence of expressions
-// separated by pipes or newlines. Each element is normally a *CallExpr — the
+// separated by pipes or newlines. Each element is normally a *CallExpr: the
 // first is `from`, which establishes the source relation, and the rest are
 // transforms.
 type PipelineStmt struct {

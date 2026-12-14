@@ -412,7 +412,7 @@ drop table tmp_drop
 		t.Fatalf("caller ReadTx.Close (must still be open): %v", err)
 	}
 
-	// Stale catalog epoch mismatch must fail cleanly.
+	// Stale catalog epoch mismatch must fail.
 	staleCat := catalog.NewEmptyCatalog(0, 0)
 	if _, err := db.VerifyDatabase(ctx, p, staleCat, db.VerifyOptions{}); !errors.Is(err, db.ErrInvalidArgument) {
 		t.Fatalf("stale catalog err = %v, want ErrInvalidArgument", err)

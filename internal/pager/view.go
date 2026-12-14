@@ -328,7 +328,7 @@ func (w WritablePage) Verified(tag uint32) (uint32, bool) {
 	return uint32(pre), true
 }
 
-// MarkVerified records a verification stamp to apply when this sole writable pin releases cleanly.
+// MarkVerified records a verification stamp to apply when this sole writable pin is released.
 func (w WritablePage) MarkVerified(tag, val uint32) {
 	w.h.requireLive()
 	if tag == 0 || w.h.pins == nil {

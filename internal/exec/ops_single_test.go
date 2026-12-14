@@ -556,7 +556,7 @@ func TestExec_TableScanAndTOASTSkipping(t *testing.T) {
 			opWithBio.Stats().PagesRead,
 		)
 	}
-	// Also verify zero-column projection works cleanly.
+	// Also verify zero-column projection works.
 	zeroRows, _, _ := runQuery(t, toastDB, `from users | select { one = 1 }`, nil)
 	if len(zeroRows) != 10 || zeroRows[0][0].Int64() != 1 {
 		t.Fatalf("zero-col projection rows = %v", zeroRows)
@@ -666,7 +666,7 @@ func TestExec_IndexScanAnd16FramePool(t *testing.T) {
 func TestExec_VirtualValuesFilterProjectLimitEmpty(t *testing.T) {
 	db := buildExecTestDB(t, 4*1024*1024, 15, false)
 
-	// 1. VirtualScan: missing VirtualTables fails cleanly; mock provider succeeds with column pruning.
+	// 1. VirtualScan: missing VirtualTables fails; mock provider succeeds with column pruning.
 	cpVirt, _ := compileAndBuild(
 		t,
 		db.cat,
@@ -758,7 +758,7 @@ func TestExec_VirtualValuesFilterProjectLimitEmpty(t *testing.T) {
 		if len(got) != 3 || got[0][0].Int64() != 3 || got[2][0].Int64() != 5 {
 			return fmt.Errorf("take $1..$2 = %v", got)
 		}
-		// Negative bound must fail cleanly.
+		// Negative bound must fail.
 		if err := op.Rebind(exec.Params{record.IntValue(-1), record.IntValue(5)}); err != nil {
 			return err
 		}
@@ -2526,7 +2526,7 @@ func TestIndexUnionExecutionAndSafety(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 3. WorkMem exhaustion during IndexUnion RowKey dedup returns ErrMemoryLimitExceeded cleanly.
+	// 3. WorkMem exhaustion during IndexUnion RowKey dedup returns ErrMemoryLimitExceeded.
 	cpBig, _ := compileAndBuild(t, db.cat, `from users | filter id <= 50 || org_id == 1 | select { id }`)
 	tinyMem := exec.NewMemoryAccount(1600, nil)
 	if err := db.pager.View(ctx, func(rtx *pager.ReadTx) error {

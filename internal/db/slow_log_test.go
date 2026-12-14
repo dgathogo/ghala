@@ -218,7 +218,7 @@ func TestSlowQueryLog_ActiveDurationErrorsEvictionAndRace(t *testing.T) {
 		t.Fatalf("unexpected slow exec entry: %+v", entries[2])
 	}
 
-	// Verify information_schema.slow_queries exposes all 10 columns cleanly.
+	// Verify information_schema.slow_queries exposes all 10 columns.
 	vrows, err := e.Query(ctx, `from information_schema.slow_queries`)
 	if err != nil {
 		_ = e.Close()

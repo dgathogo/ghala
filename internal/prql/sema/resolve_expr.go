@@ -54,7 +54,7 @@ func chargeBudget(budget *int, cost int) error {
 
 // expandUserFuncsAST macro-expands user-defined `let` function calls inside an
 // AST expression so window/aggregate calls and relation-producing functions
-// inline cleanly before transform classification.
+// inline before transform classification.
 func (s *scope) expandUserFuncsAST(e ast.Expr) (ast.Expr, error) {
 	if e == nil || s.env == nil || len(s.env.funcs) == 0 {
 		return e, nil

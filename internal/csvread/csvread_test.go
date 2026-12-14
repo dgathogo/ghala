@@ -265,7 +265,7 @@ func TestInferAndStream_ErrorsCancelAndYieldStop(t *testing.T) {
 		t.Fatalf("yield stop err=%v seen=%d", err, seen)
 	}
 
-	// Canceled context stops cleanly.
+	// Canceled context stops without hanging.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := InferAndStream(

@@ -218,8 +218,8 @@ func (s *scope) resolveWindowDeriveMulti(assigns []ast.Assignment) ([]ir.Transfo
 }
 
 // resolveWindowDerive lowers a `derive` whose assignments include window
-// functions. Each assignment is resolved against the input columns — not the
-// frame the assignments extend — because the window operator evaluates every
+// functions. Each assignment is resolved against the input columns (not the
+// frame the assignments extend) because the window operator evaluates every
 // assignment against the same buffered input row. The output frame is the input
 // frame with each assignment bound in place (by name) or appended.
 func (s *scope) resolveWindowDerive(assigns []ast.Assignment) (ir.Transform, *scope, error) {

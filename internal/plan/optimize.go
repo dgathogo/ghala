@@ -705,7 +705,7 @@ func planSortStack(s *LogicalSort, pctx physCtx) (PhysicalNode, error) {
 			return planTableAccess(scan, in, s.OrderBy, pctx)
 		}
 	case *LogicalProject:
-		// Check if sort keys map cleanly to columns below Project so index/PK/FTS scan can eliminate Sort.
+		// Check if sort keys map directly to columns below Project so index/PK/FTS scan can eliminate Sort.
 		mappedOrder, ok := mapSortThroughProject(s.OrderBy, in)
 		if ok {
 			switch sub := in.Input.(type) {

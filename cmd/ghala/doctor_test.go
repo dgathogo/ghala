@@ -156,7 +156,7 @@ func TestCLI_DoctorBundlesAndRedaction(t *testing.T) {
 			t.Fatalf("enc exec failed (%d): %s", code, errBuf.String())
 		}
 
-		// Keyless doctor degrades gracefully: emits header & WAL without crashing, records verify error.
+		// Keyless doctor continues past verify errors: emits header & WAL without crashing and records the error.
 		out.Reset()
 		errBuf.Reset()
 		if code := run([]string{"doctor", "--db", encPath}, strings.NewReader(""), &out, &errBuf); code != 0 {
@@ -194,7 +194,7 @@ func TestCLI_DoctorBundlesAndRedaction(t *testing.T) {
 			t.Fatalf("expected partial Page 0 header preserved on wrong key:\n%s", out.String())
 		}
 
-		// Keyed doctor succeeds cleanly without leaking secrets/rows.
+		// Keyed doctor succeeds without leaking secrets or rows.
 		out.Reset()
 		errBuf.Reset()
 		if code := run(

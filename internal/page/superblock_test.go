@@ -123,7 +123,7 @@ func TestSuperblockEncodeDecodeAndPingPong(t *testing.T) {
 				t.Fatalf("Slot 1 did not win: slot=%d meta=%+v", decoded2.ActiveSlot, decoded2.Meta)
 			}
 
-			// Corrupt Slot 1; Slot 0 must cleanly win fallback.
+			// Corrupt Slot 1; Slot 0 must win fallback.
 			page0[SuperblockSlot1Off+10] ^= 0xFF
 			decodedFallback, _, err := DecodeSuperblock(&page0, tc.key, false)
 			if err != nil {

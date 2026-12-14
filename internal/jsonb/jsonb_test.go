@@ -282,7 +282,7 @@ func TestJSONB_ArrayRandomAccess(t *testing.T) {
 //
 //  1. ToJSON must emit JSON-compliant escapes: strconv.Quote's Go escapes
 //     (e.g. \x7f) are INVALID JSON, so control characters must be rendered as
-//     \u00XX and the rendered form must re-encode cleanly.
+//     \u00XX and the rendered form must re-encode.
 //  2. Container offsets pointing into their own header (offset < payloadStart)
 //     would recurse infinitely in the render path; such payloads must be
 //     rejected with ErrInvalidJSONB.
@@ -357,7 +357,7 @@ func TestJSONB_RenderEscapingAndSelfReference(t *testing.T) {
 		}
 	}
 
-	// 4. Payload exceeding legacy 64 KiB uint16 limit round-trips cleanly.
+	// 4. Payload exceeding legacy 64 KiB uint16 limit round-trips.
 	bigStr := strings.Repeat("z", 70000)
 	bigJSON := `{"big": "` + bigStr + `"}`
 	bigBin, err := Encode([]byte(bigJSON))

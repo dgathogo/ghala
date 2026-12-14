@@ -186,7 +186,7 @@ func (p *Parser) spaceAfter() bool {
 }
 
 // paramIndex returns the positional index bound to a parameter name. Numeric
-// ids (`$3`) are positional — the index is the number, matching PRQL's note that
+// ids (`$3`) are positional: the index is the number, matching PRQL's note that
 // most engines only support numeric positional ids. Named ids (`$id`) are
 // assigned indices by first appearance. Mixing the two kinds is rejected.
 func (p *Parser) paramIndex(name string) (int, error) {

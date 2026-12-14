@@ -171,7 +171,7 @@ func TestJSONB_EncodeAndLargeContainerAllocs(t *testing.T) {
 		}
 	}
 
-	// RFC 7493 errors must be rejected cleanly.
+	// RFC 7493 errors must be rejected.
 	invalidUTF8 := append([]byte(`{"k":"`), 0xff, 0xfe, '"', '}')
 	badInputs := [][]byte{
 		[]byte(""),

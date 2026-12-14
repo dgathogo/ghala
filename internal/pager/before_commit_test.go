@@ -160,7 +160,7 @@ func TestWriteTx_BeforeCommit_OrderEmptyTxAndError(t *testing.T) {
 		t.Fatalf("Rollback invoked BeforeCommit callback")
 	}
 
-	// 5. BeforeCommit leaking a page pin fails Commit with ErrPinnedPages and rolls back cleanly.
+	// 5. BeforeCommit leaking a page pin fails Commit with ErrPinnedPages and rolls back.
 	tx5, err := p.BeginWrite(ctx)
 	if err != nil {
 		t.Fatalf("BeginWrite tx5: %v", err)

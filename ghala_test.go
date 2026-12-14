@@ -1690,7 +1690,7 @@ func TestPublicAPI_SentinelsUnimplementedAndGrammarHeadroom(t *testing.T) {
 		}
 	}
 
-	// Future alter / filtered index forms fail cleanly without partial schema mutation.
+	// Future alter / filtered index forms fail without partial schema mutation.
 	for _, futureDDL := range []string{
 		`alter type Foo add a = int`,
 		`alter enum Status add member = 3`,

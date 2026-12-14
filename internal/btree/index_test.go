@@ -800,7 +800,7 @@ func TestIndexHostileCorruptionAndErrorPaths(t *testing.T) {
 		binary.LittleEndian.PutUint16(wl.Payload()[cOff:cOff+2], origKeyLen)
 		wl.Release()
 
-		// 4. Corrupt interior cycle and verify Drop rolls back cleanly.
+		// 4. Corrupt interior cycle and verify Drop rolls back.
 		wr, _ := rw.WritePage(ctx, idx.Root)
 		rOff := int(binary.LittleEndian.Uint16(wr.Payload()[0:2]))
 		rightChild := binary.LittleEndian.Uint32(wr.TypeHeader()[8:12])

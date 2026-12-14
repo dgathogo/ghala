@@ -882,7 +882,7 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 	}
 
 	// 5. Rewind metadata & truncate WAL back to sp.walOffset BEFORE restoreDirtySlot,
-	// so any pool-pressure spill triggered by restoreDirtySlot appends cleanly at sp.walOffset.
+	// so any pool-pressure spill triggered by restoreDirtySlot appends at sp.walOffset.
 	tx.meta = sp.meta
 	clear(tx.onCommitFns[sp.onCommitLen:])
 	tx.onCommitFns = tx.onCommitFns[:sp.onCommitLen]

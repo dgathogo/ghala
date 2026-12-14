@@ -539,7 +539,7 @@ func (s *UnixServer) Wait() error {
 	return s.serveErr
 }
 
-// Close gracefully shuts down the server, waits for active handlers up to 5s, and removes the socket file.
+// Close shuts down the server, waits for active handlers up to 5s, and removes the socket file.
 func (s *UnixServer) Close() error {
 	if s == nil {
 		return nil

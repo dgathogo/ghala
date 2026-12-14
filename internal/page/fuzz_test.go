@@ -50,7 +50,7 @@ func FuzzSuperblockDecode(f *testing.F) {
 			t.Fatalf("decoded invalid superblock metadata: %+v", sb)
 		}
 
-		// Re-encoding the decoded superblock must round-trip cleanly unless read-only write-compat flags block writes or the nonce budget is exhausted.
+		// Re-encoding the decoded superblock must round-trip unless read-only write-compat flags block writes or the nonce budget is exhausted.
 		if readOnly && sb.Meta.DynamicWriteCompatFlags != 0 {
 			return
 		}

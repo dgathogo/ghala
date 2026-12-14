@@ -726,7 +726,7 @@ func TestFreelist_ZeroAllocPopAndSwap(t *testing.T) {
 	if err := txPendingLeaves.FreePage(ctx, ids2[0]); err != nil {
 		t.Fatal(err)
 	}
-	// Release old trunk or swap cleanly.
+	// Release old trunk or swap.
 	_ = txPendingLeaves.Commit(ctx)
 	_ = rPin.Close()
 

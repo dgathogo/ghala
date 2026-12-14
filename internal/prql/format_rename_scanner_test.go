@@ -306,7 +306,7 @@ func TestCanonicalDDLIdempotenceAndRootQuotedCollision(t *testing.T) {
 			if err != nil {
 				t.Fatalf("FormatCanonicalDDL(view): %v", err)
 			}
-			// Must compile cleanly in a fresh Compiler without any let bindings.
+			// Must compile in a fresh Compiler without any let bindings.
 			if _, err := prql.Compile(canon, schema); err != nil {
 				t.Errorf("fresh Compile(%q) failed: %v", canon, err)
 			}

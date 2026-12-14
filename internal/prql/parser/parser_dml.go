@@ -206,8 +206,8 @@ func (p *Parser) ParseDML() (ast.Statement, error) {
 }
 
 // parseInsert parses `insert Table [ { col = val, … }, … ]`. The bracketed list
-// is a PRQL relation literal — an array of row tuples, the same shape `from`
-// accepts — so the rows are written exactly as they would be in `from [ … ]`.
+// is a PRQL relation literal (an array of row tuples, the same shape `from`
+// accepts), so the rows are written as they would be in `from [ … ]`.
 func (p *Parser) parseInsert() (*ast.InsertStmt, error) {
 	startPos := p.advance().Pos // consume 'insert'
 
@@ -380,7 +380,7 @@ func (p *Parser) parseConflictClause() (*ast.ConflictClause, error) {
 
 // parsePipedReturningClause parses an optional `| returning { … }` clause
 // after a DML statement, peeking across line breaks (never `;`) so multi-line
-// DML pipelines attach cleanly. Unpiped `returning` is rejected by the
+// DML pipelines attach properly. Unpiped `returning` is rejected by the
 // caller's trailing-token check.
 func (p *Parser) parsePipedReturningClause() ([]ast.Assignment, error) {
 	idx := p.pos

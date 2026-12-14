@@ -1,7 +1,7 @@
 // Package sema performs semantic analysis on the PRQL AST: it resolves names
 // against a schema and lowers the syntax tree into the resolved, typed IR.
 //
-// It is the single home for semantic analysis — name resolution, scoping,
+// It handles semantic analysis: name resolution, scoping,
 // null normalization, stdlib resolution, and type checking. It depends only on
 // the front-end packages (ast, ir, token) and never on storage.
 package sema
@@ -360,9 +360,9 @@ func enrichColumns(cols []ir.Column, provider SchemaProvider) []ir.Column {
 	return out
 }
 
-// flattenPipelineExprWithScope lowers a nested call chain — the result of
+// flattenPipelineExprWithScope lowers a nested call chain (the result of
 // parsing a parenthesized pipeline such as `from (from x | take 1)` or
-// `from (user_fn 5 | filter id > 0)` — into a flat list of pipeline calls.
+// `from (user_fn 5 | filter id > 0)`) into a flat list of pipeline calls.
 func flattenPipelineExprWithScope(e ast.Expr, s *scope) ([]ast.Expr, error) {
 	if id, ok := e.(*ast.IdentExpr); ok && !id.Quoted && s != nil && s.env != nil {
 		if uf, isUF := s.env.lookupUserFunc(id.Name); isUF && len(uf.params) == 0 {

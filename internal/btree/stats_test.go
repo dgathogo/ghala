@@ -95,7 +95,7 @@ func TestTable_EstimateStats(t *testing.T) {
 			t.Fatalf("PinnedCount = %d after multi-level EstimateStats", rtx.PinnedCount())
 		}
 
-		// 4. Error paths release all pins cleanly.
+		// 4. Error paths release all pins.
 		cCtx, cancel := context.WithCancel(ctx)
 		cancel()
 		if _, err := tbl.EstimateStats(cCtx, rtx); err == nil {

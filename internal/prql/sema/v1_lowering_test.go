@@ -203,7 +203,7 @@ func TestV1MultiSegmentPathsAndRootQuoted(t *testing.T) {
 		t.Errorf("quoted `date`.now without column: err = %v, want ErrColumnNotFound", err)
 	}
 
-	// 4b. Quoted declared enum `UserRole`.admin resolves cleanly after visible columns.
+	// 4b. Quoted declared enum `UserRole`.admin resolves after visible columns.
 	stmt, err = parser.ParsePipeline("from users | select { `UserRole`.admin }")
 	if err != nil {
 		t.Fatalf("parse quoted enum: %v", err)

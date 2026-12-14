@@ -688,7 +688,7 @@ func TestEncodeAndDecodeRowWithTOAST(t *testing.T) {
 		t.Fatalf("Commit all: %v", err)
 	}
 
-	// 2048-column row exceeding 65535 inline bytes must TOAST cleanly so uint16 EndOffsets hold.
+	// 2048-column row exceeding 65535 inline bytes must TOAST so uint16 EndOffsets hold.
 	p2048 := openTestPager(t, false, 0, pager.DefaultCacheSizeBytes)
 	cols2048 := make([]ColumnSpec, MaxColumns)
 	vals2048 := make([]Value, MaxColumns)

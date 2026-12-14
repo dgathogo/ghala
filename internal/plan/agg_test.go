@@ -217,7 +217,7 @@ func TestPlanAggregate_TOASTPruningAndCountZeroCols(t *testing.T) {
 	}
 
 	// 3. Grouped aggregate skips TOAST `bio`(1) and `avatar`(3), keeps only `age`(2) and `org_id`(4),
-	// and reindexes GroupKeys and Aggs cleanly!
+	// and reindexes GroupKeys and Aggs.
 	qGroup := `from users | group { org_id } (aggregate { total = sum age, mx = max score })`
 	pGroup, err := plan.OptimizeQuery(
 		compilePipeline(t, cat, qGroup),
@@ -357,7 +357,7 @@ func TestPlanAggregate_CompositePostExprsAndValidation(t *testing.T) {
 		}
 	}
 
-	// Synthetic IR with std.all / std.any / std.concat_array lowers cleanly.
+	// Synthetic IR with std.all / std.any / std.concat_array lowers as expected.
 	synAgg := &prql.Pipeline{
 		Source: "users",
 		Columns: []prql.Column{

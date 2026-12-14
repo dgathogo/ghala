@@ -335,7 +335,7 @@ func TestStartsWith_PlanLowering(t *testing.T) {
 			t.Fatalf("expected IndexUnion with 2 branches for starts_with OR:\n%s", pOr.Explain())
 		}
 
-		// Overlapping starts_with tightens bounds cleanly and elides Filter.
+		// Overlapping starts_with tightens bounds and elides Filter.
 		pOverlap := opt(
 			`from stations | filter (text.starts_with "St" name) && (text.starts_with "Sta" name) | select { stationuuid }`,
 		)

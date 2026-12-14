@@ -98,7 +98,7 @@ func TestInspect_HeaderWALPageFreelist_PlaintextAndEncrypted(t *testing.T) {
 		t.Fatalf("unexpected WALInspectReport: %+v", wRep)
 	}
 
-	// 3. Page 0 rejected cleanly.
+	// 3. Page 0 rejected.
 	if _, perr := InspectPage(fsys, dbPath, page.SuperblockPageID, InspectOptions{FS: fsys}); !errors.Is(
 		perr,
 		page.ErrInvalidPageID,
@@ -341,7 +341,7 @@ func TestInspect_WALValidationAndEOFMapping(t *testing.T) {
 		sb := p.sb
 		_ = p.Close()
 
-		// Append a synthetic tx with a valid FramePage for PageID 0 containing corrupt payload CRC'd cleanly.
+		// Append a synthetic tx with a valid FramePage for PageID 0 containing corrupt payload with valid CRC.
 		wf, err := fsys.Open(dbPath+"-wal", vfs.OpenOptions{ReadOnly: false})
 		if err != nil {
 			t.Fatalf("open wal: %v", err)

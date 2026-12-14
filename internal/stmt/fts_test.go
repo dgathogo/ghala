@@ -362,9 +362,9 @@ func TestFTSBackfillWorkMemAndDeleteFKOrderingAndBatchFlush(t *testing.T) {
 		t.Fatalf("fk restrict check: %v", err)
 	}
 
-	// 2. Backfill under tight WorkMem (1500 B — smaller than full 40 rows ~8 KiB, larger than 1 row ~250 B)
+	// 2. Backfill under tight WorkMem (1500 B: smaller than full 40 rows ~8 KiB, larger than 1 row ~250 B)
 	// MUST stream multi-batch flushes successfully!
-	// Backfill under impossibly tight WorkMem (64 B — smaller than 1 doc) MUST fail with ErrMemoryLimitExceeded!
+	// Backfill under impossibly tight WorkMem (64 B: smaller than 1 doc) MUST fail with ErrMemoryLimitExceeded!
 	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 		wcat, err := mgr.BeginWrite(ctx, rw)
 		if err != nil {

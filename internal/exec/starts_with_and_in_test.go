@@ -349,7 +349,7 @@ func TestStartsWith_ExecOracle(t *testing.T) {
 		t.Fatalf("expr starts_with = %v, want [[01] [02] [04] [22]]", rowsExpr)
 	}
 
-	// Parameterized prefix must retain Filter and support rebinding cleanly.
+	// Parameterized prefix must retain Filter and support rebinding.
 	cp, physParam := compileAndBuild(
 		t, db.cat,
 		`from stations | filter (text.starts_with $1 name) | sort { id } | select { id }`,
@@ -726,7 +726,7 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 			t.Fatalf("sub-expr miss = (%v, %v)", gotMiss, err)
 		}
 
-		// Empty selection (n == 0) returns 0-row vector cleanly even with invalid column index.
+		// Empty selection (n == 0) returns 0-row vector even with invalid column index.
 		ctInt := exec.ColumnType{Type: record.TypeInt, Nullable: true}
 		evEmptySel, err := exec.NewExprEvaluator(
 			makeInCall(
@@ -752,7 +752,7 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 		}
 		emptyVec.Close()
 
-		// Dynamic json.get needle exercises TypeNull batch fallback cleanly.
+		// Dynamic json.get needle exercises TypeNull batch fallback.
 		colJSON := &prql.ColumnRef{Index: 0, Name: "doc", Type: prql.TypeJSON}
 		jsonIn := makeInCall(
 			[]prql.Expr{

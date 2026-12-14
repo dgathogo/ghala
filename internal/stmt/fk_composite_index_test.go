@@ -439,7 +439,7 @@ func TestFKCompositeLeadingIndex_CascadeSetNullRestrictAndPrefixSafety(t *testin
 			rBig()
 		}
 
-		// MemoryAccount cap error releases already-reserved memory cleanly.
+		// MemoryAccount cap error releases already-reserved memory.
 		tightMem := exec.NewMemoryAccount(fkSpoolRowBytes, nil)
 		tightSt := &execState{
 			ctx:           ctx,
@@ -475,7 +475,7 @@ func TestFKCompositeLeadingIndex_CascadeSetNullRestrictAndPrefixSafety(t *testin
 			t.Fatalf("expected ErrForeignKeyViolation updating restricted parent key, got %v", uerr)
 		}
 
-		// Delete unreferenced parent "st2" succeeds cleanly.
+		// Delete unreferenced parent "st2" succeeds.
 		runStmtDML(t, ctx, rw, wcat, `from parents | filter id == "st2" | delete`)
 
 		// Remove restrict blocker row, then delete "st" cascades ONLY "st" in c_cascade & c_cas_nonuniq,

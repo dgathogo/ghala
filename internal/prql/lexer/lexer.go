@@ -445,7 +445,7 @@ func (l *Lexer) nextToken() (token.Token, error) {
 	}
 
 	// Prefixed literals: r"…" (raw), f"…" (interpolated), x"…" (hex blob).
-	// s"…" is rejected cleanly as unsupported syntax. The prefix must be
+	// s"…" is rejected as unsupported syntax. The prefix must be
 	// immediately followed by a quote, so `f "x"` is still a call to `f`.
 	if (l.ch == 'r' || l.ch == 'f' || l.ch == 'x' || l.ch == 's') &&
 		(l.peekRune() == '\'' || l.peekRune() == '"') {

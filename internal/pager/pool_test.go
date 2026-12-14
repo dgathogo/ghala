@@ -815,7 +815,7 @@ func TestPoolCommitSlotsInvalidatesStaleCleanAndDiscardDirtySlots(t *testing.T) 
 	wPins.init(pool)
 	rPins.init(pool)
 
-	// Writer dirties page 1 (marker 0xCC) and flushes it to WAL (so page 1 can be evicted cleanly).
+	// Writer dirties page 1 (marker 0xCC) and flushes it to WAL (so page 1 can be evicted).
 	w1, err := pool.writerWritePageTracked(
 		ctx,
 		&stateMu,
@@ -1418,7 +1418,7 @@ func TestPoolMVCCVersionMatchingAndErrorCleanup(t *testing.T) {
 	pool.discardDirtySlots(3, 0, true)
 
 	// Pin all 16 clean frames via ReadTx and confirm 17th ReadPage returns ErrBufferPoolExhausted,
-	// and COW on a pinned clean frame returns ErrBufferPoolExhausted cleanly without leaking pins.
+	// and COW on a pinned clean frame returns ErrBufferPoolExhausted without leaking pins.
 	var views []PageView
 	for id := page.ID(1); id <= 16; id++ {
 		v, err := pool.readPage(ctx, &stateMu, walIdx, v2.LSN+1, 32, &rPins, id)

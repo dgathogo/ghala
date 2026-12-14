@@ -470,7 +470,7 @@ func TestTwoChainMVCCPendingFreeAndReplacementTrunk(t *testing.T) {
 	}
 	_ = r3.Close()
 
-	// After r3 closes, both remaining free pages become available and pop cleanly until empty (Case 2).
+	// After r3 closes, both remaining free pages become available and pop until empty (Case 2).
 	tx6, err := p.BeginWrite(ctx)
 	if err != nil {
 		t.Fatalf("BeginWrite tx6: %v", err)
@@ -729,7 +729,7 @@ func TestPoolCleanReserveBlindOverwriteAndGuards(t *testing.T) {
 	raw[2] = 0xAA
 	raw[3] = 0xBB
 	wCorrupt.Release()
-	// FreePage(ids[17]) appends to trunk and MUST scrub ids[17]'s dirty slot so Commit succeeds cleanly!
+	// FreePage(ids[17]) appends to trunk and MUST scrub ids[17]'s dirty slot so Commit succeeds.
 	if err := txB.FreePage(ctx, ids[17]); err != nil {
 		t.Fatalf("FreePage(ids[17]) after RawUsable[2:4] mutation: %v", err)
 	}
@@ -803,7 +803,7 @@ func TestAllocPageActivePinGuardAndErrorUnwind(t *testing.T) {
 	}
 	wLeaf.Release()
 
-	// After releasing pins, AllocPage succeeds cleanly!
+	// After releasing pins, AllocPage succeeds.
 	w1, err := tx.AllocPage(ctx, page.KindTableLeaf)
 	if err != nil {
 		t.Fatalf("AllocPage after release: %v", err)

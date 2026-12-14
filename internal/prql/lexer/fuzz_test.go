@@ -52,7 +52,7 @@ func drainLexer(tb testing.TB, input string) {
 }
 
 // FuzzNextToken exercises the lexer rune-by-rune: every token stream must
-// terminate, and string/blob/date literals must either close cleanly or fail
+// terminate, and string/blob/date literals must either close or fail
 // with their sentinel error.
 func FuzzNextToken(f *testing.F) {
 	seeds := []string{

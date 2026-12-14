@@ -5,7 +5,7 @@
 //
 // Unlike the micro-benchmarks under internal/*, this suite measures whole
 // queries through database/sql, so it captures planning, scanning, decoding,
-// and projection together — the full path a caller pays for. It is a separate
+// and projection together (the full path a caller pays for). It is a separate
 // module because it depends on modernc.org/sqlite, which must not enter the
 // engine's dependency graph.
 //

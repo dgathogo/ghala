@@ -223,7 +223,7 @@ func TestExec_ScanLimitHintAndTruncCheck(t *testing.T) {
 		}
 	}
 
-	// 6. Rebind resets remaining LimitHint cleanly on both TableScan and IndexScan.
+	// 6. Rebind resets remaining LimitHint on both TableScan and IndexScan.
 	for _, q := range []string{
 		`from docs | take 3 | select { id }`,
 		`from docs | filter v >= 50 | take 3 | select { id }`,

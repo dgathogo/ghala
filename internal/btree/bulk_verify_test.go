@@ -251,7 +251,7 @@ func TestTableBulkLoaderAndIndexBulkLoader(t *testing.T) {
 				t.Fatalf("Finish after failed Add succeeded")
 			}
 
-			// Explicit Close before Finish rolls back cleanly
+			// Explicit Close before Finish rolls back.
 			ib2, err := NewIndexBulkLoader(ctx, rw, false)
 			if err != nil {
 				return err

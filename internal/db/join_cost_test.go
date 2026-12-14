@@ -123,7 +123,7 @@ from tags | join small (tags.item_id == small.id) | aggregate { n = count }`
 		t.Fatalf("qAnti count = %d, want 600", got)
 	}
 
-	// 4. PreparedStmt compiled before/after load runs cleanly and returns exact results.
+	// 4. PreparedStmt compiled before/after load runs and returns exact results.
 	prepFlip, err := eng.Prepare(ctx, qFlip)
 	if err != nil {
 		t.Fatalf("Prepare qFlip: %v", err)

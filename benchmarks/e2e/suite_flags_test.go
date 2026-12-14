@@ -59,7 +59,7 @@ func TestSuiteFlagsFilterProfileAndReport(t *testing.T) {
 				t.Fatalf("expected 1 filtered pk_point case, got %+v", rep.Cases)
 			}
 
-			// Verify -compare against the just-written report works cleanly.
+			// Verify -compare against the just-written report works.
 			cfg.compare = outPath
 			cfg.out = "-"
 			cfg.cpuprofile = ""

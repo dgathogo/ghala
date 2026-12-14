@@ -371,7 +371,7 @@ func TestWriteCatalog_CreateTable_ConstraintsFKsChecksAndIndexes(t *testing.T) {
 		t.Fatalf("role DefaultExpr = %T, want *prql.EnumRef", parent.Columns[3].DefaultExpr)
 	}
 
-	// 4. IfNotExists returns existing table cleanly without error.
+	// 4. IfNotExists returns existing table without error.
 	parentAgain, err := w.CreateTable(ctx, &prql.CreateTableStmt{
 		Name:        "orgs",
 		IfNotExists: true,
@@ -1492,12 +1492,12 @@ func TestWriteCatalog_AtomicDDLSavepointRollbackOnMidFailure(t *testing.T) {
 		t.Fatalf("superblock mutated after failed CreateIndex: got %+v, want %+v", tx1.Superblock(), sbBefore1)
 	}
 
-	// Commit tx1 cleanly -> prior schema ("seed") intact, zero leaked pages, freelist valid.
+	// Commit tx1 -> prior schema ("seed") intact, zero leaked pages, freelist valid.
 	if err := tx1.Commit(ctx); err != nil {
 		t.Fatalf("Commit tx1 after rolled-back DDLs: %v", err)
 	}
 
-	// 3. Direct writeCatalogToSysSchema / PersistCatalog failure on fresh empty DB also rolls back cleanly.
+	// 3. Direct writeCatalogToSysSchema / PersistCatalog failure on fresh empty DB also rolls back.
 	p2, _ := setupEmptyCatalogManager(t, "atomic_persist.db")
 	tx2, err := p2.BeginWrite(ctx)
 	if err != nil {
@@ -1801,7 +1801,7 @@ func TestWriteCatalog_RenameTableQualifiedExprIndexAndCheckReload(t *testing.T) 
 		t.Fatalf("Commit: %v", err)
 	}
 
-	// Reload from disk and verify CheckText & expression index ExprText updated cleanly!
+	// Reload from disk and verify CheckText & expression index ExprText updated.
 	if err := p.View(ctx, func(rtx *pager.ReadTx) error {
 		reloaded, err := LoadCatalogFromReader(ctx, rtx)
 		if err != nil {

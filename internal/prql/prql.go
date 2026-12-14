@@ -154,7 +154,7 @@ func CompilePipeline(query string, schema SchemaProvider) (*Pipeline, error) {
 // CompileQuery parses and resolves a read query into an executable pipeline. It
 // accepts either a single pipeline or a script of `let` bindings followed by one
 // pipeline: the bindings are compile-time, and the last pipeline is the result.
-// Any other statement is ErrNotQuery — a query is read-only.
+// Any other statement is ErrNotQuery because a query is read-only.
 func CompileQuery(query string, schema SchemaProvider) (*Pipeline, error) {
 	stmts, err := ParseStatements(query)
 	if err != nil {

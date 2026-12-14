@@ -100,7 +100,7 @@ const (
 )
 
 // Column is a resolved column: a name, discrete identifier segments, a type,
-// declared type identity (TypeName / EnumID), and — for composite columns — the
+// declared type identity (TypeName / EnumID), and (for composite columns) the
 // ordered fields reachable by dotted access. FieldID is the durable identifier
 // of this field within its parent composite (opaque to the front-end; supplied
 // by the schema provider) and is what a ColumnRef path stores so the executor
@@ -309,7 +309,7 @@ type ColumnRef struct {
 }
 
 // ExcludedRef references a column of the proposed row in an `on conflict … do
-// update` assignment — the `excluded.<col>` qualifier. It resolves against the
+// update` assignment (the `excluded.<col>` qualifier). It resolves against the
 // statement's proposed row rather than the existing row the assignment is
 // otherwise evaluated over.
 type ExcludedRef struct {
@@ -798,8 +798,8 @@ func (*AdminStmt) statementNode()    {}
 func (*AdminStmt) ReturnsRows() bool { return false }
 
 // LetStmt is a resolved `let` binding: a compile-time name for a scalar
-// expression or a relation. It is never executed — lowering records the binding
-// in the compilation environment — but it is returned so a caller driving
+// expression or a relation. It is never executed (lowering records the binding
+// in the compilation environment), but it is returned so a caller driving
 // lowering statement-by-statement can recognize and skip it.
 type LetStmt struct {
 	Name string

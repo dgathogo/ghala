@@ -309,7 +309,7 @@ func TestUpdateLeaderAdmissionCancelAndHandoff(t *testing.T) {
 		t.Fatalf("follower 2 err = %v, want context.Canceled", err)
 	}
 
-	// Cancel Leader 1 -> must hand leadership to Follower 3 cleanly without hijacking.
+	// Cancel Leader 1 -> must hand leadership to Follower 3 without hijacking.
 	cancelLeader()
 	if err := <-leaderDone; !errors.Is(err, context.Canceled) {
 		t.Fatalf("leader 1 err = %v, want context.Canceled", err)
@@ -1284,7 +1284,7 @@ func TestBackupExistingDestWALGenerationAndCrashCuts(t *testing.T) {
 	_ = lockedTmp.Close()
 	_ = fs.Remove("fresh2.db.bkp.tmp")
 
-	// Incompatible overwrite succeeds cleanly (unlinks old incompatible -wal pre-Rename).
+	// Incompatible overwrite succeeds (unlinks old incompatible -wal pre-Rename).
 	if err := pSrc.BackupTo(ctx, nil, "other.db"); err != nil {
 		t.Fatalf("incompatible overwrite Backup: %v", err)
 	}
@@ -1490,7 +1490,7 @@ func runGroupBackupDSTSeed(t *testing.T, seed uint64, sectorSize int, encrypted 
 		oracle = staged
 		freeOracle = stagedFree
 
-		// Failing Update callback must preserve oracle cleanly.
+		// Failing Update callback must preserve oracle state.
 		if err := p.Update(ctx, func(rw PageReadWriter) error {
 			w, err := rw.AllocPage(ctx, page.KindTableLeaf)
 			if err != nil {

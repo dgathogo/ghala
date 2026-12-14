@@ -43,7 +43,7 @@ func TestSema_SQLismHintsAndPositiveGuards(t *testing.T) {
 		})
 	}
 
-	// Valid derive assignments and string literals containing SQL words must still compile cleanly.
+	// Valid derive assignments and string literals containing SQL words must still compile.
 	valid := `from users | derive { x = 1 } | filter name == "where limit order"`
 	st, err := parser.ParseStatement(valid)
 	if err != nil {

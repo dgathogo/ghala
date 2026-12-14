@@ -569,7 +569,7 @@ func InspectWAL(fsys vfs.FS, dbPath string, opts InspectOptions) (WALInspectRepo
 }
 
 // InspectPage inspects pageID in dbPath strictly read-only, resolving committed WAL frames by
-// default unless opts.BaseOnly or an active .vacuum-tmp image is used. Page 0 is rejected cleanly.
+// default unless opts.BaseOnly or an active .vacuum-tmp image is used. Page 0 is rejected.
 func InspectPage(fsys vfs.FS, dbPath string, pageID page.ID, opts InspectOptions) (PageInspectReport, error) {
 	if pageID == page.SuperblockPageID {
 		return PageInspectReport{}, fmt.Errorf(

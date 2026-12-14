@@ -158,7 +158,7 @@ func TestCompiledDMLInsertConflictUpdateDeleteAndConcurrentReuse(t *testing.T) {
 	if res.RowsAffected != 1 || len(rows) != 1 || rows[0][1].Int64() != 11 {
 		t.Fatalf("conflict update = res=%+v rows=%+v", res, rows)
 	}
-	// items.qty == 11 >= 10 -> filter rejects update cleanly.
+	// items.qty == 11 >= 10 -> filter rejects update.
 	res, rows = runCompiled(compiledIns, exec.Params{record.IntValue(1), record.IntValue(3)})
 	if res.RowsAffected != 0 || len(rows) != 0 {
 		t.Fatalf("filtered conflict = res=%+v rows=%+v", res, rows)
@@ -192,7 +192,7 @@ func TestCompiledDMLInsertConflictUpdateDeleteAndConcurrentReuse(t *testing.T) {
 	}
 	wg.Wait()
 
-	// SchemaEpoch change or uncommitted DDL must return ErrStalePlan cleanly rather than
+	// SchemaEpoch change or uncommitted DDL must return ErrStalePlan rather than
 	// executing a stale lowered AST against a changed schema.
 	execDDL(`alter table items add extra = int default 42`)
 	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {

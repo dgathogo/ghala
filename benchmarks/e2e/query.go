@@ -17,7 +17,7 @@ func pick(engine, sqliteSQL, ghalaSQL string) string {
 }
 
 // drainQuery runs a read query and discards the rows. The measurement therefore
-// covers the full path — plan, scan, decode, project — without the caller's own
+// covers the full path (plan, scan, decode, project) without the caller's own
 // scan cost.
 func drainQuery(
 	ctx context.Context, db *sql.DB, engine, sqliteSQL, ghalaSQL string, args ...any,

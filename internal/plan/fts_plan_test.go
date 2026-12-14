@@ -142,7 +142,7 @@ func TestFTSPlanLoweringTopKPushdownAndTrigramPreFilter(t *testing.T) {
 		t.Fatalf("expected TrigramScan + residual Filter for ~=, got:\n%s", exp5)
 	}
 
-	// Short < 3 rune literal falls back to TableScan cleanly.
+	// Short < 3 rune literal falls back to TableScan.
 	p6 := compilePipeline(t, cat, `from articles | filter body ~ "go" | select { id }`)
 	phys6, err := plan.OptimizeQuery(p6, opts)
 	if err != nil {

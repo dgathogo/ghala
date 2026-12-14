@@ -263,7 +263,7 @@ func TestVacuumReplaceReaderDrainKeyRotationAndValidation(t *testing.T) {
 				t.Fatalf("expected zero free pages after Replace, got %+v", st)
 			}
 
-			// Subsequent writes and Close + Reopen must work seamlessly (proving cipher/DBSalt swapped!).
+			// Subsequent writes and Close + Reopen must work (proving cipher/DBSalt swapped!).
 			if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 				w, err := rw.AllocPage(ctx, page.KindTableLeaf)
 				if err != nil {
@@ -419,7 +419,7 @@ func TestVacuumReopenRecoveryROAndRWSIMVFSPowerLossDST(t *testing.T) {
 			t.Fatalf("CrashPowerLoss: %v", cerr)
 		}
 
-		// Reopen rw MUST finish copy-back cleanly and recover "survives-crash-cut"!
+		// Reopen rw MUST finish copy-back and recover "survives-crash-cut"!
 		recP, err := pager.Open(ctx, "crash.db", pager.Options{FS: crashed, EncryptionKey: key})
 		if err != nil {
 			t.Fatalf("cut=%d rw recovery Open: %v", cutWrite, err)
@@ -693,7 +693,7 @@ func TestVacuumWriteCompatFlagsROVsRW(t *testing.T) {
 func TestVacuumRecoverOrderingAndFaultMatrix(t *testing.T) {
 	ctx := t.Context()
 
-	// 1. ro zero-write check + .vacuum-build-wal cleanup + rw resets -wal header cleanly if tmp survives.
+	// 1. ro zero-write check + .vacuum-build-wal cleanup + rw resets -wal header if tmp survives.
 	sim, err := simvfs.New(simvfs.SimFSOptions{SectorSize: 512})
 	if err != nil {
 		t.Fatalf("simvfs.New: %v", err)

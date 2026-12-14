@@ -1359,7 +1359,7 @@ func rebalanceLeaves(
 	}
 	refs := refsBuf[:nTotal]
 
-	// Merge if combined cells fit cleanly (or within eager target when mergeOnly).
+	// Merge if combined cells fit (or fit within eager target when mergeOnly).
 	mergeLimit := payloadLen
 	if mergeOnly {
 		mergeLimit = eagerMergeTargetBytes(payloadLen)
@@ -1425,7 +1425,7 @@ func rebalanceLeaves(
 		return false, 0, nil
 	}
 
-	// Borrow: pick split point minimizing max(leftBytes, rightBytes) so both sides fit cleanly.
+	// Borrow: pick split point minimizing max(leftBytes, rightBytes) so both sides fit.
 	totalUsed := lUsed + rUsed
 	bestSplit := -1
 	bestMax := totalUsed + 1

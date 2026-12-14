@@ -123,7 +123,7 @@ func TestInspect_PublicAPIs(t *testing.T) {
 		t.Fatalf("expected db_salt and decrypted in JSON:\n%s", js)
 	}
 
-	// Verify BaseOnly and RawBase options execute cleanly.
+	// Verify BaseOnly and RawBase options work as expected.
 	if _, err := ghala.InspectPage(encPath, 1, ghala.WithInspectKey(key), ghala.WithInspectBaseOnly(true)); err != nil {
 		t.Fatalf("InspectPage BaseOnly: %v", err)
 	}

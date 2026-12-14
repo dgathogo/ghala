@@ -288,7 +288,7 @@ func TestDB_DumpAndRestoreAtomicityErrorsAndGuards(t *testing.T) {
 	if _, ok := eng.Catalog().Table("transient"); ok {
 		t.Fatal("atomic Restore leaked transient table after failure")
 	}
-	// Reject invalid UTF-8 stream cleanly.
+	// Reject invalid UTF-8 stream.
 	if err := eng.Restore(ctx, bytes.NewReader([]byte{0xff, 0xfe, ';'})); err == nil {
 		t.Fatal("expected invalid UTF-8 error")
 	}

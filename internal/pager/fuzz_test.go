@@ -50,7 +50,7 @@ func FuzzPagerCrashRecovery(f *testing.F) {
 			if err != nil {
 				t.Fatalf("BeginWrite step %d: %v", step, err)
 			}
-			// Allocate a fresh page or overwrite/free an existing page cleanly.
+			// Allocate a fresh page or overwrite/free an existing page.
 			if op&16 != 0 && len(staged.pages) > 0 {
 				var target page.ID
 				for id := range staged.pages {

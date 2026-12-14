@@ -247,7 +247,7 @@ func InspectWAL(path string, opts ...InspectOption) (WALInspectReport, error) {
 	return convertWALInspectReport(raw), nil
 }
 
-// InspectPage inspects pageID in path strictly read-only, rejecting page 0 cleanly.
+// InspectPage inspects pageID in path strictly read-only, rejecting page 0.
 func InspectPage(path string, pageID uint32, opts ...InspectOption) (PageInspectReport, error) {
 	cfg := buildInspectOptions(opts)
 	defer clear(cfg.EncryptionKey)

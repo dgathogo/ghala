@@ -157,7 +157,7 @@ func TestDB_VacuumOnlineCompactionIndexesFTSAndSequences(t *testing.T) {
 	}
 	oldEpoch := eng.Catalog().Epoch()
 
-	// Warm plan cache before Vacuum; post-vacuum queries MUST invalidate stale roots cleanly.
+	// Warm plan cache before Vacuum; post-vacuum queries MUST invalidate stale roots.
 	warmQ := `from parents | filter meta.tag == "tag-4" | select { id, payload } | sort id`
 	warmRows, err := eng.Query(ctx, warmQ)
 	if err != nil {
@@ -322,7 +322,7 @@ func TestDB_VacuumEncryptedKeyRotationAtMaxNonceCap(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 
-	// Exhaust AES-GCM nonce budget cleanly in closed Page 0.
+	// Exhaust AES-GCM nonce budget in closed Page 0.
 	exhaustCipherNonceBudget(t, fs, dbPath, key)
 
 	eng2, err := db.Open(ctx, dbPath, db.Options{FS: fs, EncryptionKey: key})
@@ -599,7 +599,7 @@ func TestDB_VacuumFaultPreservesTmpCancelCleansTmpAndCloseRace(t *testing.T) {
 		t.Fatalf("sess ro vacuum = %v, want ErrTxState", err)
 	}
 	_ = sess.Close()
-	// Canceled ctx while reader open cleans .vacuum-tmp cleanly!
+	// Canceled ctx while reader open removes .vacuum-tmp.
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 	err = memEng.Vacuum(cctx)
 	cancel()

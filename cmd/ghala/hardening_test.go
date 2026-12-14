@@ -16,7 +16,7 @@ import (
 func TestCLI_HardeningSignalsKeysAndReadOnlyDefaults(t *testing.T) {
 	dir := t.TempDir()
 
-	// 1. Pre-canceled context cancels non-REPL subcommands cleanly.
+	// 1. Pre-canceled context cancels non-REPL subcommands.
 	canceledCtx, cancel := context.WithCancel(context.Background())
 	cancel()
 	memDB := filepath.Join(dir, "sig.ghala")
@@ -117,7 +117,7 @@ func TestCLI_HardeningSignalsKeysAndReadOnlyDefaults(t *testing.T) {
 		); code == 0 {
 			t.Fatal("expected keyless query to fail even when GHALA_KEY_HEX is set")
 		}
-		// --key-file succeeds cleanly without conflicting with GHALA_KEY_HEX.
+		// --key-file succeeds without conflicting with GHALA_KEY_HEX.
 		if code := run(
 			[]string{"query", "--db", encDB, "--key-file", rawKeyFile, `from secrets | select { v }`},
 			strings.NewReader(""), &eOut, &eErr,
@@ -136,7 +136,7 @@ func TestCLI_HardeningSignalsKeysAndReadOnlyDefaults(t *testing.T) {
 		t.Fatalf("query --key-stdin = (%d, out=%q, err=%s)", code, out.String(), errBuf.String())
 	}
 
-	// import-csv with explicit file argument can pair cleanly with --key-stdin.
+	// import-csv with explicit file argument can pair with --key-stdin.
 	csvPath := filepath.Join(dir, "more.csv")
 	if err := os.WriteFile(csvPath, []byte("name\nalice\n"), 0o600); err != nil {
 		t.Fatalf("write csv: %v", err)

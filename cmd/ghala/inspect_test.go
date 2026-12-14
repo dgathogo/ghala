@@ -82,7 +82,7 @@ func TestCLI_InspectSubcommands(t *testing.T) {
 		t.Fatalf("unexpected page 1 text:\n%s", out.String())
 	}
 
-	// --id 0 rejected cleanly
+	// --id 0 is rejected.
 	out.Reset()
 	errBuf.Reset()
 	if code := run(

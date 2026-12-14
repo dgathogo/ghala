@@ -322,7 +322,7 @@ func TestScanStruct_DirectVectorParityAllTypesAndEdgeCases(t *testing.T) {
 		t.Fatalf("Scan sql.Scanner got calls=%d len=%d", uidScan.calls, len(uidScan.raw))
 	}
 
-	// Verify NULL into non-pointer struct still errors cleanly via direct-vector path.
+	// Verify NULL into non-pointer struct still errors via direct-vector path.
 	var nonPtrMeta struct {
 		Meta meta `ghala:"meta"`
 	}

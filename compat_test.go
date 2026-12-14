@@ -141,7 +141,7 @@ func TestCompatFixtures(t *testing.T) {
 	verifyFixture(t, ctx, plainPath, nil)
 	verifyFixture(t, ctx, encPath, compatTestKey)
 
-	// Encrypted fixture must reject missing or incorrect keys cleanly.
+	// Encrypted fixture must reject missing or incorrect keys.
 	if _, err := ghala.VerifyFile(ctx, encPath); !errors.Is(err, ghala.ErrInvalidKey) {
 		t.Fatalf("VerifyFile(%s) without key = %v, want ErrInvalidKey", encPath, err)
 	}

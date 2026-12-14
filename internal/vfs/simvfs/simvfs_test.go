@@ -809,7 +809,7 @@ func TestSimFS_DSTOpenUnlinkedQuotaTruncateReplayAndPostCrashConfig(t *testing.T
 		t.Fatalf("Truncate extend: %v", err)
 	}
 	_ = tf.Close()
-	// Arm FailAfterWrites=1 before crash to verify post-crash FaultConfig resets cleanly.
+	// Arm FailAfterWrites=1 before crash to verify post-crash FaultConfig resets.
 	_ = s2.SetFaults(simvfs.FaultConfig{FailAfterWrites: 1})
 
 	seenSizes := make(map[int64]bool)

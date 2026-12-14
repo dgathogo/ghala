@@ -76,7 +76,7 @@ func TestAlterTableRenameTableAndColumn(t *testing.T) {
 	}
 	h.execExpectErr(t, `insert gadgets [ { id = 12, p_id = 999, title = "x" } ]`, stmt.ErrForeignKeyViolation)
 
-	// Rename to existing table name fails cleanly and rolls back via savepoint.
+	// Rename to existing table name fails and rolls back via savepoint.
 	h.execDDLExpectErr(t, `alter table gadgets rename to parents`, catalog.ErrAlreadyExists)
 	rows = h.query(`from gadgets | select { id }`)
 	if len(rows) != 1 {
@@ -103,9 +103,9 @@ func TestAlterTableAddColumnValidationAndBackfill(t *testing.T) {
 	h.execDDLExpectErr(t, `alter table users add req = int not_null`, stmt.ErrNotNullViolation)
 	h.execDDLExpectErr(t, `alter table users add req = int not_null`, stmt.ErrConstraintViolation)
 
-	// 2. Default referencing columns fails cleanly without partial catalog mutation.
+	// 2. Default referencing columns fails without partial catalog mutation.
 	h.execDDLExpectErr(t, `alter table users add bad_def = int default (lo + 1)`, prql.ErrColumnNotFound)
-	// Direct IR ColumnRef in Default also fails cleanly inside ExecuteDDL.
+	// Direct IR ColumnRef in Default also fails inside ExecuteDDL.
 	errDirect := h.p.Update(t.Context(), func(rw pager.PageReadWriter) error {
 		wcat, err := h.mgr.BeginWrite(t.Context(), rw)
 		if err != nil {
@@ -199,7 +199,7 @@ func TestAlterTableAddColumnValidationAndBackfill(t *testing.T) {
 		t.Fatalf("unexpected decoded AddColumn row: %v", rows)
 	}
 
-	// Oversized initialDefault > MaxValueBytes fails cleanly.
+	// Oversized initialDefault > MaxValueBytes fails.
 	bigDefault := strings.Repeat("Z", 128)
 	h.execDDLExpectErr(
 		t,
@@ -208,7 +208,7 @@ func TestAlterTableAddColumnValidationAndBackfill(t *testing.T) {
 		func(sc *stmt.StmtContext) { sc.MaxValueBytes = 64 },
 	)
 
-	// Large initialDefault (> inline threshold 1900B, <= MaxValueBytes) succeeds O(1) and decodes cleanly.
+	// Large initialDefault (> inline threshold 1900B, <= MaxValueBytes) succeeds O(1) and decodes.
 	longDef := strings.Repeat("M", 2200)
 	h.execScript(fmt.Sprintf(`alter table solo add big_bio = text default %q`, longDef))
 	soloRows := h.query(`from solo | select { big_bio }`)
@@ -216,7 +216,7 @@ func TestAlterTableAddColumnValidationAndBackfill(t *testing.T) {
 		t.Fatalf("solo big_bio mismatch: len=%d", len(soloRows))
 	}
 
-	// Default using date.now() evaluates once cleanly; bound parameter $1 in default is rejected.
+	// Default using date.now() evaluates once; bound parameter $1 in default is rejected.
 	h.execDDLExpectErr(
 		t,
 		`alter table solo add tag = text default $1`,
@@ -303,7 +303,7 @@ func TestCreateIndexBackfillModesAndRollback(t *testing.T) {
 		t.Fatalf("idx_name_stream TOAST query mismatch: len=%d", len(rows))
 	}
 
-	// Mode B unique violation rolls back cleanly.
+	// Mode B unique violation rolls back.
 	h.execDDLExpectErr(
 		t,
 		`create unique index idx_dup_city_stream on users { loc.city }`,
@@ -469,7 +469,7 @@ func TestImportTableFromCSVAndFromText(t *testing.T) {
 	// Nil FS on from_csv returns ErrInvalidArgument.
 	h.execDDLExpectErr(t, `create table u_fail from_csv "users.csv"`, stmt.ErrInvalidArgument)
 
-	// Missing file returns error cleanly.
+	// Missing file returns an error.
 	h.execDDLExpectErr(
 		t,
 		`create table u_missing from_csv "nope.csv"`,
@@ -491,7 +491,7 @@ func TestImportTableFromCSVAndFromText(t *testing.T) {
 	if len(rows) != 1 || rows[0][0].Text() != "dan" || rows[0][1].Float64() != 3.25 {
 		t.Fatalf("post-import insert = %v", rows)
 	}
-	// Verify TOASTed note is readable and dropping imported table reclaims pages cleanly.
+	// Verify TOASTed note is readable and dropping imported table reclaims pages.
 	toastRows := h.query(`from imported_csv | filter id == 1 | select { note }`)
 	if len(toastRows) != 1 || toastRows[0][0].Text() != bigNote {
 		t.Fatalf("TOASTed note mismatch: len=%d", len(toastRows))
@@ -523,7 +523,7 @@ func TestImportTableFromCSVAndFromText(t *testing.T) {
 		t.Fatalf("hdr_only rows = %d, want 0", len(got))
 	}
 
-	// Empty CSV returns error and rolls back cleanly.
+	// Empty CSV returns an error and rolls back.
 	var emptyErr error
 	if err := h.p.Update(t.Context(), func(rw pager.PageReadWriter) error {
 		wcat, err := h.mgr.BeginWrite(t.Context(), rw)
@@ -562,7 +562,7 @@ func TestImportTableFromCSVAndFromText(t *testing.T) {
 		func(sc *stmt.StmtContext) { sc.FS = memFS },
 	)
 
-	// Oversized CSV text field reports record.ErrValueTooLarge cleanly.
+	// Oversized CSV text field reports record.ErrValueTooLarge.
 	var tooLargeErr error
 	if err := h.p.Update(t.Context(), func(rw pager.PageReadWriter) error {
 		wcat, err := h.mgr.BeginWrite(t.Context(), rw)

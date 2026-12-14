@@ -22,7 +22,7 @@ import (
 	"ghala.dev/internal/vfs/simvfs"
 )
 
-// Ensure embed package is referenced cleanly when needed in tests.
+// Ensure embed package is referenced when needed in tests.
 var _ embed.FS
 
 func openTestEngine(t *testing.T, opts db.Options) *db.Engine {
@@ -465,7 +465,7 @@ insert seq_tbl [{ v = "committed" }]
 	}
 	_ = rtx.Close()
 
-	// Vacuum compacts cleanly on an open rw Engine.
+	// Vacuum compacts on an open rw Engine.
 	if _, err := eng.Exec(ctx, `vacuum`); err != nil {
 		t.Fatalf("vacuum err = %v, want nil", err)
 	}
@@ -518,7 +518,7 @@ from missing_table
 	}
 	_ = srows.Close()
 
-	// Dangling session write tx rolled back cleanly on Close.
+	// Dangling session write tx rolls back on Close.
 	if _, _, err := sess.Execute(ctx, `begin`); err != nil {
 		t.Fatalf("session begin 2: %v", err)
 	}
@@ -837,7 +837,7 @@ insert all_types [
 		t.Fatalf("Commit after Rollback err = %v, want ErrTxState", err)
 	}
 
-	// Commit new table "ghost" with DIFFERENT schema (id text) and verify query works cleanly.
+	// Commit new table "ghost" with DIFFERENT schema (id text) and verify query works.
 	if _, err := eng.Exec(ctx, `create table ghost { label = text primary_key }`); err != nil {
 		t.Fatalf("create real ghost: %v", err)
 	}
@@ -1422,7 +1422,7 @@ from rich
 	if _, _, err := sess.Execute(ctx, `begin read only`); err != nil {
 		t.Fatalf("sess begin read only 2: %v", err)
 	}
-	_ = sess.Close() // Closes dangling ReadTx cleanly.
+	_ = sess.Close() // Closes dangling ReadTx.
 
 	// ReadTx.Exec on query + closed ReadTx/Engine guards.
 	rtx, err := eng.BeginRead(ctx)

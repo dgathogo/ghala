@@ -324,7 +324,7 @@ func TestForeignKeyChildValidationAndSelfReferencing(t *testing.T) {
 	// ON CONFLICT DO UPDATE to valid parent works.
 	h.execScript(`insert emps [ { id = 2, dept_id = 2 } ] on conflict id do update { dept_id = excluded.dept_id }`)
 
-	// TOASTed text PK/FK works seamlessly (1600-byte code + 1000-byte pad triggers TOAST on code while <1900 index limit).
+	// TOASTed text PK/FK works (1600-byte code + 1000-byte pad triggers TOAST on code while <1900 index limit).
 	bigCode := strings.Repeat("K", 1600)
 	padText := strings.Repeat("P", 1000)
 	h.execScript(fmt.Sprintf(`
@@ -426,7 +426,7 @@ func TestForeignKeyDeleteActionsAndParentKeyUpdateRestrict(t *testing.T) {
 	// RESTRICT / NO ACTION block delete when children exist.
 	h.execExpectErr(t, `from p_res | filter id == 1 | delete`, stmt.ErrForeignKeyViolation)
 	h.execExpectErr(t, `from p_res | filter id == 2 | delete`, stmt.ErrForeignKeyViolation)
-	// Row 3 has no children -> deletes cleanly.
+	// Row 3 has no children -> deletes without error.
 	h.execScript(`from p_res | filter id == 3 | delete`)
 
 	// Parent-key UPDATE RESTRICT:
@@ -437,7 +437,7 @@ func TestForeignKeyDeleteActionsAndParentKeyUpdateRestrict(t *testing.T) {
 		`insert p_res [ { id = 1, code = "C1" } ] on conflict id do update { id = 11 }`,
 		stmt.ErrForeignKeyViolation,
 	)
-	// Unchanged PK / unique value passes cleanly!
+	// Unchanged PK / unique value passes.
 	h.execScript(`from p_res | filter id == 1 | update { id = 1 }`)
 	// Updating unreferenced unique column on row 1 (no c_noact points to "C1") passes!
 	h.execScript(`from p_res | filter id == 1 | update { code = "C1_NEW" }`)
@@ -455,7 +455,7 @@ func TestForeignKeyDeleteActionsAndParentKeyUpdateRestrict(t *testing.T) {
 		from self_res | filter id == 2 | update { id = 20, mgr_id = 20 };
 	`)
 
-	// ON DELETE SET NULL updates child FK + secondary index cleanly.
+	// ON DELETE SET NULL updates child FK + secondary index.
 	resSN, retSN := h.execScript(`from p_setnull | filter id == 1 | delete | returning { id }`)
 	if len(resSN) != 1 || resSN[0].RowsAffected != 1 || len(retSN[0]) != 1 {
 		t.Fatalf("SET NULL primary delete RowsAffected = %+v, want 1", resSN)

@@ -266,6 +266,6 @@ func TestV1ParserEdgeCases(t *testing.T) {
 		}
 	}
 
-	// Ensure token import is used cleanly even if above uses only ast.
+	// Ensure token import is used even if above uses only ast.
 	_ = token.TokenEOF
 }

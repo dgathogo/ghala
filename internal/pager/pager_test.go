@@ -282,12 +282,12 @@ func TestOpenReaderAtAndReadOnlyFSAdapter(t *testing.T) {
 		t.Fatalf("FSAdapter View: %v", err)
 	}
 
-	// Verify embed.FS wrapped with vfs.FromFS handles non-DB cleanly without writes.
+	// Verify embed.FS wrapped with vfs.FromFS rejects non-DB without writes.
 	if _, err := Open(ctx, "view.go", Options{FS: vfs.FromFS(embeddedPagerFS), ReadOnly: true}); err == nil {
 		t.Fatalf("expected error opening non-DB embed.FS file")
 	}
 
-	// Verify OpenReaderAt with io.ReaderAt from an embedded file fails cleanly with ErrCorruptSuperblock / ErrInvalidMagic.
+	// Verify OpenReaderAt with io.ReaderAt from an embedded file fails with ErrCorruptSuperblock / ErrInvalidMagic.
 	ef, err := embeddedPagerFS.Open("view.go")
 	if err != nil {
 		t.Fatalf("embeddedPagerFS.Open: %v", err)
@@ -368,7 +368,7 @@ func TestOpenExclusiveCleanupMediaBarrierAndLockErrors(t *testing.T) {
 	}
 	_ = p2.Close()
 
-	// 2. Failed rw Open cleanup removes newly created DB and WAL files cleanly.
+	// 2. Failed rw Open cleanup removes newly created DB and WAL files.
 	failFS := newTestSimFS(t, 4096, simvfs.FaultConfig{FailAfterWrites: 2}) // fail when writing WAL header
 	if _, err := Open(ctx, "fail.db", Options{FS: failFS}); err == nil {
 		t.Fatalf("expected Open to fail on 2nd write")

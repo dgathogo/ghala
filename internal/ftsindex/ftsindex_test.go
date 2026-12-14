@@ -217,7 +217,7 @@ func TestPlaintextAndEncryptedLifecycleAndExactCounts(t *testing.T) {
 				t.Fatalf("empty FlushSegment created segment: %+v", st)
 			}
 
-			// Invalid UTF-8 and mismatched FieldCount must fail cleanly without mutating state.
+			// Invalid UTF-8 and mismatched FieldCount must fail without mutating state.
 			if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 				err := FlushSegment(
 					ctx,

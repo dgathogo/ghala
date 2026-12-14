@@ -327,7 +327,7 @@ func remapExprCols(e prql.Expr, colMap []int) prql.Expr {
 }
 
 // rewriteExprThroughProject rewrites e (evaluated over a Project's output) into an
-// expression over Project's input iff every referenced output column maps cleanly
+// expression over Project's input iff every referenced output column maps directly
 // to a pass-through ColumnRef in projExprs.
 func rewriteExprThroughProject(e prql.Expr, projExprs []prql.Expr) (prql.Expr, bool) {
 	if e == nil {

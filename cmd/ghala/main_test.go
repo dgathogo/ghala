@@ -372,7 +372,7 @@ func TestCLI_ReviewEdgeCases(t *testing.T) {
 		t.Fatalf("exec with extended flags failed: %d", code)
 	}
 
-	// Verify non-finite floats format cleanly in JSON without aborting mid-stream.
+	// Verify non-finite floats format in JSON without aborting mid-stream.
 	nanDB, err := ghala.Open(dbPath)
 	if err != nil {
 		t.Fatalf("Open dbPath: %v", err)
@@ -398,7 +398,7 @@ func TestCLI_ReviewEdgeCases(t *testing.T) {
 		t.Fatalf("dup col / NaN json failed code=%d err=%s out=%s", code, errBuf.String(), out.String())
 	}
 
-	// Reject invalid formats and removed legacy flags cleanly.
+	// Reject invalid formats and removed legacy flags.
 	for _, args := range [][]string{
 		{"exec", "--db", dbPath, "--format", "csv", `from items`},
 		{"exec", "--db", dbPath, "--format", "table", `from items`},

@@ -254,7 +254,7 @@ func TestBTreeColdReloadCatchesUnsortedLeaf(t *testing.T) {
 	defer func() { _ = p2.Close() }()
 
 	if err := p2.View(ctx, func(tx *pager.ReadTx) error {
-		// Probe key 20 (right end) — full leaf validation on cold load must catch
+		// Probe key 20 (right end): full leaf validation on cold load must catch
 		// unsorted keys at slots 0..1 even though binary search probes higher slots.
 		_, _, err := tbl.GetInto(ctx, tx, 20, nil)
 		if !errors.Is(err, ErrCorruptTree) {

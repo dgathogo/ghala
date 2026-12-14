@@ -706,7 +706,7 @@ func TestFreePageBeforeImageErrorLeavesTrunkIntact(t *testing.T) {
 		t.Fatalf("Savepoint: %v", err)
 	}
 
-	// Pin trunk head cleanly into buffer pool so ReadPage(trunk) hits RAM and FreePage proceeds
+	// Pin trunk head into buffer pool so ReadPage(trunk) hits RAM and FreePage proceeds
 	// to ensureBeforeImage(pTarget), which must read pTarget from WAL!
 	vTrunk, err := tx.ReadPage(ctx, tx.meta.FreeListHead)
 	if err != nil {
@@ -770,7 +770,7 @@ func TestWALWriteBufferCoalescesSequentialWritesAndRollback(t *testing.T) {
 		t.Fatalf("RollbackTo: %v", err)
 	}
 
-	// Verify >256 KiB multi-batch spillover flushes cleanly across a large commit.
+	// Verify >256 KiB multi-batch spillover flushes across a large commit.
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}

@@ -222,7 +222,7 @@ func TestHandler_AllRoutesAndGuards(t *testing.T) {
 			t.Fatalf("unexpected ExplainReport: %+v", rep)
 		}
 
-		// DML rejected cleanly
+		// DML is rejected.
 		dmlRec := httptest.NewRecorder()
 		dmlReq := httptest.NewRequest(
 			http.MethodPost,

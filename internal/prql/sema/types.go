@@ -10,7 +10,7 @@ import (
 // typeRegistry maps a PRQL type name to the front-end type. It mirrors the
 // stdlib registry's shape: a name → value table built once, covering PRQL's
 // `std.types` names plus the Ghala extensions. Declared composite and enum
-// types are not here — they live in the catalog, so an unknown name resolves to
+// types are not here: they live in the catalog, so an unknown name resolves to
 // ir.TypeUnknown rather than failing.
 var typeRegistry = buildTypeRegistry()
 

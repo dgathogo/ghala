@@ -93,7 +93,7 @@ func TestChunkVector_All12TypesAndNestedStruct(t *testing.T) {
 		}
 	}
 
-	// Verify SetValue updates fixed, variable-length, and struct columns cleanly.
+	// Verify SetValue updates fixed, variable-length, and struct columns.
 	if err := chunk.Cols[0].SetValue(0, record.BoolValue(false)); err != nil {
 		t.Fatalf("SetValue bool err: %v", err)
 	}
@@ -276,7 +276,7 @@ func TestChunk_WorkMemAccounting(t *testing.T) {
 		t.Fatalf("mem.Used()=%d chunk.EstimatedBytes()=%d", mem.Used(), chunk.EstimatedBytes())
 	}
 
-	// Growing past 512 bytes must return ErrMemoryLimitExceeded cleanly.
+	// Growing past 512 bytes must return ErrMemoryLimitExceeded.
 	bigText := record.TextValue(string(make([]byte, 1024)))
 	if err := chunk.AppendRow(
 		[]record.Value{record.IntValue(1), bigText},
@@ -300,7 +300,7 @@ func TestChunk_WorkMemAccounting(t *testing.T) {
 		t.Fatalf("mem.Used() = %d after Close, want 0", mem.Used())
 	}
 
-	// Nested TypeStruct accounted under WorkMem must also roll back cleanly on limit overflow.
+	// Nested TypeStruct accounted under WorkMem must also roll back on limit overflow.
 	structSchema, err := record.NewSchema([]record.ColumnSpec{
 		{Name: "id", Type: record.TypeInt, Nullable: false},
 		{Name: "meta", Type: record.TypeStruct, Nullable: true, StructSchema: mustSubSchema(t)},

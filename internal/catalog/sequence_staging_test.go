@@ -630,7 +630,7 @@ func TestWriteCatalog_SetSequenceWatermark(t *testing.T) {
 		t.Fatalf("after RollbackTo SequenceVal = (%d, %v), want (100, true)", v, ok)
 	}
 
-	// Lower watermark to 0 cleanly and commit.
+	// Lower watermark to 0 and commit.
 	if err := w.SetSequenceWatermark(ctx, "items", "id", 0); err != nil {
 		t.Fatalf("SetSequenceWatermark(0): %v", err)
 	}

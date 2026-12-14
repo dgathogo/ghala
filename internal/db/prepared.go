@@ -33,7 +33,7 @@ type PreparedStmt struct {
 }
 
 // Prepare parses and pre-compiles a single query or DML statement against the latest catalog.
-// Multi-statement scripts, DDL, EXPLAIN, and forward-referenced tables fall back cleanly at execution time.
+// Multi-statement scripts, DDL, EXPLAIN, and forward-referenced tables fall back at execution time.
 func (e *Engine) Prepare(ctx context.Context, query string) (*PreparedStmt, error) {
 	if err := e.checkOpen(); err != nil {
 		return nil, err

@@ -390,7 +390,7 @@ func TestUpdateAffectedIndexSkip_EndToEndAndPageReads(t *testing.T) {
 
 	// Verify updating INCLUDE-only column `tag` updates covering index `idx_items_cov`,
 	// updating `name` updates expression index `idx_items_lower`, and updating clustered PK `id`
-	// updates ALL secondary indexes cleanly.
+	// updates ALL secondary indexes.
 	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 		wcat, err := mgr.BeginWrite(ctx, rw)
 		if err != nil {
@@ -712,7 +712,7 @@ func TestDirectPointDML_ClusteredAndUniqueFastPath(t *testing.T) {
 		}
 
 		// 3. Single-column UNIQUE text PK (`items_u`) and nullable unique secondary (`items.code`):
-		// NULL param must NOT match nullable unique NULL rows; >1900B text returns 0 rows cleanly.
+		// NULL param must NOT match nullable unique NULL rows; >1900B text returns 0 rows.
 		resUNull, _, err := execOne(`from items | filter code == $1 | delete`, record.NullValue())
 		if err != nil || resUNull.RowsAffected != 0 {
 			t.Fatalf("nullable unique NULL delete = (%+v, %v), want 0", resUNull, err)

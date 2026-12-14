@@ -799,7 +799,7 @@ func TestIncludeOverflowDDLTypesEnumsViewsAndExprIndex(t *testing.T) {
 		t.Fatalf("derive+update+returning = %+v", retDer[0])
 	}
 
-	// Drop view, table, type, enum cleanly and verify freelist.
+	// Drop view, table, type, enum and verify freelist.
 	h.execScript(`
 		drop view active_members;
 		drop table members;
@@ -891,7 +891,7 @@ func TestJoinUpdateDeleteAndFTSErrorPaths(t *testing.T) {
 			t.Fatal("expected duplicate key error")
 		}
 
-		// Verify CreateIndex on populated table and AlterTable ADD succeed cleanly.
+		// Verify CreateIndex on populated table and AlterTable ADD succeed.
 		idxStmts, err := prql.Compile(`create index idx_pop on children { pid }`, wcat.Current())
 		if err != nil {
 			return err
@@ -1151,7 +1151,7 @@ insert nc1 [ { code = "c0", k = 10, val = 1 } ];
 insert nc2 [ { code = "orphan", k = 999 } ];
 `)
 
-	// Outer side:right join yielding NULL t1.id must skip cleanly rather than converting NULL -> 0 and deleting id=0.
+	// Outer side:right join yielding NULL t1.id must skip rather than converting NULL -> 0 and deleting id=0.
 	res, _ := h.execScript(`from t1 | join side:right t2 (t1.k == t2.k) | filter t2.k == 999 | delete`)
 	if len(res) != 1 || res[0].RowsAffected != 0 {
 		t.Fatalf("side:right unmatched delete RowsAffected = %+v, want 0", res)
@@ -1161,7 +1161,7 @@ insert nc2 [ { code = "orphan", k = 999 } ];
 		t.Fatalf("row id=0 must still exist after unmatched right join delete, got %v", rowsZero)
 	}
 
-	// Outer side:full join yielding NULL t1.id must skip cleanly on update.
+	// Outer side:full join yielding NULL t1.id must skip on update.
 	res, _ = h.execScript(`from t1 | join side:full t2 (t1.k == t2.k) | filter t1.id == null | update { val = 777 }`)
 	if len(res) != 1 || res[0].RowsAffected != 0 {
 		t.Fatalf("side:full unmatched update RowsAffected = %+v, want 0", res)
@@ -1171,7 +1171,7 @@ insert nc2 [ { code = "orphan", k = 999 } ];
 		t.Fatalf("row id=0 val modified by unmatched full join update: %v", rowsZero)
 	}
 
-	// Outer side:right join on non-clustered PK table must also skip unmatched NULL PK rows cleanly.
+	// Outer side:right join on non-clustered PK table must also skip unmatched NULL PK rows.
 	res, _ = h.execScript(`from nc1 | join side:right nc2 (nc1.k == nc2.k) | filter nc2.k == 999 | delete`)
 	if len(res) != 1 || res[0].RowsAffected != 0 {
 		t.Fatalf("non-clustered PK side:right unmatched delete = %+v, want 0", res)
@@ -1527,7 +1527,7 @@ insert pk_upsert [ { id = 99, code = "c1", v = 15 } ] on conflict code do update
 		if _, _, err := stmt.ExecuteDML(t.Context(), sctx, validBoundaryDate); err != nil {
 			return fmt.Errorf("valid boundary date/ts failed: %w", err)
 		}
-		// Short pre-ADD COLUMN rows: add nullable column drop_me, then drop it cleanly.
+		// Short pre-ADD COLUMN rows: add nullable column drop_me, then drop it.
 		if _, err := wcat.AddColumn(
 			t.Context(),
 			"alter_short",
@@ -1818,7 +1818,7 @@ insert ot2 [ { id = 2, k = 10, name = "b1" } ];
 insert nc_upd [ { id = 1, k = 1, v = 1 } ];
 `)
 
-	// Aliased non-PK target column named `id` when true PK is omitted must fail cleanly
+	// Aliased non-PK target column named `id` when true PK is omitted must fail
 	// rather than falling back and deleting row id=10.
 	err := h.p.Update(t.Context(), func(rw pager.PageReadWriter) error {
 		wcat, err := h.mgr.BeginWrite(t.Context(), rw)
@@ -1868,7 +1868,7 @@ from ot1 | join ot2 (ot1.k == ot2.k) | select { ot1.id, ot2.name } | derive { na
 		t.Fatalf("returning after join+derive mismatch: %v", retJoin)
 	}
 
-	// Returning tuple/struct containing nested NULL field must construct cleanly across chunks.
+	// Returning tuple/struct containing nested NULL field must construct across chunks.
 	_, retTup := h.execScript(`
 insert ot1 [ { id = 30, k = 30, name = "thirty", val = 3 } ] | returning { tup = { id, inner = { n = null } } };
 from ot1 | filter id == 30 | update { k = 31 } | returning { tup = { id, val = (case [ k == 31 => null, true => "x" ]) } };

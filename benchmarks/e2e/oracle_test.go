@@ -626,7 +626,7 @@ func TestDifferentialSQLiteOracle(t *testing.T) {
 		})
 	}
 
-	// Verify Close + VerifyFile cleanly validates the populated FTS & trigram indexes too!
+	// Verify Close + VerifyFile validates the populated FTS & trigram indexes too.
 	// Close handles and verify structural integrity with VerifyFile.
 	if err := gSQL.Close(); err != nil {
 		t.Fatalf("gSQL.Close: %v", err)

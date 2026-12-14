@@ -1186,7 +1186,7 @@ func TestCheckpointSimVFSPowerLossAndFaultMatrix(t *testing.T) {
 	_ = pP0.Close()
 
 	// Fault injection on Stage 2 Step 2b (WAL header write/truncate fault after Page 0 SyncFull):
-	// Pager must fence with ErrPagerBroken, and reopening rw after crash must recover cleanly without ErrWALMismatch.
+	// Pager must fence with ErrPagerBroken, and reopening rw after crash must recover without ErrWALMismatch.
 	fsFault := newTestSimFS(t, 512, simvfs.FaultConfig{})
 	p, err := Open(ctx, "stage2fault.db", Options{
 		FS:                    fsFault,
@@ -1206,7 +1206,7 @@ func TestCheckpointSimVFSPowerLossAndFaultMatrix(t *testing.T) {
 	_ = fsFault.SetFaults(simvfs.FaultConfig{})
 	_ = p.Close()
 
-	// Reopen rw: Page 0 is at WALGeneration=2 while WAL header is still at WALGeneration=1 -> obsolete WAL reset cleanly!
+	// Reopen rw: Page 0 is at WALGeneration=2 while WAL header is still at WALGeneration=1 -> obsolete WAL reset.
 	pRec, err := Open(ctx, "stage2fault.db", Options{
 		FS:                    fsFault,
 		CacheSizeBytes:        MinCacheFrames * page.PageSize,
