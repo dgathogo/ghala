@@ -1261,7 +1261,7 @@ func TestPublicAPISurfaceAndNestedPointers(t *testing.T) {
 		t.Fatalf("unexpected unexpPtrHolder: %+v", up)
 	}
 
-	// UUID in recordValueToAny returns []byte for sql.Scanner & *any.
+	// UUID in vectorValueToAny returns []byte for sql.Scanner & *any.
 	var us uuidScanner
 	var uAny any
 	if err := d.QueryRow(ctx, `from nested_tbl | filter id == 1 | select { u, u }`).Scan(&us, &uAny); err != nil {
@@ -2163,5 +2163,114 @@ func TestVerify_PreservesPartialReportOnError(t *testing.T) {
 	wtxRep, err := wtx.Verify(ctx)
 	if !errors.Is(err, ghala.ErrCorrupt) || wtxRep.TotalPages == 0 || wtxRep.SchemaPages == 0 {
 		t.Fatalf("WriteTx.Verify partial report=%+v err=%v", wtxRep, err)
+	}
+}
+
+func TestMaterializedRowsScanAndDefinedTypes(t *testing.T) {
+	d, err := ghala.Open(filepath.Join(t.TempDir(), "mat_scan.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	ctx := t.Context()
+	if _, err := d.Exec(ctx, `create table items { id = int primary_key, name = text, raw = blob }`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+
+	retRows, err := d.Query(
+		ctx,
+		`insert items [ { id = 7, name = "seven", raw = $1 } ] | returning { id, name, raw }`,
+		[]byte{1, 2},
+	)
+	if err != nil {
+		t.Fatalf("insert returning: %v", err)
+	}
+	// Before Next(), Scan and ScanStruct reject with ErrInvalidArgument.
+	var preID int64
+	if err := retRows.Scan(&preID); !errors.Is(err, ghala.ErrInvalidArgument) {
+		_ = retRows.Close()
+		t.Fatalf("pre-Next Scan err = %v, want ErrInvalidArgument", err)
+	}
+	type itemRow struct {
+		ID   int64  `ghala:"id"`
+		Name string `ghala:"name"`
+		Raw  []byte `ghala:"raw"`
+	}
+	var preItem itemRow
+	if err := retRows.ScanStruct(&preItem); !errors.Is(err, ghala.ErrInvalidArgument) {
+		_ = retRows.Close()
+		t.Fatalf("pre-Next ScanStruct err = %v, want ErrInvalidArgument", err)
+	}
+	if !retRows.Next() {
+		t.Fatalf("retRows.Next: %v", retRows.Err())
+	}
+	if err := retRows.ScanStruct(&preItem); err != nil {
+		_ = retRows.Close()
+		t.Fatalf("retRows.ScanStruct: %v", err)
+	}
+	if preItem.ID != 7 || preItem.Name != "seven" || !bytes.Equal(preItem.Raw, []byte{1, 2}) {
+		_ = retRows.Close()
+		t.Fatalf("unexpected retRows item: %+v", preItem)
+	}
+	_ = retRows.Close()
+
+	// Defined scalar types still scan via vector path.
+	type myID int64
+	type myName string
+	var (
+		gotID   myID
+		gotName myName
+	)
+	if err := d.QueryRow(
+		ctx,
+		`from items | filter id == 7 | select { id, name }`,
+	).Scan(&gotID, &gotName); err != nil {
+		t.Fatalf("Scan defined types: %v", err)
+	}
+	if gotID != 7 || gotName != "seven" {
+		t.Fatalf("unexpected defined values: %v %q", gotID, gotName)
+	}
+
+	// Explain rows support ScanStruct too.
+	type explainRow struct {
+		Plan string `ghala:"plan"`
+	}
+	var exp explainRow
+	if err := d.QueryRow(ctx, `explain from items | select { id }`).ScanStruct(&exp); err != nil || exp.Plan == "" {
+		t.Fatalf("explain ScanStruct err=%v exp=%+v", err, exp)
+	}
+
+	// Steady-state ScanStruct on autocommit materialized rows is 0 allocs.
+	for i := range 20 {
+		if _, err := d.Exec(ctx, `insert items [ { id = $1, name = $2 } ]`, int64(100+i), "bulk"); err != nil {
+			t.Fatalf("insert bulk %d: %v", i, err)
+		}
+	}
+	type smallItem struct {
+		ID int64 `ghala:"id"`
+	}
+	allocRows, err := d.Query(ctx, `from items | sort id | select { id }`)
+	if err != nil {
+		t.Fatalf("query bulk: %v", err)
+	}
+	defer func() { _ = allocRows.Close() }()
+	if !allocRows.Next() {
+		t.Fatalf("warmup Next: %v", allocRows.Err())
+	}
+	var si smallItem
+	if err := allocRows.ScanStruct(&si); err != nil {
+		t.Fatalf("warmup ScanStruct: %v", err)
+	}
+	allocs := testing.AllocsPerRun(10, func() {
+		if !allocRows.Next() {
+			t.Fatalf("alloc Next: %v", allocRows.Err())
+		}
+		if err := allocRows.ScanStruct(&si); err != nil {
+			t.Fatalf("alloc ScanStruct: %v", err)
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("materialized ScanStruct allocs = %.1f, want 0", allocs)
 	}
 }

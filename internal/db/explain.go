@@ -126,7 +126,7 @@ func (e *Engine) Explain(ctx context.Context, query string, opts ExplainOptions)
 			return NormalizeError(nerr)
 		}
 		if analyze {
-			if _, _, derr := materializeAndCloseOperatorWithStats(ctx, op, true); derr != nil {
+			if _, _, derr := materializeAndCloseOperatorWithStats(ctx, op, true, false); derr != nil {
 				return NormalizeError(derr)
 			}
 		}

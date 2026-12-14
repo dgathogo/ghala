@@ -39,9 +39,9 @@ type Rows struct {
 	rowBuf      []record.Value
 	rowBufValid bool
 
-	matRows [][]record.Value
-	matIdx  int
-	isMat   bool
+	matChunks []*exec.Chunk
+	matIdx    int
+	isMat     bool
 
 	hasRow bool
 	err    error
@@ -109,38 +109,55 @@ func newMaterializedRows(
 	colNames []string,
 	colTypes []exec.ColumnType,
 	prqlCols []prql.Column,
-	rows [][]record.Value,
+	chunks []*exec.Chunk,
 ) *Rows {
 	return &Rows{
-		colNames: slices.Clone(colNames),
-		colTypes: slices.Clone(colTypes),
-		prqlCols: clonePRQLCols(prqlCols),
-		matRows:  rows,
-		matIdx:   -1,
-		isMat:    true,
-		rowBuf:   make([]record.Value, len(colNames)),
+		colNames:  slices.Clone(colNames),
+		colTypes:  slices.Clone(colTypes),
+		prqlCols:  clonePRQLCols(prqlCols),
+		matChunks: chunks,
+		matIdx:    -1,
+		isMat:     true,
+		rowBuf:    make([]record.Value, len(colNames)),
 	}
 }
 
-func newExplainRows(planText string) *Rows {
+func newExplainRows(planText string) (*Rows, error) {
 	col := prql.Column{Name: "plan", Type: prql.TypeText}
+	colTypes := []exec.ColumnType{{Type: record.TypeText, Nullable: false}}
+	ch, err := exec.NewChunk(colTypes, 1, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := ch.AppendRow([]record.Value{record.TextValue(planText)}); err != nil {
+		ch.Close()
+		return nil, err
+	}
 	return newMaterializedRows(
 		[]string{"plan"},
-		[]exec.ColumnType{{Type: record.TypeText, Nullable: false}},
+		colTypes,
 		[]prql.Column{col},
-		[][]record.Value{{record.TextValue(planText)}},
-	)
+		[]*exec.Chunk{ch},
+	), nil
 }
 
 func newEmptyRows() *Rows {
 	return newMaterializedRows(nil, nil, nil, nil)
 }
 
+func closeChunks(chunks []*exec.Chunk) {
+	for _, ch := range chunks {
+		if ch != nil {
+			ch.Close()
+		}
+	}
+}
+
 func materializeAndCloseOperatorWithStats(
 	ctx context.Context,
 	op exec.Operator,
-	collectStats bool,
-) ([][]record.Value, int64, error) {
+	collectStats, keepChunks bool,
+) ([]*exec.Chunk, int64, error) {
 	if op == nil {
 		return nil, 0, nil
 	}
@@ -151,37 +168,51 @@ func materializeAndCloseOperatorWithStats(
 	if err := op.Open(ctx); err != nil {
 		return nil, 0, err
 	}
-	numCols := len(op.Schema())
-	tmp := make([]record.Value, numCols)
-	var rows [][]record.Value
+	var chunks []*exec.Chunk
+	var chunkSchema []exec.ColumnType
 	for {
 		ch, err := op.Next(ctx)
 		if err != nil {
+			closeChunks(chunks)
 			return nil, 0, err
 		}
 		if ch == nil {
 			break
 		}
-		n := ch.LogicalLen()
-		for i := range n {
-			if err := ch.GetRow(i, tmp); err != nil {
-				return nil, 0, err
-			}
-			rowCopy := make([]record.Value, numCols)
-			for c := range numCols {
-				rowCopy[c] = tmp[c].Clone()
-			}
-			rows = append(rows, rowCopy)
+		if !keepChunks {
+			continue
 		}
+		n := ch.LogicalLen()
+		if n == 0 {
+			continue
+		}
+		if chunkSchema == nil {
+			chunkSchema = make([]exec.ColumnType, len(ch.Cols))
+			for i, col := range ch.Cols {
+				chunkSchema[i] = col.ColumnType()
+			}
+		}
+		dst, err := exec.NewChunk(chunkSchema, n, nil)
+		if err != nil {
+			closeChunks(chunks)
+			return nil, 0, err
+		}
+		if err := ch.CompactInto(dst); err != nil {
+			dst.Close()
+			closeChunks(chunks)
+			return nil, 0, err
+		}
+		chunks = append(chunks, dst)
 	}
 	var pagesRead int64
 	if collectStats {
 		pagesRead = sumOperatorPagesRead(op)
 	}
 	if err := op.Close(); err != nil {
+		closeChunks(chunks)
 		return nil, pagesRead, err
 	}
-	return rows, pagesRead, nil
+	return chunks, pagesRead, nil
 }
 
 // Columns returns a copy of the result column names.
@@ -225,7 +256,7 @@ func (r *Rows) ColumnNamesRef() []string {
 }
 
 // CurrentChunkRow returns the backing chunk and physical row index for the active row,
-// or false if the row comes from materialized buffers or no row is active.
+// or false if no chunk row is active.
 func (r *Rows) CurrentChunkRow() (*exec.Chunk, int, bool) {
 	if r == nil || !r.hasRow || r.curChunk == nil {
 		return nil, 0, false
@@ -250,32 +281,20 @@ func (r *Rows) ensureRowBuf() error {
 
 // ScanDriverRow copies the current row into dst as database/sql/driver.Value elements.
 func (r *Rows) ScanDriverRow(dst []driver.Value) error {
-	if r == nil || !r.hasRow {
+	ch, phys, ok := r.CurrentChunkRow()
+	if !ok {
 		return fmt.Errorf("%w: no current row", ErrInvalidArgument)
 	}
-	if len(dst) != len(r.rowBuf) {
+	if len(dst) != len(ch.Cols) {
 		return fmt.Errorf(
 			"%w: ScanDriverRow expected %d destination arguments, got %d",
 			ErrInvalidArgument,
-			len(r.rowBuf),
+			len(ch.Cols),
 			len(dst),
 		)
 	}
-	if ch, phys, ok := r.CurrentChunkRow(); ok {
-		for i, col := range ch.Cols {
-			v, err := vectorRowToDriverValue(col, phys)
-			if err != nil {
-				return fmt.Errorf("%w: column %d: %w", ErrInvalidArgument, i, err)
-			}
-			dst[i] = v
-		}
-		return nil
-	}
-	if err := r.ensureRowBuf(); err != nil {
-		return err
-	}
-	for i, val := range r.rowBuf {
-		v, err := recordValueToDriverValue(val)
+	for i, col := range ch.Cols {
+		v, err := vectorRowToDriverValue(col, phys)
 		if err != nil {
 			return fmt.Errorf("%w: column %d: %w", ErrInvalidArgument, i, err)
 		}
@@ -424,23 +443,6 @@ func (r *Rows) Next() bool {
 	if r == nil || r.closed.Load() || r.eof || r.err != nil {
 		return false
 	}
-	if r.isMat {
-		r.matIdx++
-		if r.matIdx >= len(r.matRows) {
-			r.eof = true
-			r.hasRow = false
-			_ = r.Close()
-			return false
-		}
-		copy(r.rowBuf, r.matRows[r.matIdx])
-		r.rowBufValid = true
-		r.hasRow = true
-		if r.trace != nil {
-			r.trace.rowsCount++
-		}
-		return true
-	}
-
 	if r.curChunk != nil && r.rowIdx+1 < r.curChunk.LogicalLen() {
 		r.rowIdx++
 		phys := r.curChunk.RowIndex(r.rowIdx)
@@ -456,6 +458,22 @@ func (r *Rows) Next() bool {
 			r.trace.rowsCount++
 		}
 		return true
+	}
+	if r.isMat {
+		for {
+			r.matIdx++
+			if r.matIdx >= len(r.matChunks) {
+				r.eof = true
+				r.hasRow = false
+				_ = r.Close()
+				return false
+			}
+			ch := r.matChunks[r.matIdx]
+			if ch == nil || ch.LogicalLen() == 0 {
+				continue
+			}
+			return r.activateChunk(ch)
+		}
 	}
 
 	for {
@@ -488,33 +506,37 @@ func (r *Rows) Next() bool {
 		if ch.LogicalLen() == 0 {
 			continue
 		}
-		r.curChunk = ch
-		r.rowIdx = 0
-		if len(ch.Cols) != len(r.rowBuf) {
-			r.err = NormalizeError(fmt.Errorf(
-				"%w: got %d destination slots, want %d columns",
-				record.ErrSchemaMismatch,
-				len(r.rowBuf),
-				len(ch.Cols),
-			))
-			r.hasRow = false
-			_ = r.Close()
-			return false
-		}
-		phys := r.curChunk.RowIndex(0)
-		if phys < 0 || phys >= r.curChunk.Len {
-			r.err = NormalizeError(exec.ErrRowOutOfBounds)
-			r.hasRow = false
-			_ = r.Close()
-			return false
-		}
-		r.rowBufValid = false
-		r.hasRow = true
-		if r.trace != nil {
-			r.trace.rowsCount++
-		}
-		return true
+		return r.activateChunk(ch)
 	}
+}
+
+func (r *Rows) activateChunk(ch *exec.Chunk) bool {
+	if len(ch.Cols) != len(r.rowBuf) {
+		r.err = NormalizeError(fmt.Errorf(
+			"%w: got %d destination slots, want %d columns",
+			record.ErrSchemaMismatch,
+			len(r.rowBuf),
+			len(ch.Cols),
+		))
+		r.hasRow = false
+		_ = r.Close()
+		return false
+	}
+	phys := ch.RowIndex(0)
+	if phys < 0 || phys >= ch.Len {
+		r.err = NormalizeError(exec.ErrRowOutOfBounds)
+		r.hasRow = false
+		_ = r.Close()
+		return false
+	}
+	r.curChunk = ch
+	r.rowIdx = 0
+	r.rowBufValid = false
+	r.hasRow = true
+	if r.trace != nil {
+		r.trace.rowsCount++
+	}
+	return true
 }
 
 // Row returns a cloned slice of the current row's record values.
@@ -748,7 +770,8 @@ func (r *Rows) Close() error {
 	r.hasRow = false
 	r.rowBufValid = false
 	r.curChunk = nil
-	r.matRows = nil
+	closeChunks(r.matChunks)
+	r.matChunks = nil
 
 	var opErr, closeErr error
 	tr := r.trace

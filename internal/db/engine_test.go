@@ -1710,3 +1710,63 @@ from rich
 		t.Fatalf("closed Update err = %v, want ErrClosed", err)
 	}
 }
+
+func TestEngine_MaterializedCurrentChunkRow(t *testing.T) {
+	eng := openTestEngine(t, db.Options{})
+	ctx := t.Context()
+
+	if _, err := eng.Exec(ctx, `create table items { id = int primary_key, name = text }`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+
+	retRows, err := eng.Query(
+		ctx,
+		`insert items [ { id = 1, name = "a" }, { id = 2, name = "b" } ] | returning { id, name }`,
+	)
+	if err != nil {
+		t.Fatalf("insert returning: %v", err)
+	}
+	if !retRows.Next() {
+		t.Fatalf("returning Next failed: err=%v", retRows.Err())
+	}
+	if _, _, ok := retRows.CurrentChunkRow(); !ok {
+		_ = retRows.Close()
+		t.Fatal("returning CurrentChunkRow() = false, want true")
+	}
+	_ = retRows.Close()
+
+	qRows, err := eng.Query(ctx, `from items | sort id | select { id, name }`)
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	if !qRows.Next() {
+		t.Fatalf("query Next failed: err=%v", qRows.Err())
+	}
+	if _, _, ok := qRows.CurrentChunkRow(); !ok {
+		_ = qRows.Close()
+		t.Fatal("materialized query CurrentChunkRow() = false, want true")
+	}
+	_ = qRows.Close()
+
+	expRows, err := eng.Query(ctx, `explain from items | select { id }`)
+	if err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+	if !expRows.Next() {
+		t.Fatalf("explain Next failed: err=%v", expRows.Err())
+	}
+	if _, _, ok := expRows.CurrentChunkRow(); !ok {
+		_ = expRows.Close()
+		t.Fatal("explain CurrentChunkRow() = false, want true")
+	}
+	var planText string
+	if err := expRows.Scan(&planText); err != nil || planText == "" {
+		_ = expRows.Close()
+		t.Fatalf("explain Scan err=%v plan=%q", err, planText)
+	}
+	if expRows.Next() {
+		_ = expRows.Close()
+		t.Fatal("expected single explain row")
+	}
+	_ = expRows.Close()
+}

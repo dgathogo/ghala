@@ -1233,7 +1233,7 @@ func (e *Engine) executeCompiledPipeline(
 		}
 		if cp.IsAnalyze() {
 			var cerr error
-			_, pagesRead, cerr = materializeAndCloseOperatorWithStats(ctx, op, collectTrace)
+			_, pagesRead, cerr = materializeAndCloseOperatorWithStats(ctx, op, collectTrace, false)
 			if cerr != nil {
 				if onClose != nil {
 					_ = onClose()
@@ -1248,7 +1248,10 @@ func (e *Engine) executeCompiledPipeline(
 				return nil, NormalizeError(cerr)
 			}
 		}
-		rows := newExplainRows(planText)
+		rows, rerr := newExplainRows(planText)
+		if rerr != nil {
+			return nil, NormalizeError(rerr)
+		}
 		if collectTrace {
 			rows.trace = &rowsTraceState{
 				execSink:     queryTraceFromContext(ctx),
@@ -1271,16 +1274,17 @@ func (e *Engine) executeCompiledPipeline(
 		if collectTrace {
 			tMat = e.now()
 		}
-		matRows, pagesRead, merr := materializeAndCloseOperatorWithStats(ctx, op, collectTrace)
+		matChunks, pagesRead, merr := materializeAndCloseOperatorWithStats(ctx, op, collectTrace, true)
 		if onClose != nil {
 			if cerr := onClose(); cerr != nil && merr == nil {
 				merr = cerr
 			}
 		}
 		if merr != nil {
+			closeChunks(matChunks)
 			return nil, NormalizeError(merr)
 		}
-		rows := newMaterializedRows(colNames, colTypes, prqlCols, matRows)
+		rows := newMaterializedRows(colNames, colTypes, prqlCols, matChunks)
 		if collectTrace {
 			rows.trace = &rowsTraceState{
 				execSink:     queryTraceFromContext(ctx),
@@ -1436,11 +1440,11 @@ func (e *Engine) wrapDMLResult(
 	colNames, prqlCols := columnNamesFromAssignments(assigns, len(colTypes))
 	collectTrace := e.collectQueryStats()
 	if materialize {
-		matRows, pagesRead, merr := materializeAndCloseOperatorWithStats(ctx, op, collectTrace)
+		matChunks, pagesRead, merr := materializeAndCloseOperatorWithStats(ctx, op, collectTrace, true)
 		if merr != nil {
 			return nil, ExecResult{}, NormalizeError(merr)
 		}
-		rows := newMaterializedRows(colNames, colTypes, prqlCols, matRows)
+		rows := newMaterializedRows(colNames, colTypes, prqlCols, matChunks)
 		if collectTrace {
 			qt := queryTraceFromContext(ctx)
 			var activeDur time.Duration

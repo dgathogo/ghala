@@ -241,14 +241,9 @@ func (r *Rows) scanStruct(dst any) error {
 		return fmt.Errorf("%w: ScanStruct destination %T must point to a struct", ErrInvalidArgument, dst)
 	}
 
-	ch, phys, direct := r.rows.CurrentChunkRow()
-	var raw []record.Value
-	if !direct {
-		var err error
-		raw, err = r.rows.RawRow()
-		if err != nil {
-			return err
-		}
+	ch, phys, ok := r.rows.CurrentChunkRow()
+	if !ok {
+		return fmt.Errorf("%w: no current row", ErrInvalidArgument)
 	}
 
 	r.initSchemaMeta()
@@ -272,10 +267,7 @@ func (r *Rows) scanStruct(dst any) error {
 		r.lastPlan = plan
 	}
 
-	if direct {
-		return plan.applyChunk(elem, ch, phys)
-	}
-	return plan.apply(elem, raw)
+	return plan.applyChunk(elem, ch, phys)
 }
 
 type structNode struct {
@@ -674,52 +666,6 @@ func (p *structPlan) applyChunk(root reflect.Value, ch *exec.Chunk, physRow int)
 	return nil
 }
 
-func (p *structPlan) apply(root reflect.Value, raw []record.Value) error {
-	for i := range p.ptrGroups {
-		pg := &p.ptrGroups[i]
-		pv, ok := walkExistingField(root, pg.prefixPath)
-		if !ok {
-			continue
-		}
-		allNull := true
-		for _, ci := range pg.colIndices {
-			if ci < len(raw) && !raw[ci].IsNull() {
-				allNull = false
-				break
-			}
-		}
-		if allNull {
-			if !pv.IsNil() {
-				pv.SetZero()
-			}
-		} else if pv.IsNil() {
-			pv.Set(reflect.New(pg.elemType))
-		}
-	}
-
-	for i := range p.cols {
-		b := &p.cols[i]
-		if b.colIdx >= len(raw) {
-			continue
-		}
-		val := raw[b.colIdx]
-		var fv reflect.Value
-		if b.hasPtrSeg {
-			var ok bool
-			fv, ok = walkExistingField(root, b.path)
-			if !ok {
-				continue
-			}
-		} else {
-			fv = walkFieldPath(root, b.path)
-		}
-		if err := applyFieldSpec(fv, val, &b.spec); err != nil {
-			return fmt.Errorf("%w: column %d: %w", ErrInvalidArgument, b.colIdx, err)
-		}
-	}
-	return nil
-}
-
 func walkFieldPath(v reflect.Value, path []int) reflect.Value {
 	for _, idx := range path {
 		if v.Kind() == reflect.Pointer {
@@ -895,149 +841,10 @@ func applyFieldSpecVec(fv reflect.Value, vec *exec.Vector, phys int, spec *field
 	}
 }
 
-func applyFieldSpec(fv reflect.Value, val record.Value, spec *fieldSpec) error {
-	switch spec.kind {
-	case setterPtr:
-		if val.IsNull() {
-			if !fv.IsNil() {
-				fv.SetZero()
-			}
-			return nil
-		}
-		if fv.IsNil() {
-			fv.Set(reflect.New(spec.elemType))
-		}
-		return applyFieldSpec(fv.Elem(), val, spec.elem)
-	case setterBool:
-		b, err := extractBool(val)
-		if err != nil {
-			return err
-		}
-		fv.SetBool(b)
-		return nil
-	case setterInt:
-		n, err := extractInt64(val)
-		if err != nil {
-			return err
-		}
-		if fv.OverflowInt(n) {
-			return fmt.Errorf("int64 %d overflows %s", n, fv.Type())
-		}
-		fv.SetInt(n)
-		return nil
-	case setterUint:
-		n, err := extractInt64(val)
-		if err != nil {
-			return err
-		}
-		if n < 0 || fv.OverflowUint(uint64(n)) {
-			return fmt.Errorf("int64 %d overflows %s", n, fv.Type())
-		}
-		fv.SetUint(uint64(n))
-		return nil
-	case setterFloat:
-		f, err := extractFloat64(val)
-		if err != nil {
-			return err
-		}
-		if fv.OverflowFloat(f) {
-			return fmt.Errorf("float64 %g overflows %s", f, fv.Type())
-		}
-		fv.SetFloat(f)
-		return nil
-	case setterString:
-		s, err := extractString(val)
-		if err != nil {
-			return err
-		}
-		fv.SetString(s)
-		return nil
-	case setterBytes:
-		var buf []byte
-		if err := scanBytesInto(val, &buf); err != nil {
-			return err
-		}
-		fv.SetBytes(buf)
-		return nil
-	case setterDuration:
-		d, err := extractDuration(val)
-		if err != nil {
-			return err
-		}
-		fv.SetInt(int64(d))
-		return nil
-	case setterUUID:
-		u, err := extractUUID(val)
-		if err != nil {
-			return err
-		}
-		if ptr, ok := reflect.TypeAssert[*[16]byte](fv.Addr()); ok {
-			*ptr = u
-			return nil
-		}
-		for i := range 16 {
-			fv.Index(i).SetUint(uint64(u[i]))
-		}
-		return nil
-	case setterTime:
-		t, err := extractTime(val)
-		if err != nil {
-			return err
-		}
-		if ptr, ok := reflect.TypeAssert[*time.Time](fv.Addr()); ok {
-			*ptr = t
-			return nil
-		}
-		fv.Set(reflect.ValueOf(t))
-		return nil
-	case setterAny:
-		if val.IsNull() {
-			fv.SetZero()
-			return nil
-		}
-		v, err := recordValueToAny(val)
-		if err != nil {
-			return err
-		}
-		fv.Set(reflect.ValueOf(v))
-		return nil
-	case setterScanner:
-		v, err := recordValueToAny(val)
-		if err != nil {
-			return err
-		}
-		if sc, ok := reflect.TypeAssert[sql.Scanner](fv.Addr()); ok {
-			return sc.Scan(v)
-		}
-		return fmt.Errorf("%s does not implement sql.Scanner", fv.Type())
-	case setterStruct:
-		if val.IsNull() {
-			return errors.New("cannot scan NULL into struct")
-		}
-		if val.Type() != record.TypeStruct {
-			return fmt.Errorf("cannot scan %s into struct %s", val.Type(), fv.Type())
-		}
-		fields := val.StructFields()
-		for i := range spec.structCols {
-			t := &spec.structCols[i]
-			if t.fieldIdx >= len(fields) {
-				continue
-			}
-			subVal := walkAllocFieldPath(fv, t.path)
-			if err := applyFieldSpec(subVal, fields[t.fieldIdx], &t.spec); err != nil {
-				return err
-			}
-		}
-		return nil
-	default:
-		return fmt.Errorf("unsupported struct field type %s", fv.Type())
-	}
-}
-
-func setReflectValue(v reflect.Value, val record.Value) error {
+func setReflectValueVec(v reflect.Value, vec *exec.Vector, phys int) error {
 	spec, err := buildFieldSpec(v.Type(), nil, nil)
 	if err != nil {
 		return err
 	}
-	return applyFieldSpec(v, val, &spec)
+	return applyFieldSpecVec(v, vec, phys, &spec)
 }
