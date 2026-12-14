@@ -1,4 +1,4 @@
-package csvread
+package stmt
 
 import (
 	"context"
@@ -10,26 +10,12 @@ import (
 )
 
 func TestInferColumns_AllNullIsText(t *testing.T) {
-	cols, err := InferColumns(t.Context(), strings.NewReader("a,b\n,\n,\n"), Options{})
+	cols, err := csvInferColumns(t.Context(), strings.NewReader("a,b\n,\n,\n"), csvOptions{})
 	if err != nil {
-		t.Fatalf("InferColumns: %v", err)
+		t.Fatalf("csvInferColumns: %v", err)
 	}
-	if len(cols) != 2 || cols[0].Kind != KindText || cols[1].Kind != KindText {
-		t.Fatalf("cols = %#v, want all KindText", cols)
-	}
-}
-
-func TestParseSeparator(t *testing.T) {
-	for in, want := range map[string]rune{"": ',', ";": ';', "\t": '\t'} {
-		got, err := ParseSeparator(in)
-		if err != nil || got != want {
-			t.Errorf("ParseSeparator(%q) = %q, %v; want %q", in, got, err, want)
-		}
-	}
-	for _, in := range []string{"ab", `"`, "\n"} {
-		if _, err := ParseSeparator(in); err == nil {
-			t.Errorf("ParseSeparator(%q): expected an error", in)
-		}
+	if len(cols) != 2 || cols[0].Kind != csvKindText || cols[1].Kind != csvKindText {
+		t.Fatalf("cols = %#v, want all csvKindText", cols)
 	}
 }
 
@@ -41,14 +27,14 @@ func TestInferAndStream_BasicAndOptions(t *testing.T) {
 		return io.NopCloser(strings.NewReader(data)), nil
 	}
 
-	var gotCols []Column
+	var gotCols []csvColumn
 	var gotRows [][]any
-	err := InferAndStream(
+	err := csvInferAndStream(
 		t.Context(),
 		openFn,
-		Options{Separator: ';'},
-		func(cols []Column) error {
-			gotCols = append([]Column(nil), cols...)
+		csvOptions{Separator: ';'},
+		func(cols []csvColumn) error {
+			gotCols = append([]csvColumn(nil), cols...)
 			return nil
 		},
 		func(row []any) error {
@@ -59,16 +45,16 @@ func TestInferAndStream_BasicAndOptions(t *testing.T) {
 		},
 	)
 	if err != nil {
-		t.Fatalf("InferAndStream: %v", err)
+		t.Fatalf("csvInferAndStream: %v", err)
 	}
 	if openCount != 2 {
 		t.Fatalf("openCount = %d, want 2", openCount)
 	}
-	wantCols := []Column{
-		{Name: "id", Kind: KindInt},
-		{Name: "name", Kind: KindText},
-		{Name: "ok", Kind: KindBool},
-		{Name: "score", Kind: KindFloat},
+	wantCols := []csvColumn{
+		{Name: "id", Kind: csvKindInt},
+		{Name: "name", Kind: csvKindText},
+		{Name: "ok", Kind: csvKindBool},
+		{Name: "score", Kind: csvKindFloat},
 	}
 	if !reflect.DeepEqual(gotCols, wantCols) {
 		t.Fatalf("cols = %#v, want %#v", gotCols, wantCols)
@@ -85,16 +71,16 @@ func TestInferAndStream_BasicAndOptions(t *testing.T) {
 
 func TestInferAndStream_NoHeaderAndHeaderOnlyAndEmpty(t *testing.T) {
 	// NoHeader assigns col_1, col_2 and keeps first row as data.
-	var cols []Column
+	var cols []csvColumn
 	var rows [][]any
-	err := InferAndStream(
+	err := csvInferAndStream(
 		t.Context(),
 		func() (io.ReadCloser, error) {
 			return io.NopCloser(strings.NewReader("1,ada\n2,bob\n")), nil
 		},
-		Options{NoHeader: true},
-		func(c []Column) error {
-			cols = append([]Column(nil), c...)
+		csvOptions{NoHeader: true},
+		func(c []csvColumn) error {
+			cols = append([]csvColumn(nil), c...)
 			return nil
 		},
 		func(row []any) error {
@@ -105,24 +91,24 @@ func TestInferAndStream_NoHeaderAndHeaderOnlyAndEmpty(t *testing.T) {
 		},
 	)
 	if err != nil {
-		t.Fatalf("NoHeader InferAndStream: %v", err)
+		t.Fatalf("NoHeader csvInferAndStream: %v", err)
 	}
-	wantCols := []Column{{Name: "col_1", Kind: KindInt}, {Name: "col_2", Kind: KindText}}
+	wantCols := []csvColumn{{Name: "col_1", Kind: csvKindInt}, {Name: "col_2", Kind: csvKindText}}
 	if !reflect.DeepEqual(cols, wantCols) || len(rows) != 2 {
 		t.Fatalf("NoHeader got cols=%#v rows=%#v", cols, rows)
 	}
 
-	// Header-only CSV yields 0 rows and KindText columns.
+	// Header-only CSV yields 0 rows and csvKindText columns.
 	cols = nil
 	rows = nil
-	err = InferAndStream(
+	err = csvInferAndStream(
 		t.Context(),
 		func() (io.ReadCloser, error) {
 			return io.NopCloser(strings.NewReader("a,b\n")), nil
 		},
-		Options{},
-		func(c []Column) error {
-			cols = append([]Column(nil), c...)
+		csvOptions{},
+		func(c []csvColumn) error {
+			cols = append([]csvColumn(nil), c...)
 			return nil
 		},
 		func(row []any) error {
@@ -131,20 +117,20 @@ func TestInferAndStream_NoHeaderAndHeaderOnlyAndEmpty(t *testing.T) {
 		},
 	)
 	if err != nil {
-		t.Fatalf("HeaderOnly InferAndStream: %v", err)
+		t.Fatalf("HeaderOnly csvInferAndStream: %v", err)
 	}
-	wantText := []Column{{Name: "a", Kind: KindText}, {Name: "b", Kind: KindText}}
+	wantText := []csvColumn{{Name: "a", Kind: csvKindText}, {Name: "b", Kind: csvKindText}}
 	if !reflect.DeepEqual(cols, wantText) || len(rows) != 0 {
 		t.Fatalf("HeaderOnly got cols=%#v rows=%d", cols, len(rows))
 	}
 
 	// Empty CSV returns error.
-	if err := InferAndStream(
+	if err := csvInferAndStream(
 		t.Context(),
 		func() (io.ReadCloser, error) {
 			return io.NopCloser(strings.NewReader("")), nil
 		},
-		Options{},
+		csvOptions{},
 		nil,
 		func([]any) error { return nil },
 	); err == nil {
@@ -155,13 +141,13 @@ func TestInferAndStream_NoHeaderAndHeaderOnlyAndEmpty(t *testing.T) {
 func TestInferAndStream_ErrorsCancelAndYieldStop(t *testing.T) {
 	// Ragged CSV fails during Pass 1.
 	onColsCalled := false
-	err := InferAndStream(
+	err := csvInferAndStream(
 		t.Context(),
 		func() (io.ReadCloser, error) {
 			return io.NopCloser(strings.NewReader("a,b\n1\n")), nil
 		},
-		Options{},
-		func([]Column) error {
+		csvOptions{},
+		func([]csvColumn) error {
 			onColsCalled = true
 			return nil
 		},
@@ -174,12 +160,12 @@ func TestInferAndStream_ErrorsCancelAndYieldStop(t *testing.T) {
 	// Yield error stops streaming immediately.
 	stopErr := errors.New("stop early")
 	seen := 0
-	err = InferAndStream(
+	err = csvInferAndStream(
 		t.Context(),
 		func() (io.ReadCloser, error) {
 			return io.NopCloser(strings.NewReader("x\n1\n2\n3\n")), nil
 		},
-		Options{},
+		csvOptions{},
 		nil,
 		func([]any) error {
 			seen++
@@ -196,12 +182,12 @@ func TestInferAndStream_ErrorsCancelAndYieldStop(t *testing.T) {
 	// Canceled context stops without hanging.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := InferAndStream(
+	if err := csvInferAndStream(
 		ctx,
 		func() (io.ReadCloser, error) {
 			return io.NopCloser(strings.NewReader("x\n1\n")), nil
 		},
-		Options{},
+		csvOptions{},
 		nil,
 		func([]any) error { return nil },
 	); !errors.Is(err, context.Canceled) {
@@ -214,7 +200,7 @@ func TestInferColumnsAndStreamRows_LargeStreamO1Memory(t *testing.T) {
 	var sb strings.Builder
 	sb.WriteString("id,tag\n")
 	for i := range 5000 {
-		sb.WriteString(strings.Repeat("1", 1))
+		sb.WriteString("1")
 		if i%2 == 0 {
 			sb.WriteString(",even\n")
 		} else {
@@ -223,16 +209,16 @@ func TestInferColumnsAndStreamRows_LargeStreamO1Memory(t *testing.T) {
 	}
 	payload := sb.String()
 
-	cols, err := InferColumns(t.Context(), strings.NewReader(payload), Options{})
+	cols, err := csvInferColumns(t.Context(), strings.NewReader(payload), csvOptions{})
 	if err != nil {
-		t.Fatalf("InferColumns: %v", err)
+		t.Fatalf("csvInferColumns: %v", err)
 	}
-	if len(cols) != 2 || cols[0].Kind != KindInt || cols[1].Kind != KindText {
+	if len(cols) != 2 || cols[0].Kind != csvKindInt || cols[1].Kind != csvKindText {
 		t.Fatalf("cols = %#v", cols)
 	}
 
 	count := 0
-	err = StreamRows(t.Context(), strings.NewReader(payload), cols, Options{}, func(row []any) error {
+	err = csvStreamRows(t.Context(), strings.NewReader(payload), cols, csvOptions{}, func(row []any) error {
 		if row[0] != int64(1) {
 			return errors.New("unexpected int value")
 		}
@@ -240,7 +226,7 @@ func TestInferColumnsAndStreamRows_LargeStreamO1Memory(t *testing.T) {
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("StreamRows: %v", err)
+		t.Fatalf("csvStreamRows: %v", err)
 	}
 	if count != 5000 {
 		t.Fatalf("count = %d, want 5000", count)

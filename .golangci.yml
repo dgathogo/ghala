@@ -265,7 +265,6 @@ linters:
             - ghala.dev/internal/exec
             - ghala.dev/internal/prql
             - ghala.dev/internal/prql/token
-            - ghala.dev/internal/csvread
             - ghala.dev/internal/jsonb
             - ghala.dev/internal/fts
             - ghala.dev/internal/ftsindex

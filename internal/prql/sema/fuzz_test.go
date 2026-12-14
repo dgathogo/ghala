@@ -2,6 +2,7 @@ package sema
 
 import (
 	"testing"
+	"unicode/utf8"
 
 	"ghala.dev/internal/prql/parser"
 )
@@ -102,6 +103,35 @@ func FuzzResolve(f *testing.F) {
 		}
 		if p == nil {
 			t.Fatal("Resolve returned nil pipeline and nil error")
+		}
+	})
+}
+
+func FuzzParseSeparator(f *testing.F) {
+	f.Add("")
+	f.Add(",")
+	f.Add(";")
+	f.Add("\t")
+	f.Add("||")
+	f.Add("\"")
+	f.Add("\n")
+	f.Add("\x00")
+	f.Add("\xff")
+	f.Add("\uFFFD")
+
+	f.Fuzz(func(t *testing.T, s string) {
+		r, err := parseCSVSeparator(s)
+		if err != nil {
+			return
+		}
+		if s == "" {
+			if r != ',' {
+				t.Fatalf("empty separator = %q, want ','", r)
+			}
+			return
+		}
+		if r == 0 || r == utf8.RuneError || !utf8.ValidRune(r) || r == '"' || r == '\r' || r == '\n' {
+			t.Fatalf("parseCSVSeparator(%q) returned invalid separator %U", s, r)
 		}
 	})
 }

@@ -1270,7 +1270,7 @@ func parseCSVDelimiter(raw string) (rune, error) {
 		return '\t', nil
 	}
 	r, size := utf8.DecodeRuneInString(raw)
-	if raw == "" || r == utf8.RuneError || size != len(raw) || r == '\r' || r == '\n' || r == '"' {
+	if raw == "" || r == 0 || r == utf8.RuneError || size != len(raw) || r == '\r' || r == '\n' || r == '"' {
 		return 0, fmt.Errorf("invalid --delimiter %q: must be a single valid character or \\t", raw)
 	}
 	return r, nil

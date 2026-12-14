@@ -13,7 +13,6 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
-	"ghala.dev/internal/csvread"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/record"
@@ -895,7 +894,7 @@ func importTableDDL(st *execState, s *prql.ImportTableStmt) error {
 	var (
 		tbl        *catalog.TableDef
 		recSchema  *record.Schema
-		csvCols    []csvread.Column
+		csvCols    []csvColumn
 		plainVals  []record.Value
 		encScratch []byte
 		tb         *btree.TableBulkLoader
@@ -907,15 +906,15 @@ func importTableDDL(st *execState, s *prql.ImportTableStmt) error {
 		}
 	}()
 
-	opts := csvread.Options{
+	opts := csvOptions{
 		Separator: s.Source.Separator,
 		NoHeader:  s.Source.NoHeader,
 	}
-	err := csvread.InferAndStream(
+	err := csvInferAndStream(
 		st.ctx,
 		openFn,
 		opts,
-		func(cols []csvread.Column) error {
+		func(cols []csvColumn) error {
 			colDefs := make([]prql.ColumnDef, len(cols))
 			for i, c := range cols {
 				if !utf8.ValidString(c.Name) {
@@ -988,13 +987,13 @@ func importTableDDL(st *execState, s *prql.ImportTableStmt) error {
 	return nil
 }
 
-func csvKindToPRQLType(k csvread.Kind) prql.Type {
+func csvKindToPRQLType(k csvKind) prql.Type {
 	switch k {
-	case csvread.KindInt:
+	case csvKindInt:
 		return prql.TypeInt
-	case csvread.KindFloat:
+	case csvKindFloat:
 		return prql.TypeFloat
-	case csvread.KindBool:
+	case csvKindBool:
 		return prql.TypeBool
 	default:
 		return prql.TypeText

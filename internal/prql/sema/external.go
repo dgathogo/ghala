@@ -3,8 +3,8 @@ package sema
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
-	"ghala.dev/internal/csvread"
 	"ghala.dev/internal/prql/ast"
 	"ghala.dev/internal/prql/ir"
 )
@@ -12,9 +12,24 @@ import (
 // csvSource is the parsed argument list of an import's `from_csv`/`from_text`
 // source call.
 type csvSource struct {
-	text   string // file path (from_csv) or inline CSV document (from_text)
-	format string // from_text's `format` identifier; empty when not required
-	opts   csvread.Options
+	text      string // file path (from_csv) or inline CSV document (from_text)
+	format    string // from_text's `format` identifier; empty when not required
+	separator rune
+	noHeader  bool
+}
+
+func parseCSVSeparator(s string) (rune, error) {
+	if s == "" {
+		return ',', nil
+	}
+	r, size := utf8.DecodeRuneInString(s)
+	if r == 0 || r == utf8.RuneError || !utf8.ValidRune(r) || size != len(s) {
+		return 0, fmt.Errorf("separator must be a single valid character, got %q", s)
+	}
+	if r == '"' || r == '\r' || r == '\n' {
+		return 0, fmt.Errorf("separator %q is not allowed", r)
+	}
+	return r, nil
 }
 
 // parseCSVSource parses the arguments of an import's CSV source: one positional
@@ -42,17 +57,17 @@ func parseCSVSource(call *ast.CallExpr, withFormat bool) (csvSource, error) {
 			if !ok {
 				return csvSource{}, fmt.Errorf("%w: `sep` must be a string", ErrInvalidArgument)
 			}
-			sep, err := csvread.ParseSeparator(s)
+			sep, err := parseCSVSeparator(s)
 			if err != nil {
 				return csvSource{}, fmt.Errorf("%w: %w", ErrInvalidArgument, err)
 			}
-			src.opts.Separator = sep
+			src.separator = sep
 		case "header":
 			b, ok := boolValue(a.Value)
 			if !ok {
 				return csvSource{}, fmt.Errorf("%w: `header` must be true or false", ErrInvalidArgument)
 			}
-			src.opts.NoHeader = !b
+			src.noHeader = !b
 		case "":
 			if a.Alias != "" {
 				return csvSource{}, fmt.Errorf("%w: unexpected aliased argument", ErrInvalidArgument)
@@ -115,7 +130,7 @@ func lowerImportTable(st *ast.ImportTableStmt) (ir.Statement, error) {
 		}
 	}
 
-	sep := src.opts.Separator
+	sep := src.separator
 	if sep == 0 {
 		sep = ','
 	}
@@ -126,7 +141,7 @@ func lowerImportTable(st *ast.ImportTableStmt) (ir.Statement, error) {
 			FromFile:  fromFile,
 			Text:      src.text,
 			Separator: sep,
-			NoHeader:  src.opts.NoHeader,
+			NoHeader:  src.noHeader,
 		},
 		IfNotExists: st.IfNotExists,
 	}, nil

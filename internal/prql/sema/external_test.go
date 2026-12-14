@@ -68,11 +68,29 @@ func TestImportTableErrors(t *testing.T) {
 		`create table t from_csv "a" "b"`,
 		`create table t from_csv "p" bogus:1`,
 		`create table t from_csv "p" sep:";;"`,
+		`create table t from_csv "p" sep:"\x00"`,
+		"create table t from_csv \"p\" sep:\"\x00\"",
+		"create table t from_csv \"p\" sep:\"\xff\"",
+		"create table t from_csv \"p\" sep:\"\uFFFD\"",
 	} {
 		t.Run(input, func(t *testing.T) {
 			if _, err := lowerImport(t, input); err == nil {
 				t.Fatalf("expected error for %q", input)
 			}
 		})
+	}
+}
+
+func TestParseSeparator(t *testing.T) {
+	for in, want := range map[string]rune{"": ',', ";": ';', "\t": '\t'} {
+		got, err := parseCSVSeparator(in)
+		if err != nil || got != want {
+			t.Errorf("parseCSVSeparator(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"ab", `"`, "\n", "\r", "\x00", "\xff", "\uFFFD"} {
+		if _, err := parseCSVSeparator(in); err == nil {
+			t.Errorf("parseCSVSeparator(%q): expected an error", in)
+		}
 	}
 }

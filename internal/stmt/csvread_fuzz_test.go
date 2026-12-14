@@ -1,4 +1,4 @@
-package csvread
+package stmt
 
 import (
 	"bytes"
@@ -7,13 +7,10 @@ import (
 	"unicode/utf8"
 )
 
-// Fuzz targets for the CSV reader. Contracts:
-//   - InferAndStream returns typed columns and rows or an error — never panics — on arbitrary bytes.
+// Fuzz target for CSV streaming and type inference:
+//   - csvInferAndStream returns typed columns and rows or an error — never panics — on arbitrary bytes.
 //   - On success every row has exactly one value per column, and each non-nil
-//     value's Go type matches its column's inferred Kind.
-//   - ParseSeparator returns a single rune or an error, and never a rune the
-//     csv.Reader would reject (quote, CR, LF).
-
+//     value's Go type matches its column's inferred csvKind.
 func FuzzInferAndStream(f *testing.F) {
 	f.Add([]byte("a,b\n1,2\n"), uint8(','), false)
 	f.Add([]byte("1,2,3\n4,5,6\n"), uint8(','), true)
@@ -28,16 +25,16 @@ func FuzzInferAndStream(f *testing.F) {
 		if sep == 0 || sep == '"' || sep == '\r' || sep == '\n' || !utf8.ValidRune(sep) {
 			return
 		}
-		var cols []Column
+		var cols []csvColumn
 		ri := 0
-		err := InferAndStream(
+		err := csvInferAndStream(
 			t.Context(),
 			func() (io.ReadCloser, error) {
 				return io.NopCloser(bytes.NewReader(data)), nil
 			},
-			Options{Separator: sep, NoHeader: noHeader},
-			func(c []Column) error {
-				cols = append([]Column(nil), c...)
+			csvOptions{Separator: sep, NoHeader: noHeader},
+			func(c []csvColumn) error {
+				cols = append([]csvColumn(nil), c...)
 				return nil
 			},
 			func(row []any) error {
@@ -49,21 +46,21 @@ func FuzzInferAndStream(f *testing.F) {
 						continue
 					}
 					switch cols[ci].Kind {
-					case KindInt:
+					case csvKindInt:
 						if _, ok := v.(int64); !ok {
-							t.Fatalf("row %d col %d: %T for KindInt", ri, ci, v)
+							t.Fatalf("row %d col %d: %T for csvKindInt", ri, ci, v)
 						}
-					case KindFloat:
+					case csvKindFloat:
 						if _, ok := v.(float64); !ok {
-							t.Fatalf("row %d col %d: %T for KindFloat", ri, ci, v)
+							t.Fatalf("row %d col %d: %T for csvKindFloat", ri, ci, v)
 						}
-					case KindBool:
+					case csvKindBool:
 						if _, ok := v.(bool); !ok {
-							t.Fatalf("row %d col %d: %T for KindBool", ri, ci, v)
+							t.Fatalf("row %d col %d: %T for csvKindBool", ri, ci, v)
 						}
-					case KindText:
+					case csvKindText:
 						if _, ok := v.(string); !ok {
-							t.Fatalf("row %d col %d: %T for KindText", ri, ci, v)
+							t.Fatalf("row %d col %d: %T for csvKindText", ri, ci, v)
 						}
 					}
 				}
@@ -73,35 +70,6 @@ func FuzzInferAndStream(f *testing.F) {
 		)
 		if err != nil {
 			return
-		}
-	})
-}
-
-func FuzzParseSeparator(f *testing.F) {
-	f.Add("")
-	f.Add(",")
-	f.Add(";")
-	f.Add("\t")
-	f.Add("||")
-	f.Add("\"")
-	f.Add("\n")
-
-	f.Fuzz(func(t *testing.T, s string) {
-		r, err := ParseSeparator(s)
-		if err != nil {
-			return
-		}
-		if s == "" {
-			if r != ',' {
-				t.Fatalf("empty separator = %q, want ','", r)
-			}
-			return
-		}
-		if r == '"' || r == '\r' || r == '\n' {
-			t.Fatalf("ParseSeparator accepted forbidden rune %q", r)
-		}
-		if len([]rune(s)) != 1 {
-			t.Fatalf("ParseSeparator accepted multi-rune %q", s)
 		}
 	})
 }

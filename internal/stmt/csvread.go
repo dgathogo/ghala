@@ -1,10 +1,5 @@
-// Package csvread streams and type-infers CSV documents in O(1) memory.
-//
-// It is a dependency-free, I/O-free leaf (standard library only) used by the
-// engine's `create table … from_csv/from_text` import and by the front-end's
-// argument validation. It reads from an io.Reader and performs no filesystem
-// access, so the front-end can depend on it without acquiring an I/O edge.
-package csvread
+// CSV streaming and O(1)-memory type inference for `create table … from_csv/from_text`.
+package stmt
 
 import (
 	"context"
@@ -14,46 +9,33 @@ import (
 	"io"
 	"slices"
 	"strconv"
-	"strings"
 )
 
-// ErrNoRecords is returned when a CSV input contains zero records.
-var ErrNoRecords = errors.New("csv: no records")
-
-// Kind is an inferred column type.
-type Kind uint8
+// csvKind is an inferred column type.
+type csvKind uint8
 
 const (
-	// KindText is the fallback when a column mixes types or holds non-numeric
-	// text.
-	KindText Kind = iota
-	// KindInt is a column whose non-empty values all parse as integers.
-	KindInt
-	// KindFloat is a column whose non-empty values all parse as numbers, at
-	// least one of them non-integer.
-	KindFloat
-	// KindBool is a column whose non-empty values all parse as booleans.
-	KindBool
+	csvKindText csvKind = iota
+	csvKindInt
+	csvKindFloat
+	csvKindBool
 )
 
-// Column is one parsed column: a name and an inferred type.
-type Column struct {
+// csvColumn is one parsed column: a name and an inferred type.
+type csvColumn struct {
 	Name string
-	Kind Kind
+	Kind csvKind
 }
 
-// Options configures parsing.
-type Options struct {
-	// Separator is the field delimiter. The zero value means ','.
+// csvOptions configures parsing.
+type csvOptions struct {
 	Separator rune
-	// NoHeader parses the first row as data and names the columns col_1, col_2,
-	// …. The zero value treats the first row as the header.
-	NoHeader bool
+	NoHeader  bool
 }
 
-// InferColumns scans a CSV document once in O(1) memory to determine column
+// csvInferColumns scans a CSV document once in O(1) memory to determine column
 // names and lossless inferred types.
-func InferColumns(ctx context.Context, r io.Reader, opts Options) ([]Column, error) {
+func csvInferColumns(ctx context.Context, r io.Reader, opts csvOptions) ([]csvColumn, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -79,7 +61,7 @@ func InferColumns(ctx context.Context, r io.Reader, opts Options) ([]Column, err
 	}
 
 	var header []string
-	var kinds []Kind
+	var kinds []csvKind
 	var seen []bool
 	updateKinds := func(r []string) {
 		for ci, s := range r {
@@ -97,12 +79,12 @@ func InferColumns(ctx context.Context, r io.Reader, opts Options) ([]Column, err
 
 	if opts.NoHeader {
 		header = autoNames(len(rec))
-		kinds = make([]Kind, len(header))
+		kinds = make([]csvKind, len(header))
 		seen = make([]bool, len(header))
 		updateKinds(rec)
 	} else {
 		header = slices.Clone(rec)
-		kinds = make([]Kind, len(header))
+		kinds = make([]csvKind, len(header))
 		seen = make([]bool, len(header))
 	}
 
@@ -122,24 +104,24 @@ func InferColumns(ctx context.Context, r io.Reader, opts Options) ([]Column, err
 		updateKinds(rec)
 	}
 
-	cols := make([]Column, len(header))
+	cols := make([]csvColumn, len(header))
 	for ci, name := range header {
 		k := kinds[ci]
 		if !seen[ci] {
-			k = KindText
+			k = csvKindText
 		}
-		cols[ci] = Column{Name: name, Kind: k}
+		cols[ci] = csvColumn{Name: name, Kind: k}
 	}
 	return cols, nil
 }
 
-// StreamRows streams converted rows from r in O(1) memory, invoking yield once
+// csvStreamRows streams converted rows from r in O(1) memory, invoking yield once
 // per data row. Callers must not retain the slice passed to yield across calls.
-func StreamRows(
+func csvStreamRows(
 	ctx context.Context,
 	r io.Reader,
-	cols []Column,
-	opts Options,
+	cols []csvColumn,
+	opts csvOptions,
 	yield func([]any) error,
 ) error {
 	if ctx != nil {
@@ -198,14 +180,14 @@ func StreamRows(
 	}
 }
 
-// InferAndStream performs a two-pass O(1)-memory CSV read via open: Pass 1
+// csvInferAndStream performs a two-pass O(1)-memory CSV read via open: Pass 1
 // infers column names and types and invokes onColumns (if non-nil), and Pass 2
 // streams converted rows to yield.
-func InferAndStream(
+func csvInferAndStream(
 	ctx context.Context,
 	open func() (io.ReadCloser, error),
-	opts Options,
-	onColumns func([]Column) error,
+	opts csvOptions,
+	onColumns func([]csvColumn) error,
 	yield func([]any) error,
 ) error {
 	if ctx != nil {
@@ -221,7 +203,7 @@ func InferAndStream(
 	if err != nil {
 		return err
 	}
-	cols, inferErr := InferColumns(ctx, r1, opts)
+	cols, inferErr := csvInferColumns(ctx, r1, opts)
 	closeErr1 := r1.Close()
 	if inferErr != nil {
 		return inferErr
@@ -240,7 +222,7 @@ func InferAndStream(
 	if err != nil {
 		return err
 	}
-	streamErr := StreamRows(ctx, r2, cols, opts, yield)
+	streamErr := csvStreamRows(ctx, r2, cols, opts, yield)
 	closeErr2 := r2.Close()
 	if streamErr != nil {
 		return streamErr
@@ -257,76 +239,60 @@ func autoNames(n int) []string {
 	return names
 }
 
-func inferKind(s string) Kind {
+func inferKind(s string) csvKind {
 	if _, err := strconv.ParseInt(s, 10, 64); err == nil {
-		return KindInt
+		return csvKindInt
 	}
 	if _, err := strconv.ParseFloat(s, 64); err == nil {
-		return KindFloat
+		return csvKindFloat
 	}
 	if _, err := strconv.ParseBool(s); err == nil {
-		return KindBool
+		return csvKindBool
 	}
-	return KindText
+	return csvKindText
 }
 
 // widen returns the column type that accommodates both cur and the value s.
-func widen(cur Kind, s string) Kind {
+func widen(cur csvKind, s string) csvKind {
 	switch cur {
-	case KindText:
-		return KindText
-	case KindInt:
+	case csvKindText:
+		return csvKindText
+	case csvKindInt:
 		if _, err := strconv.ParseInt(s, 10, 64); err == nil {
-			return KindInt
+			return csvKindInt
 		}
 		if _, err := strconv.ParseFloat(s, 64); err == nil {
-			return KindFloat
+			return csvKindFloat
 		}
-		return KindText
-	case KindFloat:
+		return csvKindText
+	case csvKindFloat:
 		if _, err := strconv.ParseFloat(s, 64); err == nil {
-			return KindFloat
+			return csvKindFloat
 		}
-		return KindText
-	case KindBool:
+		return csvKindText
+	case csvKindBool:
 		if _, err := strconv.ParseBool(s); err == nil {
-			return KindBool
+			return csvKindBool
 		}
-		return KindText
+		return csvKindText
 	default:
-		return KindText
+		return csvKindText
 	}
 }
 
 // convert decodes one field to the column type; an empty field is NULL.
-func convert(s string, kind Kind) (any, error) {
+func convert(s string, kind csvKind) (any, error) {
 	if s == "" {
 		return nil, nil
 	}
 	switch kind {
-	case KindInt:
+	case csvKindInt:
 		return strconv.ParseInt(s, 10, 64)
-	case KindFloat:
+	case csvKindFloat:
 		return strconv.ParseFloat(s, 64)
-	case KindBool:
+	case csvKindBool:
 		return strconv.ParseBool(s)
 	default:
 		return s, nil
 	}
-}
-
-// ParseSeparator validates a user-supplied separator string and returns its
-// rune. An empty string defaults to ','.
-func ParseSeparator(s string) (rune, error) {
-	if s == "" {
-		return ',', nil
-	}
-	runes := []rune(s)
-	if len(runes) != 1 {
-		return 0, fmt.Errorf("separator must be a single character, got %q", s)
-	}
-	if strings.ContainsRune("\"\r\n", runes[0]) {
-		return 0, fmt.Errorf("separator %q is not allowed", runes[0])
-	}
-	return runes[0], nil
 }

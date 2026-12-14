@@ -91,14 +91,14 @@ func TestCLI_ImportCSVOptionsAndAtomicity(t *testing.T) {
 	); code != 0 {
 		t.Fatalf("semicolon import failed (%d): %s", code, errBuf.String())
 	}
-	for _, badDelim := range []string{"::", "\n", `"`} {
+	for _, badDelim := range []string{"::", "\n", `"`, "\x00", "\xff", "\uFFFD"} {
 		out.Reset()
 		errBuf.Reset()
 		if code := run(
 			[]string{"import-csv", "--db", dbPath, "--table", "bad_d", "--delimiter", badDelim, semiPath},
 			strings.NewReader(""), &out, &errBuf,
-		); code == 0 {
-			t.Fatalf("expected error for invalid delimiter %q", badDelim)
+		); code == 0 || !strings.Contains(errBuf.String(), "invalid --delimiter") {
+			t.Fatalf("expected invalid --delimiter error for %q, code=%d err=%s", badDelim, code, errBuf.String())
 		}
 	}
 

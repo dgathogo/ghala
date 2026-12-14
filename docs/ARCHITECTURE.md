@@ -27,7 +27,7 @@ cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/{s
 | `internal/db` | Engine coordinator, `SchemaEpoch`-keyed LRU plan cache, `EXPLAIN [ANALYZE]`, sessions, canonical errors, and `VerifyDatabase` |
 | `internal/driver` | Thin `database/sql/driver` connector and DSN parser (`ghala` driver); never imports root `ghala.dev` |
 | `ghala` *(root)* | Public `*ghala.DB` API, `Open`, `OpenReaderAt`, `OpenSQL`, `(*DB).SQLDB`, `Option`s, `(*Rows).ScanStruct`, `VerifyFile`, and sentinel errors |
-| `internal/csvread`, `internal/jsonb`, `internal/telemetry` | Stdlib-only leaf packages for CSV parsing, binary JSONB codecs, and atomic engine metrics |
+| `internal/jsonb`, `internal/telemetry` | Stdlib-only leaf packages for binary JSONB codecs and atomic engine metrics |
 | `internal/fts`, `internal/ftsindex` | Text tokenizers, BM25F scoring, and paged full-text index primitives |
 | `cmd/ghala` | Zero-internal-import CLI and interactive REPL importing only `$gostd` and root `ghala.dev` |
 
@@ -36,7 +36,7 @@ cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/{s
 - The parser accepts the PRQL grammar; `internal/prql/sema` lowers the supported dialect to `ir` and reports `ErrUnimplemented` for unsupported constructs (`docs/PRQL_GRAMMAR.md`).
 - The backend consumes only the `internal/prql` facade and shared leaf `internal/prql/token`, never `prql/ast`, `prql/lexer`, `prql/parser`, `prql/sema`, `prql/ir`, or `prql/format`.
 - The front-end is **storage-free and I/O-free** (no storage imports and no `os` filesystem access).
-- `create table [if not exists] <name> from_csv "<path>"` and `… from_text format:csv "<data>"` validate arguments in the front-end and infer/load rows in the engine via `internal/csvread`.
+- `create table [if not exists] <name> from_csv "<path>"` and `… from_text format:csv "<data>"` validate arguments in the front-end and infer/load rows in the engine via `internal/stmt`.
 
 ## Concurrency, transactions & durability
 
