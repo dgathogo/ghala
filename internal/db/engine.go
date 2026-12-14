@@ -14,7 +14,6 @@ import (
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/ftsindex"
 	"ghala.dev/internal/informationschema"
-	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/record"
@@ -85,8 +84,6 @@ type Options struct {
 	TrackReaderStacks     bool
 	SlowQueryThreshold    time.Duration
 	SlowQueryCapacity     int
-	FTSHooks              stmt.FTSHooks
-	TextIndexVerifier     IndexVerifierFunc
 }
 
 type activeBatch struct {
@@ -121,8 +118,6 @@ type Engine struct {
 	lastCommitSchemaChanged atomic.Bool
 	logger                  *slog.Logger
 	nowFn                   func() time.Time
-	ftsHooks                stmt.FTSHooks
-	textIndexVerifier       IndexVerifierFunc
 
 	closed  atomic.Bool
 	closeMu sync.Mutex
@@ -347,7 +342,7 @@ func OpenReaderAt(ctx context.Context, r io.ReaderAt, size int64, opts Options) 
 	if extFS == nil {
 		extFS = vfs.NewOSFS()
 	}
-	p, err := pager.OpenReaderAtWithOptions(r, size, pager.Options{
+	p, err := pager.OpenReaderAt(r, size, pager.Options{
 		ReadOnly:          true,
 		EncryptionKey:     normOpts.EncryptionKey,
 		CacheSizeBytes:    normOpts.CacheSizeBytes,
@@ -380,32 +375,25 @@ func initEngineFromPager(ctx context.Context, p *pager.Pager, extFS vfs.FS, opts
 		return nil, NormalizeError(err)
 	}
 
-	textVerifier := opts.TextIndexVerifier
-	if textVerifier == nil {
-		textVerifier = defaultTextIndexVerifier
-	}
-
 	return &Engine{
-		pager:             p,
-		catMgr:            mgr,
-		telemetry:         telemetry.NewCollector(),
-		planCache:         newPlanCache(opts.PlanCacheSize),
-		ftsCache:          ftsindex.NewSegmentCache(ftsCacheBudget(opts.CacheSizeBytes)),
-		extFS:             extFS,
-		readOnly:          opts.ReadOnly || p.ReadOnly(),
-		workMemBytes:      opts.WorkMemBytes,
-		unlimitedWorkMem:  opts.UnlimitedWorkMem,
-		maxValueBytes:     opts.MaxValueBytes,
-		busyTimeout:       opts.BusyTimeout,
-		noBusyTimeout:     opts.NoBusyTimeout,
-		planCacheSize:     opts.PlanCacheSize,
-		commitHook:        opts.CommitHook,
-		traceHooks:        opts.TraceHooks,
-		slowLog:           newSlowQueryLog(opts.SlowQueryThreshold, opts.SlowQueryCapacity),
-		logger:            opts.Logger,
-		nowFn:             opts.Now,
-		ftsHooks:          opts.FTSHooks,
-		textIndexVerifier: textVerifier,
+		pager:            p,
+		catMgr:           mgr,
+		telemetry:        telemetry.NewCollector(),
+		planCache:        newPlanCache(opts.PlanCacheSize),
+		ftsCache:         ftsindex.NewSegmentCache(ftsCacheBudget(opts.CacheSizeBytes)),
+		extFS:            extFS,
+		readOnly:         opts.ReadOnly || p.ReadOnly(),
+		workMemBytes:     opts.WorkMemBytes,
+		unlimitedWorkMem: opts.UnlimitedWorkMem,
+		maxValueBytes:    opts.MaxValueBytes,
+		busyTimeout:      opts.BusyTimeout,
+		noBusyTimeout:    opts.NoBusyTimeout,
+		planCacheSize:    opts.PlanCacheSize,
+		commitHook:       opts.CommitHook,
+		traceHooks:       opts.TraceHooks,
+		slowLog:          newSlowQueryLog(opts.SlowQueryThreshold, opts.SlowQueryCapacity),
+		logger:           opts.Logger,
+		nowFn:            opts.Now,
 	}, nil
 }
 
@@ -414,16 +402,6 @@ func ftsCacheBudget(cacheSizeBytes int64) int64 {
 		return ftsindex.DefaultSegmentCacheBytes
 	}
 	return min(ftsindex.DefaultSegmentCacheBytes, max(1<<20, cacheSizeBytes/2))
-}
-
-func defaultTextIndexVerifier(
-	ctx context.Context,
-	r pager.PageReader,
-	root page.ID,
-	_ uint32,
-) ([]page.ID, error) {
-	ids, _, err := ftsindex.Verify(ctx, r, root)
-	return ids, err
 }
 
 // VerifyFile opens path read-only and performs full 100%-page-accounting structural verification.
@@ -446,8 +424,7 @@ func VerifyFile(ctx context.Context, path string, opts Options) (VerifyReport, e
 		return VerifyReport{}, err
 	}
 	rep, verr := eng.Verify(ctx, VerifyOptions{
-		MaxValueBytes:     opts.MaxValueBytes,
-		TextIndexVerifier: opts.TextIndexVerifier,
+		MaxValueBytes: opts.MaxValueBytes,
 	})
 	cerr := eng.Close()
 	if verr != nil {
@@ -553,14 +530,6 @@ func (e *Engine) Catalog() *catalog.Catalog {
 	return e.catMgr.Latest()
 }
 
-// Pager returns the underlying *pager.Pager.
-func (e *Engine) Pager() *pager.Pager {
-	if e == nil {
-		return nil
-	}
-	return e.pager
-}
-
 // Stats returns a live snapshot of pager, plan-cache, and telemetry statistics.
 func (e *Engine) Stats() Stats {
 	if e == nil || e.pager == nil {
@@ -600,7 +569,7 @@ func (e *Engine) collectQueryStats() bool {
 
 func (e *Engine) liveTelemetryMetrics() []telemetry.Metric {
 	if e == nil || e.pager == nil {
-		return e.telemetry.Snapshot()
+		return nil
 	}
 	ps := e.pager.Stats()
 	hits, misses, entries := e.planCache.stats()
@@ -613,14 +582,6 @@ func (e *Engine) buildTelemetrySnapshot(
 	planEntries int,
 ) []telemetry.Metric {
 	errTotal := ps.BackgroundErrors
-	if e.telemetry != nil {
-		collectorErrs := e.telemetry.Errors()
-		if collectorErrs > ^uint64(0)-errTotal {
-			errTotal = ^uint64(0)
-		} else {
-			errTotal += collectorErrs
-		}
-	}
 	oldestAgeMs := ps.OldestReaderAge.Milliseconds()
 	return []telemetry.Metric{
 		{Name: "pool_hits_total", Value: telemetry.ClampUint64ToInt64(ps.CacheHits), Kind: telemetry.KindCounter},
@@ -724,9 +685,6 @@ func (e *Engine) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, 
 	if opts.MaxValueBytes == 0 {
 		opts.MaxValueBytes = e.maxValueBytes
 	}
-	if opts.TextIndexVerifier == nil {
-		opts.TextIndexVerifier = e.textIndexVerifier
-	}
 	var cat *catalog.Catalog
 	if opts.Tx == nil {
 		cat = e.catMgr.Latest()
@@ -822,11 +780,13 @@ func (e *Engine) newExecContext(
 		ftsCache = e.ftsCache
 		selfReaderID = rtx.ID()
 	}
-	vt := informationschema.NewProvider(e.telemetry, sequenceWatermarkReader(txReader, wcat))
-	vt.LiveMetricsReader = e.liveTelemetryMetrics
-	vt.StorageStatsReader = e.newStorageStatsReader(txReader)
-	vt.ActiveReadersReader = e.newActiveReadersReader(selfReaderID)
-	vt.SlowQueryReader = e.slowQueryReader
+	vt := informationschema.NewProvider(informationschema.ProviderConfig{
+		ReadSequence:        sequenceWatermarkReader(txReader, wcat),
+		LiveMetricsReader:   e.liveTelemetryMetrics,
+		StorageStatsReader:  e.newStorageStatsReader(txReader),
+		ActiveReadersReader: e.newActiveReadersReader(selfReaderID),
+		SlowQueryReader:     e.slowQueryReader,
+	})
 	return &exec.ExecContext{
 		PageReader:    txReader,
 		Catalog:       cat,
@@ -845,11 +805,13 @@ func (e *Engine) newStmtContext(
 	wcat *catalog.WriteCatalog,
 	params exec.Params,
 ) *stmt.StmtContext {
-	vt := informationschema.NewProvider(e.telemetry, sequenceWatermarkReader(rw, wcat))
-	vt.LiveMetricsReader = e.liveTelemetryMetrics
-	vt.StorageStatsReader = e.newStorageStatsReader(rw)
-	vt.ActiveReadersReader = e.newActiveReadersReader(0)
-	vt.SlowQueryReader = e.slowQueryReader
+	vt := informationschema.NewProvider(informationschema.ProviderConfig{
+		ReadSequence:        sequenceWatermarkReader(rw, wcat),
+		LiveMetricsReader:   e.liveTelemetryMetrics,
+		StorageStatsReader:  e.newStorageStatsReader(rw),
+		ActiveReadersReader: e.newActiveReadersReader(0),
+		SlowQueryReader:     e.slowQueryReader,
+	})
 	return &stmt.StmtContext{
 		RW:            rw,
 		WCat:          wcat,
@@ -859,7 +821,6 @@ func (e *Engine) newStmtContext(
 		FS:            e.extFS,
 		Now:           e.now(),
 		MaxValueBytes: e.maxValueBytes,
-		FTSHooks:      e.ftsHooks,
 		Checks:        &e.checkCache,
 	}
 }

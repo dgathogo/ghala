@@ -107,7 +107,7 @@ func TestEmptyDB_ReadOnlyAndOpenReaderAt_ZeroWrites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read db bytes: %v", err)
 	}
-	raPager, err := pager.OpenReaderAt(bytes.NewReader(raw), int64(len(raw)), nil, 0)
+	raPager, err := pager.OpenReaderAt(bytes.NewReader(raw), int64(len(raw)), pager.Options{})
 	if err != nil {
 		t.Fatalf("OpenReaderAt: %v", err)
 	}

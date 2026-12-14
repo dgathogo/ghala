@@ -94,7 +94,7 @@ func validateChildForeignKeys(
 	for _, fk := range tbl.ForeignKeys {
 		_, colIdx, ok := tbl.Column(fk.ColumnName)
 		if !ok {
-			return fmt.Errorf("%w: foreign key column %s.%s not found", ErrNotFound, tbl.Name, fk.ColumnName)
+			return fmt.Errorf("%w: foreign key column %s.%s not found", catalog.ErrNotFound, tbl.Name, fk.ColumnName)
 		}
 		fkVal := vals[colIdx]
 		if fkVal.IsNull() {
@@ -134,13 +134,13 @@ func parentRowExists(
 ) (bool, error) {
 	parentTbl, ok := cat.Table(fk.ReferencedTable)
 	if !ok {
-		return false, fmt.Errorf("%w: referenced table %q", ErrNotFound, fk.ReferencedTable)
+		return false, fmt.Errorf("%w: referenced table %q", catalog.ErrNotFound, fk.ReferencedTable)
 	}
 	refCol, refIdx, ok := parentTbl.Column(fk.ReferencedColumn)
 	if !ok {
 		return false, fmt.Errorf(
 			"%w: referenced column %s.%s",
-			ErrNotFound,
+			catalog.ErrNotFound,
 			parentTbl.Name,
 			fk.ReferencedColumn,
 		)

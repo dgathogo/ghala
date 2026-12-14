@@ -197,7 +197,7 @@ func (b *ftsStmtBuffer) flush(ctx context.Context, rw pager.PageReadWriter) erro
 }
 
 func (st *execState) ftsActive(tbl *catalog.TableDef) bool {
-	return st.sctx.FTSHooks != nil || (tbl != nil && len(tbl.TextIndexes) > 0)
+	return tbl != nil && len(tbl.TextIndexes) > 0
 }
 
 func (st *execState) ensureFTSBuffer() *ftsStmtBuffer {
@@ -211,9 +211,6 @@ func (st *execState) detoastForFTS(
 	tbl *catalog.TableDef,
 	rawVals []record.Value,
 ) ([]record.Value, error) {
-	if st.sctx.FTSHooks != nil {
-		return detoastAllRow(st.ctx, st.sctx.RW, tbl.RecordSchema(), rawVals, st.maxValueBytes)
-	}
 	if tbl == nil || len(tbl.TextIndexes) == 0 {
 		return rawVals, nil
 	}
@@ -272,9 +269,6 @@ func extractFTSFields(tbl *catalog.TableDef, tidx *catalog.TextIndexDef, vals []
 }
 
 func (st *execState) ftsOnInsert(tbl *catalog.TableDef, rowKey int64, fullVals []record.Value) error {
-	if st.sctx.FTSHooks != nil {
-		return st.sctx.FTSHooks.OnInsert(st.ctx, tbl, rowKey, fullVals)
-	}
 	if tbl == nil || len(tbl.TextIndexes) == 0 {
 		return nil
 	}
@@ -297,9 +291,6 @@ func (st *execState) ftsOnUpdate(
 	rowKey int64,
 	oldFull, newFull []record.Value,
 ) error {
-	if st.sctx.FTSHooks != nil {
-		return st.sctx.FTSHooks.OnUpdate(st.ctx, tbl, rowKey, oldFull, newFull)
-	}
 	if tbl == nil || len(tbl.TextIndexes) == 0 {
 		return nil
 	}
@@ -324,10 +315,7 @@ func (st *execState) ftsOnUpdate(
 	return nil
 }
 
-func (st *execState) ftsOnDelete(tbl *catalog.TableDef, rowKey int64, oldFull []record.Value) error {
-	if st.sctx.FTSHooks != nil {
-		return st.sctx.FTSHooks.OnDelete(st.ctx, tbl, rowKey, oldFull)
-	}
+func (st *execState) ftsOnDelete(tbl *catalog.TableDef, rowKey int64) error {
 	if tbl == nil || len(tbl.TextIndexes) == 0 {
 		return nil
 	}

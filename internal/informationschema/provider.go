@@ -1,5 +1,5 @@
 // Package informationschema implements exec.VirtualTableProvider over *catalog.Catalog
-// and *telemetry.Collector for all information_schema.* virtual tables.
+// for all information_schema.* virtual tables.
 package informationschema
 
 import (
@@ -72,9 +72,17 @@ type SlowQueryEntry struct {
 // SlowQueryReader returns captured slow and errored queries in chronological order.
 type SlowQueryReader func() []SlowQueryEntry
 
+// ProviderConfig configures an informationschema Provider.
+type ProviderConfig struct {
+	ReadSequence        SequenceReader
+	LiveMetricsReader   LiveMetricsReader
+	StorageStatsReader  StorageStatsReader
+	ActiveReadersReader ActiveReadersGetter
+	SlowQueryReader     SlowQueryReader
+}
+
 // Provider serves all information_schema.* virtual tables via exec.VirtualTableProvider.
 type Provider struct {
-	Telemetry           *telemetry.Collector
 	ReadSequence        SequenceReader
 	LiveMetricsReader   LiveMetricsReader
 	StorageStatsReader  StorageStatsReader
@@ -84,11 +92,14 @@ type Provider struct {
 
 var _ exec.VirtualTableProvider = (*Provider)(nil)
 
-// NewProvider returns a Provider configured with optional telemetry and sequence reader.
-func NewProvider(tel *telemetry.Collector, seqReader SequenceReader) *Provider {
+// NewProvider returns a Provider configured from cfg.
+func NewProvider(cfg ProviderConfig) *Provider {
 	return &Provider{
-		Telemetry:    tel,
-		ReadSequence: seqReader,
+		ReadSequence:        cfg.ReadSequence,
+		LiveMetricsReader:   cfg.LiveMetricsReader,
+		StorageStatsReader:  cfg.StorageStatsReader,
+		ActiveReadersReader: cfg.ActiveReadersReader,
+		SlowQueryReader:     cfg.SlowQueryReader,
 	}
 }
 
@@ -546,12 +557,10 @@ func buildConstraintsRows(cat *catalog.Catalog, cols []uint16) [][]record.Value 
 }
 
 func (p *Provider) buildTelemetryRows(cols []uint16) [][]record.Value {
-	var snap []telemetry.Metric
-	if p.LiveMetricsReader != nil {
-		snap = p.LiveMetricsReader()
-	} else if p.Telemetry != nil {
-		snap = p.Telemetry.Snapshot()
+	if p.LiveMetricsReader == nil {
+		return nil
 	}
+	snap := p.LiveMetricsReader()
 	if len(snap) == 0 {
 		return nil
 	}

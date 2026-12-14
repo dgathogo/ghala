@@ -844,22 +844,6 @@ func (p *bufferPool) readPage(
 	return p.finishColdLoad(stateMu, walIdx, vIdx, id, inWAL, walLSN, loadedLSN, pins), nil
 }
 
-func (p *bufferPool) writerReadPage(
-	ctx context.Context,
-	stateMu *sync.RWMutex,
-	walIdx *WALIndex,
-	txID uint64,
-	baseSnapshotLSN uint64,
-	totalPages uint32,
-	pins *pinTable,
-	spillLookup txSpillLookupFn,
-	id page.ID,
-) (PageView, error) {
-	return p.writerReadPageTracked(
-		ctx, stateMu, walIdx, txID, baseSnapshotLSN, totalPages, pins, spillLookup, p.walLoad, id,
-	)
-}
-
 func (p *bufferPool) writerReadPageTracked(
 	ctx context.Context,
 	stateMu *sync.RWMutex,
@@ -968,22 +952,6 @@ func (p *bufferPool) writerReadPageTracked(
 		return PageView{}, err
 	}
 	return p.finishColdLoad(stateMu, walIdx, vIdx, id, inWAL, walLSN, loadedLSN, pins), nil
-}
-
-func (p *bufferPool) writerWritePage(
-	ctx context.Context,
-	stateMu *sync.RWMutex,
-	walIdx *WALIndex,
-	txID uint64,
-	baseSnapshotLSN uint64,
-	totalPages uint32,
-	pins *pinTable,
-	spillLookup txSpillLookupFn,
-	id page.ID,
-) (WritablePage, error) {
-	return p.writerWritePageTracked(
-		ctx, stateMu, walIdx, txID, baseSnapshotLSN, totalPages, pins, spillLookup, p.walLoad, nil, nil, id,
-	)
 }
 
 func (p *bufferPool) writerWritePageTracked(
@@ -1198,16 +1166,6 @@ func (p *bufferPool) writerWritePageTracked(
 	w := p.makeWritablePageLocked(pins, vIdx, id)
 	p.mu.Unlock()
 	return w, nil
-}
-
-func (p *bufferPool) writerAllocPage(
-	ctx context.Context,
-	txID uint64,
-	totalPages *uint32,
-	pins *pinTable,
-	kind page.Kind,
-) (WritablePage, error) {
-	return p.writerAllocPageTracked(ctx, txID, totalPages, pins, nil, kind)
 }
 
 func (p *bufferPool) writerAllocPageTracked(

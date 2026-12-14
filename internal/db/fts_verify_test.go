@@ -49,7 +49,7 @@ func TestDB_DefaultFTSVerifyFileLifecyclePlaintextEncryptedAndCorrupt(t *testing
 				t.Fatalf("setup script: %v", err)
 			}
 
-			// Engine.Verify works with default TextIndexVerifier (no manual option required!).
+			// Engine.Verify verifies FTS indexes automatically without manual verifier options.
 			rep, err := eng.Verify(ctx, db.VerifyOptions{})
 			if err != nil {
 				_ = eng.Close()

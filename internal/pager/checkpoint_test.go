@@ -776,14 +776,20 @@ func TestMaxWALSizeBackpressureNoDeadlockAndMultiWriterReCheck(t *testing.T) {
 		bwCh <- bwRes{tx: wtx, err: err}
 	}()
 	time.Sleep(20 * time.Millisecond)
-	if _, _, err := p.runCheckpointStage1(ctx); err != nil {
+	if _, _, _, err := p.runCheckpointStage1(ctx); err != nil {
 		<-p.ckptSem
 		t.Fatalf("stage1: %v", err)
 	}
-	if _, err := p.runCheckpointStage2(ctx); err != nil {
+	if err := acquireSem(ctx, p.writeSem); err != nil {
+		<-p.ckptSem
+		t.Fatalf("acquire writeSem: %v", err)
+	}
+	if _, _, _, _, err := p.executeStage2Reset(ctx); err != nil {
+		<-p.writeSem
 		<-p.ckptSem
 		t.Fatalf("stage2: %v", err)
 	}
+	<-p.writeSem
 	rConc, err := p.BeginRead()
 	if err != nil {
 		<-p.ckptSem

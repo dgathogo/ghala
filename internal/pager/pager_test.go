@@ -160,19 +160,19 @@ func TestOpenReaderAtAndReadOnlyFSAdapter(t *testing.T) {
 	key := testKey(9)
 
 	// Invalid OpenReaderAt inputs.
-	if _, err := OpenReaderAt(nil, 8192, nil, 0); !errors.Is(err, vfs.ErrInvalidOptions) {
+	if _, err := OpenReaderAt(nil, 8192, Options{}); !errors.Is(err, vfs.ErrInvalidOptions) {
 		t.Fatalf("OpenReaderAt(nil) err = %v, want vfs.ErrInvalidOptions", err)
 	}
-	if _, err := OpenReaderAt(bytes.NewReader(nil), -1, nil, 0); !errors.Is(err, vfs.ErrInvalidSize) {
+	if _, err := OpenReaderAt(bytes.NewReader(nil), -1, Options{}); !errors.Is(err, vfs.ErrInvalidSize) {
 		t.Fatalf("OpenReaderAt(size=-1) err = %v, want vfs.ErrInvalidSize", err)
 	}
 	if _, err := OpenReaderAt(
-		bytes.NewReader(make([]byte, 8192)), 8192, []byte("bad"), 0,
+		bytes.NewReader(make([]byte, 8192)), 8192, Options{EncryptionKey: []byte("bad")},
 	); !errors.Is(err, page.ErrInvalidKey) {
 		t.Fatalf("OpenReaderAt(bad key) err = %v, want page.ErrInvalidKey", err)
 	}
 	if _, err := OpenReaderAt(
-		bytes.NewReader(make([]byte, 100)), 100, nil, 0,
+		bytes.NewReader(make([]byte, 100)), 100, Options{},
 	); !errors.Is(err, page.ErrCorruptSuperblock) {
 		t.Fatalf("OpenReaderAt(short) err = %v, want ErrCorruptSuperblock", err)
 	}
@@ -232,12 +232,12 @@ func TestOpenReaderAtAndReadOnlyFSAdapter(t *testing.T) {
 
 	// Size smaller than TotalPages*PageSize must fail.
 	if _, err := OpenReaderAt(
-		bytes.NewReader(rawImage[:page.PageSize]), page.PageSize, key, 0,
+		bytes.NewReader(rawImage[:page.PageSize]), page.PageSize, Options{EncryptionKey: key},
 	); !errors.Is(err, page.ErrCorruptSuperblock) {
 		t.Fatalf("OpenReaderAt truncated TotalPages err = %v, want ErrCorruptSuperblock", err)
 	}
 
-	rp, err := OpenReaderAt(bytes.NewReader(rawImage[:]), int64(len(rawImage)), key, 0)
+	rp, err := OpenReaderAt(bytes.NewReader(rawImage[:]), int64(len(rawImage)), Options{EncryptionKey: key})
 	if err != nil {
 		t.Fatalf("OpenReaderAt: %v", err)
 	}
@@ -295,7 +295,7 @@ func TestOpenReaderAtAndReadOnlyFSAdapter(t *testing.T) {
 	defer func() { _ = ef.Close() }()
 	if ra, ok := ef.(io.ReaderAt); ok {
 		efi, _ := ef.Stat()
-		if _, err := OpenReaderAt(ra, efi.Size(), nil, 0); err == nil {
+		if _, err := OpenReaderAt(ra, efi.Size(), Options{}); err == nil {
 			t.Fatalf("expected error opening non-DB io.ReaderAt")
 		}
 	}

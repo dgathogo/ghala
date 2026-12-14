@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"ghala.dev/internal/btree"
+	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/ftsindex"
-	"ghala.dev/internal/page"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/record"
 )
@@ -77,7 +77,7 @@ func createIndexDDL(st *execState, s *prql.CreateIndexStmt) error {
 	if s.IsText {
 		tbl, ok := st.sctx.WCat.Current().Table(s.Table)
 		if !ok {
-			return fmt.Errorf("%w: table %q", ErrNotFound, s.Table)
+			return fmt.Errorf("%w: table %q", catalog.ErrNotFound, s.Table)
 		}
 		if s.IfNotExists {
 			if _, owner, exists := st.sctx.WCat.Current().TextIndex(s.Name); exists &&
@@ -85,15 +85,7 @@ func createIndexDDL(st *execState, s *prql.CreateIndexStmt) error {
 				return nil
 			}
 		}
-		var (
-			rootID page.ID
-			err    error
-		)
-		if st.sctx.FTSHooks != nil {
-			rootID, err = st.sctx.FTSHooks.CreateTextIndex(st.ctx, st.sctx.RW, tbl, s)
-		} else {
-			rootID, err = createTextIndexBuiltin(st, tbl, s)
-		}
+		rootID, err := createTextIndexBuiltin(st, tbl, s)
 		if err != nil {
 			return err
 		}
@@ -121,7 +113,7 @@ func createIndexDDL(st *execState, s *prql.CreateIndexStmt) error {
 	cat := st.sctx.WCat.Current()
 	tbl, ok := cat.Table(s.Table)
 	if !ok {
-		return fmt.Errorf("%w: table %q", ErrNotFound, s.Table)
+		return fmt.Errorf("%w: table %q", catalog.ErrNotFound, s.Table)
 	}
 	return backfillIndex(st, cat, tbl, idxDef)
 }
@@ -142,11 +134,7 @@ func dropIndexDDL(st *execState, name string, ifExists bool) error {
 		}
 	}
 	if droppedText != nil {
-		if st.sctx.FTSHooks != nil {
-			if err := st.sctx.FTSHooks.DropTextIndex(st.ctx, st.sctx.RW, droppedText); err != nil {
-				return err
-			}
-		} else if err := ftsindex.Drop(st.ctx, st.sctx.RW, droppedText.RootPageID); err != nil {
+		if err := ftsindex.Drop(st.ctx, st.sctx.RW, droppedText.RootPageID); err != nil {
 			return err
 		}
 	}
@@ -177,11 +165,7 @@ func dropTableDDL(st *execState, name string, ifExists bool) error {
 		}
 	}
 	for i := range dropped.TextIndexes {
-		if st.sctx.FTSHooks != nil {
-			if err := st.sctx.FTSHooks.DropTextIndex(st.ctx, st.sctx.RW, &dropped.TextIndexes[i]); err != nil {
-				return err
-			}
-		} else if err := ftsindex.Drop(st.ctx, st.sctx.RW, dropped.TextIndexes[i].RootPageID); err != nil {
+		if err := ftsindex.Drop(st.ctx, st.sctx.RW, dropped.TextIndexes[i].RootPageID); err != nil {
 			return err
 		}
 	}
@@ -274,11 +258,11 @@ func dropColumnDDL(st *execState, tableName, colName string) error {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("%w: column %s.%s", ErrNotFound, tableName, colName)
+		return fmt.Errorf("%w: column %s.%s", catalog.ErrNotFound, tableName, colName)
 	}
 	newTbl, ok := st.sctx.WCat.Current().Table(tableName)
 	if !ok {
-		return fmt.Errorf("%w: table %q", ErrNotFound, tableName)
+		return fmt.Errorf("%w: table %q", catalog.ErrNotFound, tableName)
 	}
 
 	oldSchema := oldTbl.RecordSchema()

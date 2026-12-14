@@ -46,7 +46,7 @@ func addColumnDDL(st *execState, s *prql.AlterTableStmt) error {
 	cat := st.sctx.WCat.Current()
 	tbl, ok := cat.Table(s.Table)
 	if !ok {
-		return fmt.Errorf("%w: table %q", ErrNotFound, s.Table)
+		return fmt.Errorf("%w: table %q", catalog.ErrNotFound, s.Table)
 	}
 
 	targetType, targetTypeName := resolvePRQLColumnType(cat, s.Add)

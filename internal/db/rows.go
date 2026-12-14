@@ -200,14 +200,6 @@ func (r *Rows) ColumnTypes() []exec.ColumnType {
 	return slices.Clone(r.colTypes)
 }
 
-// PRQLColumns returns a copy of the resolved PRQL column metadata.
-func (r *Rows) PRQLColumns() []prql.Column {
-	if r == nil || len(r.prqlCols) == 0 {
-		return nil
-	}
-	return clonePRQLCols(r.prqlCols)
-}
-
 // ColumnTypeInfo returns the type name and nullability of column index.
 func (r *Rows) ColumnTypeInfo(index int) (typeName string, nullable, ok bool) {
 	if r == nil || index < 0 || index >= len(r.colTypes) {

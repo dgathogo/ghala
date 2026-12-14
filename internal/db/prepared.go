@@ -194,7 +194,7 @@ func (ps *PreparedStmt) compileLockedForCatalog(
 	case *prql.InsertStmt, *prql.UpdateStmt, *prql.DeleteStmt:
 		cd, err := stmt.CompileDML(cat, lowered)
 		if err != nil {
-			if errors.Is(err, catalog.ErrNotFound) || errors.Is(err, stmt.ErrNotFound) {
+			if errors.Is(err, catalog.ErrNotFound) {
 				ps.rawFallback = true
 				ps.compiled = nil
 				ps.dml = nil

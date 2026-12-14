@@ -165,16 +165,18 @@ func runVirtualQuery(
 
 func TestProvider_AllNineTablesAndQueries(t *testing.T) {
 	cat := buildRichCatalog(t)
-	tel := telemetry.NewCollector()
-	tel.OnPoolHit()
-	tel.OnPoolHit()
-	tel.RecordTxCommitted()
-
-	prov := informationschema.NewProvider(tel, func(_ context.Context, tableName string) (int64, bool, error) {
-		if tableName == "users" {
-			return 99, true, nil
-		}
-		return 0, false, nil
+	prov := informationschema.NewProvider(informationschema.ProviderConfig{
+		ReadSequence: func(_ context.Context, tableName string) (int64, bool, error) {
+			if tableName == "users" {
+				return 99, true, nil
+			}
+			return 0, false, nil
+		},
+		LiveMetricsReader: func() []telemetry.Metric {
+			return []telemetry.Metric{
+				{Name: "tx_committed_total", Value: 1, Kind: telemetry.KindCounter},
+			}
+		},
 	})
 
 	// 1. information_schema.tables (including live sequence override and view row).
@@ -308,29 +310,29 @@ func TestProvider_AllNineTablesAndQueries(t *testing.T) {
 		}
 	}
 
-	// 9. information_schema.telemetry + nil telemetry.
+	// 9. information_schema.telemetry + nil LiveMetricsReader.
 	telRows := runVirtualQuery(t, cat, prov, `from information_schema.telemetry | select { metric, value }`)
-	snap := tel.Snapshot()
-	if len(telRows) != len(snap) {
-		t.Fatalf("telemetry rows = %d, want %d", len(telRows), len(snap))
+	if len(telRows) != 1 || telRows[0][0].Text() != "tx_committed_total" || telRows[0][1].Int64() != 1 {
+		t.Fatalf("telemetry rows = %+v", telRows)
 	}
 	nilTelRows := runVirtualQuery(
 		t,
 		cat,
-		informationschema.NewProvider(nil, nil),
+		informationschema.NewProvider(informationschema.ProviderConfig{}),
 		`from information_schema.telemetry | select { metric, value }`,
 	)
 	if len(nilTelRows) != 0 {
 		t.Fatalf("nil telemetry rows = %d, want 0", len(nilTelRows))
 	}
 
-	// LiveMetricsReader overrides Collector.Snapshot when set.
-	liveProv := informationschema.NewProvider(nil, nil)
-	liveProv.LiveMetricsReader = func() []telemetry.Metric {
-		return []telemetry.Metric{
-			{Name: "custom_live_metric", Value: 777, Kind: telemetry.KindGauge},
-		}
-	}
+	// Custom LiveMetricsReader.
+	liveProv := informationschema.NewProvider(informationschema.ProviderConfig{
+		LiveMetricsReader: func() []telemetry.Metric {
+			return []telemetry.Metric{
+				{Name: "custom_live_metric", Value: 777, Kind: telemetry.KindGauge},
+			}
+		},
+	})
 	liveRows := runVirtualQuery(t, cat, liveProv, `from information_schema.telemetry | select { metric, value }`)
 	if len(liveRows) != 1 || liveRows[0][0].Text() != "custom_live_metric" || liveRows[0][1].Int64() != 777 {
 		t.Fatalf("LiveMetricsReader rows = %+v", liveRows)
@@ -361,8 +363,7 @@ func TestProvider_BatchingErrorsCancellationAndRace(t *testing.T) {
 		t.Fatalf("Build: %v", err)
 	}
 
-	tel := telemetry.NewCollector()
-	prov := informationschema.NewProvider(tel, nil)
+	prov := informationschema.NewProvider(informationschema.ProviderConfig{})
 
 	// Multi-batch read (> 64 rows).
 	cntRows := runVirtualQuery(t, cat, prov, `from information_schema.tables | aggregate { n = count this }`)
@@ -392,8 +393,10 @@ func TestProvider_BatchingErrorsCancellationAndRace(t *testing.T) {
 	}
 
 	seqBoom := errors.New("seq boom")
-	badProv := informationschema.NewProvider(nil, func(_ context.Context, _ string) (int64, bool, error) {
-		return 0, false, seqBoom
+	badProv := informationschema.NewProvider(informationschema.ProviderConfig{
+		ReadSequence: func(_ context.Context, _ string) (int64, bool, error) {
+			return 0, false, seqBoom
+		},
 	})
 	cur, err := badProv.OpenVirtual(ctx, cat, "information_schema.tables", []uint16{0, 5})
 	if err == nil {
@@ -427,9 +430,6 @@ func TestProvider_BatchingErrorsCancellationAndRace(t *testing.T) {
 		go func(id int) {
 			defer wg.Done()
 			for range 5 {
-				if id%2 == 0 {
-					tel.OnPoolHit()
-				}
 				rows := runVirtualQuery(t, cat, prov, `from information_schema.tables | select { table_name }`)
 				if len(rows) != 75 {
 					t.Errorf("goroutine %d got %d rows, want 75", id, len(rows))
@@ -443,37 +443,37 @@ func TestProvider_BatchingErrorsCancellationAndRace(t *testing.T) {
 
 func TestProvider_StorageStats(t *testing.T) {
 	cat := buildRichCatalog(t)
-	tel := telemetry.NewCollector()
-	prov := informationschema.NewProvider(tel, nil)
-	prov.StorageStatsReader = func(_ context.Context, c *catalog.Catalog) ([]informationschema.StorageObjectStats, error) {
-		if c == nil {
-			return nil, errors.New("nil catalog")
-		}
-		return []informationschema.StorageObjectStats{
-			{
-				ObjectName:     "users",
-				TableName:      "users",
-				Kind:           "table",
-				RootPageID:     4,
-				PageCount:      5,
-				LeafPages:      4,
-				InteriorPages:  1,
-				TreeHeight:     2,
-				ApproxFillPct:  75.5,
-				HasTreeMetrics: true,
-				Bytes:          5 * page.PageSize,
-			},
-			{
-				ObjectName:     "users:toast",
-				TableName:      "users",
-				Kind:           "toast",
-				RootPageID:     0,
-				PageCount:      2,
-				HasTreeMetrics: false,
-				Bytes:          2 * page.PageSize,
-			},
-		}, nil
-	}
+	prov := informationschema.NewProvider(informationschema.ProviderConfig{
+		StorageStatsReader: func(_ context.Context, c *catalog.Catalog) ([]informationschema.StorageObjectStats, error) {
+			if c == nil {
+				return nil, errors.New("nil catalog")
+			}
+			return []informationschema.StorageObjectStats{
+				{
+					ObjectName:     "users",
+					TableName:      "users",
+					Kind:           "table",
+					RootPageID:     4,
+					PageCount:      5,
+					LeafPages:      4,
+					InteriorPages:  1,
+					TreeHeight:     2,
+					ApproxFillPct:  75.5,
+					HasTreeMetrics: true,
+					Bytes:          5 * page.PageSize,
+				},
+				{
+					ObjectName:     "users:toast",
+					TableName:      "users",
+					Kind:           "toast",
+					RootPageID:     0,
+					PageCount:      2,
+					HasTreeMetrics: false,
+					Bytes:          2 * page.PageSize,
+				},
+			}, nil
+		},
+	})
 
 	rows := runVirtualQuery(t, cat, prov, `from information_schema.storage | sort { object_name }`)
 	if len(rows) != 2 {
@@ -495,30 +495,30 @@ func TestProvider_StorageStats(t *testing.T) {
 
 func TestProvider_ActiveReaders(t *testing.T) {
 	cat := buildRichCatalog(t)
-	tel := telemetry.NewCollector()
-	prov := informationschema.NewProvider(tel, nil)
-	prov.ActiveReadersReader = func() []informationschema.ActiveReaderInfo {
-		return []informationschema.ActiveReaderInfo{
-			{
-				ReaderID:                 7,
-				SnapshotLSN:              42,
-				AgeMs:                    150,
-				BlockingCheckpointStage1: true,
-				BlockingWALReset:         true,
-				IsSelf:                   false,
-				Stack:                    "main.leak\n\tmain.go:10",
-			},
-			{
-				ReaderID:                 8,
-				SnapshotLSN:              45,
-				AgeMs:                    0,
-				BlockingCheckpointStage1: false,
-				BlockingWALReset:         true,
-				IsSelf:                   true,
-				Stack:                    "",
-			},
-		}
-	}
+	prov := informationschema.NewProvider(informationschema.ProviderConfig{
+		ActiveReadersReader: func() []informationschema.ActiveReaderInfo {
+			return []informationschema.ActiveReaderInfo{
+				{
+					ReaderID:                 7,
+					SnapshotLSN:              42,
+					AgeMs:                    150,
+					BlockingCheckpointStage1: true,
+					BlockingWALReset:         true,
+					IsSelf:                   false,
+					Stack:                    "main.leak\n\tmain.go:10",
+				},
+				{
+					ReaderID:                 8,
+					SnapshotLSN:              45,
+					AgeMs:                    0,
+					BlockingCheckpointStage1: false,
+					BlockingWALReset:         true,
+					IsSelf:                   true,
+					Stack:                    "",
+				},
+			}
+		},
+	})
 
 	rows := runVirtualQuery(t, cat, prov, `from information_schema.active_readers | sort { reader_id }`)
 	if len(rows) != 2 {
@@ -540,36 +540,36 @@ func TestProvider_ActiveReaders(t *testing.T) {
 
 func TestProvider_SlowQueries(t *testing.T) {
 	cat := buildRichCatalog(t)
-	tel := telemetry.NewCollector()
-	prov := informationschema.NewProvider(tel, nil)
-	prov.SlowQueryReader = func() []informationschema.SlowQueryEntry {
-		return []informationschema.SlowQueryEntry{
-			{
-				TimestampUTC:     "2026-06-01T12:00:00Z",
-				ActiveDurationMs: 120,
-				TotalLifetimeMs:  350,
-				StmtKind:         "query",
-				PlanCacheHit:     true,
-				Rows:             42,
-				PagesRead:        18,
-				PeakWorkMemBytes: 4096,
-				ErrorCode:        "",
-				Query:            "from items | filter id == ?",
-			},
-			{
-				TimestampUTC:     "2026-06-01T12:00:01Z",
-				ActiveDurationMs: 5,
-				TotalLifetimeMs:  5,
-				StmtKind:         "exec",
-				PlanCacheHit:     false,
-				Rows:             0,
-				PagesRead:        1,
-				PeakWorkMemBytes: 0,
-				ErrorCode:        "timeout",
-				Query:            "insert items [{ id = ? }]",
-			},
-		}
-	}
+	prov := informationschema.NewProvider(informationschema.ProviderConfig{
+		SlowQueryReader: func() []informationschema.SlowQueryEntry {
+			return []informationschema.SlowQueryEntry{
+				{
+					TimestampUTC:     "2026-06-01T12:00:00Z",
+					ActiveDurationMs: 120,
+					TotalLifetimeMs:  350,
+					StmtKind:         "query",
+					PlanCacheHit:     true,
+					Rows:             42,
+					PagesRead:        18,
+					PeakWorkMemBytes: 4096,
+					ErrorCode:        "",
+					Query:            "from items | filter id == ?",
+				},
+				{
+					TimestampUTC:     "2026-06-01T12:00:01Z",
+					ActiveDurationMs: 5,
+					TotalLifetimeMs:  5,
+					StmtKind:         "exec",
+					PlanCacheHit:     false,
+					Rows:             0,
+					PagesRead:        1,
+					PeakWorkMemBytes: 0,
+					ErrorCode:        "timeout",
+					Query:            "insert items [{ id = ? }]",
+				},
+			}
+		},
+	})
 
 	rows := runVirtualQuery(t, cat, prov, `from information_schema.slow_queries | sort { timestamp_utc }`)
 	if len(rows) != 2 {

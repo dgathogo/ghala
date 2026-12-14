@@ -208,8 +208,8 @@ func TestTraceHooks_VacuumErrorBalancedAndZeroClockActiveDuration(t *testing.T) 
 	}
 
 	// Force Vacuum to fail after beginLifecycleTrace via a non-empty directory at .vacuum-build.
-	buildDir := e.Pager().DBPath() + ".vacuum-build"
-	if err := e.Pager().FS().MkdirAll(buildDir + "/sub"); err != nil {
+	buildDir := e.PagerForTest().DBPath() + ".vacuum-build"
+	if err := e.PagerForTest().FS().MkdirAll(buildDir + "/sub"); err != nil {
 		t.Fatalf("MkdirAll: %v", err)
 	}
 	if err := e.Vacuum(ctx); err == nil {

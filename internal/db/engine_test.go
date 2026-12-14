@@ -685,8 +685,8 @@ func TestEngine_RowsScanViewVerifyReadOnlySessionAndPlanCacheIsolation(t *testin
 	ctx := t.Context()
 	eng := openTestEngine(t, db.Options{BusyTimeout: 25 * time.Millisecond})
 
-	if eng.Pager() == nil {
-		t.Fatalf("eng.Pager() == nil")
+	if eng.PagerForTest() == nil {
+		t.Fatalf("eng.PagerForTest() == nil")
 	}
 	if err := eng.Vacuum(ctx); err != nil {
 		t.Fatalf("eng.Vacuum err = %v, want nil", err)
@@ -729,9 +729,9 @@ insert all_types [
 		}
 		defer func() { _ = rows.Close() }()
 
-		if len(rows.ColumnTypes()) != 6 || len(rows.PRQLColumns()) != 6 {
+		if len(rows.ColumnTypes()) != 6 || len(rows.PRQLColumnsRef()) != 6 {
 			t.Fatalf("unexpected metadata lengths: types=%d prql=%d",
-				len(rows.ColumnTypes()), len(rows.PRQLColumns()))
+				len(rows.ColumnTypes()), len(rows.PRQLColumnsRef()))
 		}
 
 		// Row 1: typed pointers + Row + RawRow.

@@ -448,17 +448,8 @@ func openExclusiveCreate(fsys vfs.FS, filePath string, lock vfs.LockMode, allowC
 	return nil, false, err
 }
 
-// OpenReaderAt opens a read-only Pager backed by r with known size and zero WAL.
-func OpenReaderAt(r io.ReaderAt, size int64, encryptionKey []byte, cacheSizeBytes int64) (*Pager, error) {
-	return OpenReaderAtWithOptions(r, size, Options{
-		ReadOnly:       true,
-		EncryptionKey:  encryptionKey,
-		CacheSizeBytes: cacheSizeBytes,
-	})
-}
-
-// OpenReaderAtWithOptions opens a read-only Pager backed by r with caller-supplied pager Options.
-func OpenReaderAtWithOptions(r io.ReaderAt, size int64, opts Options) (*Pager, error) {
+// OpenReaderAt opens a read-only Pager backed by r with caller-supplied pager Options.
+func OpenReaderAt(r io.ReaderAt, size int64, opts Options) (*Pager, error) {
 	dbFile, err := vfs.NewReaderAtFile(r, size)
 	if err != nil {
 		return nil, err

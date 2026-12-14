@@ -7,25 +7,16 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/ftsindex"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/record"
 )
 
-// IndexVerifierFunc validates an auxiliary index tree (such as FTS) rooted at root
-// and returns all page IDs belonging to it.
-type IndexVerifierFunc func(
-	ctx context.Context,
-	tx pager.PageReader,
-	root page.ID,
-	maxValueBytes uint32,
-) ([]page.ID, error)
-
 // VerifyOptions configures structural database verification.
 type VerifyOptions struct {
-	MaxValueBytes     uint32
-	TextIndexVerifier IndexVerifierFunc
-	Tx                pager.PageReader
+	MaxValueBytes uint32
+	Tx            pager.PageReader
 }
 
 // VerifyReport summarizes page accounting and verified structures from VerifyDatabase.
@@ -83,7 +74,7 @@ func VerifyDatabase(
 		return VerifyReport{}, fmt.Errorf("%w: nil transaction", ErrTxState)
 	}
 
-	return verifyWithTx(ctx, p, tx, cat, maxValBytes, opts.TextIndexVerifier)
+	return verifyWithTx(ctx, p, tx, cat, maxValBytes)
 }
 
 func isNilPageReader(tx pager.PageReader) bool {
@@ -160,7 +151,6 @@ func verifyWithTx(
 	tx pager.PageReader,
 	cat *catalog.Catalog,
 	maxValBytes uint32,
-	textVerifier IndexVerifierFunc,
 ) (VerifyReport, error) {
 	if err := ctx.Err(); err != nil {
 		return VerifyReport{}, err
@@ -215,7 +205,7 @@ func verifyWithTx(
 	}
 
 	for _, tbl := range cat.Tables() {
-		if err := verifyTable(ctx, tx, acc, tbl, maxValBytes, textVerifier, &report); err != nil {
+		if err := verifyTable(ctx, tx, acc, tbl, maxValBytes, &report); err != nil {
 			return report, err
 		}
 	}
@@ -232,7 +222,6 @@ func verifyTable(
 	acc *pageAccountant,
 	tbl *catalog.TableDef,
 	maxValBytes uint32,
-	textVerifier IndexVerifierFunc,
 	report *VerifyReport,
 ) error {
 	if err := ctx.Err(); err != nil {
@@ -275,10 +264,7 @@ func verifyTable(
 	}
 
 	for _, tidx := range tbl.TextIndexes {
-		if textVerifier == nil {
-			return fmt.Errorf("%w: text index %q requires TextIndexVerifier", ErrInvalidArgument, tidx.Name)
-		}
-		tidxIDs, err := textVerifier(ctx, tx, tidx.RootPageID, maxValBytes)
+		tidxIDs, _, err := ftsindex.Verify(ctx, tx, tidx.RootPageID)
 		if err != nil {
 			return NormalizeError(err)
 		}

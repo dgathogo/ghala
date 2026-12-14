@@ -154,7 +154,7 @@ func compileInsertDML(cat *catalog.Catalog, s *prql.InsertStmt) (*compiledInsert
 		if _, isView := cat.View(s.Table); isView {
 			return nil, fmt.Errorf("%w: cannot insert into view %q", ErrInvalidArgument, s.Table)
 		}
-		return nil, fmt.Errorf("%w: table %q", ErrNotFound, s.Table)
+		return nil, fmt.Errorf("%w: table %q", catalog.ErrNotFound, s.Table)
 	}
 	tablePRQL := tablePRQLColumns(cat, tbl)
 	ci := &compiledInsert{}

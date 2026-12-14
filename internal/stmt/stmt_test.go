@@ -12,6 +12,7 @@ import (
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/exec"
+	"ghala.dev/internal/ftsindex"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
@@ -723,68 +724,6 @@ func TestConcurrentReadTxSnapshotIsolationRace(t *testing.T) {
 
 var _ = page.PageSize
 
-type mockFTSHooks struct {
-	inserts      int
-	updates      int
-	deletes      int
-	flushes      int
-	drops        int
-	insertedKeys []int64
-	updatedKeys  []int64
-	deletedKeys  []int64
-	flushFn      func() error
-}
-
-func (m *mockFTSHooks) OnInsert(_ context.Context, _ *catalog.TableDef, rk int64, _ []record.Value) error {
-	m.inserts++
-	m.insertedKeys = append(m.insertedKeys, rk)
-	return nil
-}
-
-func (m *mockFTSHooks) OnUpdate(_ context.Context, _ *catalog.TableDef, rk int64, _, _ []record.Value) error {
-	m.updates++
-	m.updatedKeys = append(m.updatedKeys, rk)
-	return nil
-}
-
-func (m *mockFTSHooks) OnDelete(_ context.Context, _ *catalog.TableDef, rk int64, _ []record.Value) error {
-	m.deletes++
-	m.deletedKeys = append(m.deletedKeys, rk)
-	return nil
-}
-
-func (m *mockFTSHooks) Flush(_ context.Context, _ pager.PageReadWriter) error {
-	m.flushes++
-	if m.flushFn != nil {
-		return m.flushFn()
-	}
-	return nil
-}
-
-func (m *mockFTSHooks) CreateTextIndex(
-	ctx context.Context,
-	rw pager.PageReadWriter,
-	_ *catalog.TableDef,
-	_ *prql.CreateIndexStmt,
-) (page.ID, error) {
-	w, err := rw.AllocPage(ctx, page.KindFTSManifest)
-	if err != nil {
-		return 0, err
-	}
-	id := w.ID()
-	w.Release()
-	return id, nil
-}
-
-func (m *mockFTSHooks) DropTextIndex(
-	ctx context.Context,
-	rw pager.PageReadWriter,
-	tidx *catalog.TextIndexDef,
-) error {
-	m.drops++
-	return rw.FreePage(ctx, tidx.RootPageID)
-}
-
 func TestIncludeOverflowDDLTypesEnumsViewsAndExprIndex(t *testing.T) {
 	h := newHarness(t)
 	h.execScript(`
@@ -884,22 +823,16 @@ func TestIncludeOverflowDDLTypesEnumsViewsAndExprIndex(t *testing.T) {
 	}
 }
 
-func TestJoinUpdateDeleteAndFTSHooksAndErrorPaths(t *testing.T) {
+func TestJoinUpdateDeleteAndFTSErrorPaths(t *testing.T) {
 	h := newHarness(t)
-	hooks := &mockFTSHooks{}
 
 	h.execScript(`
 		create table parents { id = int primary_key, keep = bool not_null };
 		create table children { cid = int primary_key, pid = int not_null, title = text not_null };
-		create text index fts_children on children { title };
+		create text index fts_children on children { title } tokenizer:words;
 		insert parents [ { id = 1, keep = false }, { id = 2, keep = true } ];
 		insert children [ { cid = 10, pid = 1, title = "drop me" }, { cid = 20, pid = 2, title = "keep me" } ];
-	`, func(s *stmt.StmtContext) {
-		s.FTSHooks = hooks
-	})
-	if hooks.inserts != 4 || hooks.flushes < 2 {
-		t.Fatalf("expected FTSHooks insert & flush calls, got %+v", hooks)
-	}
+	`)
 
 	// Update + Delete via Join on PK table.
 	h.execScript(`
@@ -911,33 +844,51 @@ func TestJoinUpdateDeleteAndFTSHooksAndErrorPaths(t *testing.T) {
 		| join parents (children.pid == parents.id)
 		| filter parents.keep == false
 		| delete;
-	`, func(s *stmt.StmtContext) {
-		s.FTSHooks = hooks
-	})
-	if hooks.updates != 1 || hooks.deletes != 1 {
-		t.Fatalf("expected FTSHooks update=1 delete=1, got %+v", hooks)
-	}
+	`)
 
 	rows := h.query(`from children | select { cid, title }`)
 	if len(rows) != 1 || rows[0][0].Int64() != 20 || rows[0][1].Text() != "kept!" {
 		t.Fatalf("children after join update/delete = %+v", rows)
 	}
+	tidx, _, ok := h.mgr.Latest().TextIndex("fts_children")
+	if !ok {
+		t.Fatal("fts_children not registered")
+	}
+	if rtx, rerr := h.p.BeginRead(); rerr != nil {
+		t.Fatalf("BeginRead: %v", rerr)
+	} else {
+		if _, _, verr := ftsindex.Verify(t.Context(), rtx, tidx.RootPageID); verr != nil {
+			_ = rtx.Close()
+			t.Fatalf("ftsindex.Verify: %v", verr)
+		}
+		if hits := collectFTSRowKeys(t, rtx, tidx.RootPageID, "drop"); len(hits) != 0 {
+			_ = rtx.Close()
+			t.Fatalf("deleted child still indexed: %v", hits)
+		}
+		if hits := collectFTSRowKeys(t, rtx, tidx.RootPageID, "kept"); len(hits) != 1 || hits[0] != 20 {
+			_ = rtx.Close()
+			t.Fatalf("updated child FTS hits = %v, want [20]", hits)
+		}
+		_ = rtx.Close()
+	}
 
-	// Flush error in FTSHooks must roll back DML via auto-savepoint.
+	// DML failure mid-statement must roll back earlier rows and staged FTS deltas via auto-savepoint.
 	err := h.p.Update(t.Context(), func(rw pager.PageReadWriter) error {
 		wcat, err := h.mgr.BeginWrite(t.Context(), rw)
 		if err != nil {
 			return err
 		}
-		failingHooks := &mockFTSHooks{flushFn: func() error { return errors.New("fts flush failed") }}
-		sctx := &stmt.StmtContext{RW: rw, WCat: wcat, FTSHooks: failingHooks, Now: h.now}
-		stmts, err := prql.Compile(`insert children [ { cid = 30, pid = 2, title = "rolled back" } ]`, wcat.Current())
+		sctx := &stmt.StmtContext{RW: rw, WCat: wcat, Now: h.now}
+		stmts, err := prql.Compile(
+			`insert children [ { cid = 30, pid = 2, title = "rolled back" }, { cid = 20, pid = 2, title = "dup" } ]`,
+			wcat.Current(),
+		)
 		if err != nil {
 			return err
 		}
 		_, _, err = stmt.ExecuteDML(t.Context(), sctx, stmts[0])
 		if err == nil {
-			t.Fatal("expected flush error")
+			t.Fatal("expected duplicate key error")
 		}
 
 		// Verify CreateIndex on populated table and AlterTable ADD succeed cleanly.
@@ -967,17 +918,12 @@ func TestJoinUpdateDeleteAndFTSHooksAndErrorPaths(t *testing.T) {
 		t.Fatalf("rolled back insert leaked: got %d rows", len(rowsAfter))
 	}
 
-	// Drop text index and table via FTSHooks.
+	// Drop text index and table.
 	h.execScript(`
 		drop index fts_children;
 		drop table children;
 		drop table parents;
-	`, func(s *stmt.StmtContext) {
-		s.FTSHooks = hooks
-	})
-	if hooks.drops != 1 {
-		t.Fatalf("expected 1 FTS drop, got %d", hooks.drops)
-	}
+	`)
 
 	// Validate returningOp metadata & error paths.
 	if _, _, err := stmt.ExecuteDML(t.Context(), nil, nil); !errors.Is(err, stmt.ErrInvalidArgument) {
@@ -1136,7 +1082,7 @@ func TestStmtCoverageAndBatchEdgeCases(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if _, _, err := stmt.ExecuteDML(t.Context(), sctx, badNull[0]); !errors.Is(err, stmt.ErrNullConstraint) {
+		if _, _, err := stmt.ExecuteDML(t.Context(), sctx, badNull[0]); !errors.Is(err, record.ErrNullConstraint) {
 			t.Fatalf("null constraint err = %v", err)
 		}
 
@@ -1348,6 +1294,7 @@ func TestReturningMultiBatchAndFTSPKMove(t *testing.T) {
 	h.execScript(`
 create table big_t { id = int primary_key, note = text };
 create table fts_pk { id = int primary_key, body = text };
+create text index fts_pk_idx on fts_pk { body } tokenizer:words;
 insert fts_pk [ { id = 1, body = "alpha" } ];
 `)
 
@@ -1477,14 +1424,28 @@ insert fts_pk [ { id = 1, body = "alpha" } ];
 		t.Fatalf("multi-batch returning failed: %v", err)
 	}
 
-	// Updating ClusteredPK must emit FTSHooks OnDelete(oldRK) + OnInsert(newRK), not OnUpdate.
-	hooks := &mockFTSHooks{}
-	h.execScript(`from fts_pk | filter id == 1 | update { id = 42, body = "beta" }`, func(s *stmt.StmtContext) {
-		s.FTSHooks = hooks
-	})
-	if hooks.updates != 0 || len(hooks.deletedKeys) != 1 || hooks.deletedKeys[0] != 1 ||
-		len(hooks.insertedKeys) != 1 || hooks.insertedKeys[0] != 42 {
-		t.Fatalf("FTSHooks PK move mismatch: %+v", hooks)
+	// Updating ClusteredPK must delete oldRK from FTS and insert newRK.
+	h.execScript(`from fts_pk | filter id == 1 | update { id = 42, body = "beta" }`)
+	pkTidx, _, ok := h.mgr.Latest().TextIndex("fts_pk_idx")
+	if !ok {
+		t.Fatal("fts_pk_idx not registered")
+	}
+	if rtx, rerr := h.p.BeginRead(); rerr != nil {
+		t.Fatalf("BeginRead: %v", rerr)
+	} else {
+		if _, _, verr := ftsindex.Verify(t.Context(), rtx, pkTidx.RootPageID); verr != nil {
+			_ = rtx.Close()
+			t.Fatalf("ftsindex.Verify(fts_pk_idx): %v", verr)
+		}
+		if hits := collectFTSRowKeys(t, rtx, pkTidx.RootPageID, "alpha"); len(hits) != 0 {
+			_ = rtx.Close()
+			t.Fatalf("old PK FTS term still present: %v", hits)
+		}
+		if hits := collectFTSRowKeys(t, rtx, pkTidx.RootPageID, "beta"); len(hits) != 1 || hits[0] != 42 {
+			_ = rtx.Close()
+			t.Fatalf("moved PK FTS hits = %v, want [42]", hits)
+		}
+		_ = rtx.Close()
 	}
 }
 
@@ -1610,7 +1571,6 @@ insert pk_upsert [ { id = 99, code = "c1", v = 15 } ] on conflict code do update
 
 func TestCoverageBranchesAndTemporalTypes(t *testing.T) {
 	h := newHarness(t)
-	hooks := &mockFTSHooks{}
 	h.execScript(`
 create enum Color { red = 1, blue = 2 };
 create type Box = { note = text, sz = int };
@@ -1634,9 +1594,7 @@ drop table if exists t_missing;
 drop index if exists idx_missing;
 drop enum if exists e_missing;
 drop type if exists ty_missing;
-`, func(s *stmt.StmtContext) {
-		s.FTSHooks = hooks
-	})
+`)
 
 	bigText := strings.Repeat("Z", 2600)
 	h.execScript(fmt.Sprintf(`
@@ -1645,9 +1603,7 @@ insert items_cov [
 ] | returning { id, c, tm, u, box.sz };
 from items_cov | filter id == 1 | update { box.sz = 8, big = f"{big}_u" } | returning { id, sum = id + box.sz, neg = -box.sz, is_n = (big == null), c_is = (case [ c == Color.red => 1, true => 2 ]), raw = x"aa", tup = { id, tm }, fmt_s = f"{tm}" };
 from items_cov | select { id, big, box } | delete | returning { id, big };
-`, bigText, bigText), func(s *stmt.StmtContext) {
-		s.FTSHooks = hooks
-	})
+`, bigText, bigText))
 
 	// Drop column with TOASTed values & index on dropped column, plus DDL/DML error paths.
 	h.execScript(`
@@ -1764,9 +1720,7 @@ from nested_comp | delete;
 drop table nested_comp;
 drop type Outer;
 drop type Inner;
-`, func(s *stmt.StmtContext) {
-		s.FTSHooks = hooks
-	})
+`)
 
 	// Positional pipeline insert fallback + validation error paths in ExecuteDML/ExecuteDDL.
 	h.execScript(`

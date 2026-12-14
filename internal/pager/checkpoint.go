@@ -88,7 +88,7 @@ func (p *Pager) Checkpoint(ctx context.Context, mode CheckpointMode) (Checkpoint
 	result.WALSizeBytes = p.walSizeBytes.Load()
 	p.stateMu.RUnlock()
 
-	safeLSN, flushed, sync1Dur, err := p.runCheckpointStage1WithSync(ctx)
+	safeLSN, flushed, sync1Dur, err := p.runCheckpointStage1(ctx)
 	result.SafeCommitLSN = safeLSN
 	result.PagesCheckpointed += flushed
 	result.SyncDuration += sync1Dur
@@ -147,7 +147,7 @@ func (p *Pager) Checkpoint(ctx context.Context, mode CheckpointMode) (Checkpoint
 			(readers == 0 || (p.readerHead != nil && p.readerHead.snapshotLSN > baseCkpt))
 		if needCatchUp {
 			p.stateMu.Unlock()
-			sLSN, catchFlushed, catchSyncDur, err := p.runCheckpointStage1WithSync(ctx)
+			sLSN, catchFlushed, catchSyncDur, err := p.runCheckpointStage1(ctx)
 			result.PagesCheckpointed += catchFlushed
 			result.SyncDuration += catchSyncDur
 			result.WALSizeBytes = p.walSizeBytes.Load()
@@ -185,7 +185,7 @@ func (p *Pager) Checkpoint(ctx context.Context, mode CheckpointMode) (Checkpoint
 	}
 
 	preResetWAL := p.walSizeBytes.Load()
-	newGen, walReset, resetLSN, sync2Dur, err := p.executeStage2ResetWithSync(ctx)
+	newGen, walReset, resetLSN, sync2Dur, err := p.executeStage2Reset(ctx)
 	<-p.writeSem
 	result.SyncDuration += sync2Dur
 	if err != nil {
@@ -205,12 +205,7 @@ func (p *Pager) Checkpoint(ctx context.Context, mode CheckpointMode) (Checkpoint
 	return result, nil
 }
 
-func (p *Pager) runCheckpointStage1(ctx context.Context) (uint64, uint32, error) {
-	safeLSN, flushed, _, err := p.runCheckpointStage1WithSync(ctx)
-	return safeLSN, flushed, err
-}
-
-func (p *Pager) runCheckpointStage1WithSync(ctx context.Context) (uint64, uint32, time.Duration, error) {
+func (p *Pager) runCheckpointStage1(ctx context.Context) (uint64, uint32, time.Duration, error) {
 	if trace.IsEnabled() {
 		defer trace.StartRegion(traceCtx(ctx), "ghala.checkpoint_stage1").End()
 	}
@@ -373,14 +368,9 @@ func (p *Pager) runCheckpointStage1WithSync(ctx context.Context) (uint64, uint32
 	return safeLSN, uint32(len(dirtyPages)), totalSync, nil
 }
 
-func (p *Pager) executeStage2Reset(ctx context.Context) (uint64, bool, uint64, error) {
-	newGen, walReset, resetLSN, _, err := p.executeStage2ResetWithSync(ctx)
-	return newGen, walReset, resetLSN, err
-}
-
-// executeStage2ResetWithSync performs the Page-0-before-WALHeader WAL generation reset.
+// executeStage2Reset performs the Page-0-before-WALHeader WAL generation reset.
 // Caller must hold ckptSem and writeSem with activeReaders == 0 and baseCheckpointLSN == latestCommittedLSN.
-func (p *Pager) executeStage2ResetWithSync(ctx context.Context) (uint64, bool, uint64, time.Duration, error) {
+func (p *Pager) executeStage2Reset(ctx context.Context) (uint64, bool, uint64, time.Duration, error) {
 	if trace.IsEnabled() {
 		defer trace.StartRegion(traceCtx(ctx), "ghala.checkpoint_stage2").End()
 	}
@@ -499,15 +489,6 @@ func (p *Pager) executeStage2ResetWithSync(ctx context.Context) (uint64, bool, u
 	p.stateMu.Unlock()
 
 	return newGen, true, resetLSN, syncDur, nil
-}
-
-func (p *Pager) runCheckpointStage2(ctx context.Context) (uint64, error) {
-	if err := acquireSem(ctx, p.writeSem); err != nil {
-		return 0, err
-	}
-	defer func() { <-p.writeSem }()
-	newGen, _, _, err := p.executeStage2Reset(ctx)
-	return newGen, err
 }
 
 func (p *Pager) checkWALAppendLimit(nextOffset int64) error {
@@ -651,7 +632,7 @@ func (p *Pager) enforceMaxWALSize(ctx context.Context) error {
 		return nil
 	}
 
-	safeLSN, _, err := p.runCheckpointStage1(ctx)
+	safeLSN, _, _, err := p.runCheckpointStage1(ctx)
 	if err != nil {
 		return err
 	}
@@ -706,7 +687,7 @@ func (p *Pager) enforceMaxWALSize(ctx context.Context) error {
 	p.stateMu.RUnlock()
 
 	if baseCkpt < latestCommitted {
-		sLSN, _, err := p.runCheckpointStage1(ctx)
+		sLSN, _, _, err := p.runCheckpointStage1(ctx)
 		if err != nil {
 			return err
 		}
@@ -732,7 +713,7 @@ func (p *Pager) enforceMaxWALSize(ctx context.Context) error {
 	}
 	p.stateMu.RUnlock()
 
-	_, walReset, _, err = p.executeStage2Reset(ctx)
+	_, walReset, _, _, err = p.executeStage2Reset(ctx)
 	return err
 }
 
@@ -823,7 +804,7 @@ func (p *Pager) runAutoCheckpointStep() {
 
 	advanced := false
 	if canStage1 {
-		safeLSN, _, err := p.runCheckpointStage1(p.bgCtx)
+		safeLSN, _, _, err := p.runCheckpointStage1(p.bgCtx)
 		if err != nil {
 			if p.bgCtx.Err() == nil && !errors.Is(err, ErrClosed) {
 				p.backgroundErrors.Add(1)
@@ -873,7 +854,7 @@ func (p *Pager) tryAutoStage2LockedCkptAndWrite(prevBase uint64, advanced *bool)
 	p.stateMu.RUnlock()
 
 	if baseCkpt < latestCommitted {
-		sLSN, _, err := p.runCheckpointStage1(p.bgCtx)
+		sLSN, _, _, err := p.runCheckpointStage1(p.bgCtx)
 		if err != nil {
 			if p.bgCtx.Err() == nil && !errors.Is(err, ErrClosed) {
 				p.backgroundErrors.Add(1)
@@ -901,7 +882,7 @@ func (p *Pager) tryAutoStage2LockedCkptAndWrite(prevBase uint64, advanced *bool)
 		return false
 	}
 
-	_, walReset, _, err := p.executeStage2Reset(p.bgCtx)
+	_, walReset, _, _, err := p.executeStage2Reset(p.bgCtx)
 	if err != nil {
 		if p.bgCtx.Err() == nil && !errors.Is(err, ErrClosed) {
 			p.backgroundErrors.Add(1)

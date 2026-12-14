@@ -14,7 +14,6 @@ import (
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/exec"
-	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/record"
@@ -34,8 +33,6 @@ var (
 	ErrCheckViolation      = fmt.Errorf("%w: check constraint failed", ErrConstraintViolation)
 	ErrForeignKeyViolation = fmt.Errorf("%w: foreign key constraint failed", ErrConstraintViolation)
 	ErrUniqueViolation     = fmt.Errorf("%w: %w", ErrConstraintViolation, btree.ErrDuplicateKey)
-	ErrNullConstraint      = record.ErrNullConstraint
-	ErrNotFound            = catalog.ErrNotFound
 )
 
 var stmtSavepointSeq atomic.Uint64
@@ -45,21 +42,6 @@ var stmtSavepointSeq atomic.Uint64
 type ExecResult struct {
 	RowsAffected int64
 	LastInsertID int64
-}
-
-// FTSHooks provides optional full-text index maintenance callbacks for DML/DDL.
-type FTSHooks interface {
-	OnInsert(ctx context.Context, tbl *catalog.TableDef, rowKey int64, vals []record.Value) error
-	OnUpdate(ctx context.Context, tbl *catalog.TableDef, rowKey int64, oldVals, newVals []record.Value) error
-	OnDelete(ctx context.Context, tbl *catalog.TableDef, rowKey int64, oldVals []record.Value) error
-	Flush(ctx context.Context, rw pager.PageReadWriter) error
-	CreateTextIndex(
-		ctx context.Context,
-		rw pager.PageReadWriter,
-		tbl *catalog.TableDef,
-		stmt *prql.CreateIndexStmt,
-	) (page.ID, error)
-	DropTextIndex(ctx context.Context, rw pager.PageReadWriter, tidx *catalog.TextIndexDef) error
 }
 
 // StmtContext carries transactional storage, catalog, memory, parameter, VFS,
@@ -75,7 +57,6 @@ type StmtContext struct {
 	FS            vfs.FS
 	Now           time.Time
 	MaxValueBytes uint32
-	FTSHooks      FTSHooks
 	Checks        *CheckCache
 }
 
@@ -231,15 +212,7 @@ func executeDMLWithFn(
 			}
 			return derr
 		}
-		if st.sctx.FTSHooks != nil {
-			if ferr := st.sctx.FTSHooks.Flush(st.ctx, st.sctx.RW); ferr != nil {
-				if op != nil {
-					_ = op.Close()
-					op = nil
-				}
-				return ferr
-			}
-		} else if st.fts != nil {
+		if st.fts != nil {
 			if ferr := st.fts.flush(st.ctx, st.sctx.RW); ferr != nil {
 				if op != nil {
 					_ = op.Close()

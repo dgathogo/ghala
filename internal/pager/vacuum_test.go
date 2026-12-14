@@ -514,7 +514,7 @@ func TestVacuumReplaceConcurrentReadersBackupAndStatsRace(t *testing.T) {
 					errCount.Add(1)
 				}
 				bkp := fmt.Sprintf("bkp-%d-%d.db", worker, i%2)
-				if err := p.Backup(ctx, bkp); err != nil {
+				if err := p.BackupTo(ctx, nil, bkp); err != nil {
 					errCount.Add(1)
 				}
 			}
@@ -919,7 +919,7 @@ func TestVacuumValidationErrorsAndOSFSLockPreserved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Stat: %v", err)
 	}
-	raP, err := pager.OpenReaderAt(raw, info.Size(), key, 0)
+	raP, err := pager.OpenReaderAt(raw, info.Size(), pager.Options{EncryptionKey: key})
 	if err != nil {
 		t.Fatalf("OpenReaderAt: %v", err)
 	}

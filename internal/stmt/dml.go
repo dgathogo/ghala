@@ -37,7 +37,7 @@ func executeInsertWithPlan(
 		if _, isView := cat.View(s.Table); isView {
 			return nil, ExecResult{}, fmt.Errorf("%w: cannot insert into view %q", ErrInvalidArgument, s.Table)
 		}
-		return nil, ExecResult{}, fmt.Errorf("%w: table %q", ErrNotFound, s.Table)
+		return nil, ExecResult{}, fmt.Errorf("%w: table %q", catalog.ErrNotFound, s.Table)
 	}
 	tablePRQL := tablePRQLColumns(cat, tbl)
 
@@ -412,7 +412,7 @@ func insertOneRowWithPlan(
 	if tbl.ClusteredPK {
 		_, pkIdx, ok := tbl.Column(tbl.PKColumns[0])
 		if !ok {
-			return fmt.Errorf("%w: clustered PK column not found on %q", ErrNotFound, tbl.Name)
+			return fmt.Errorf("%w: clustered PK column not found on %q", catalog.ErrNotFound, tbl.Name)
 		}
 		if plainVals[pkIdx].IsNull() {
 			return fmt.Errorf("%w: primary key %s.%s", ErrNotNullViolation, tbl.Name, tbl.PKColumns[0])
@@ -891,7 +891,7 @@ func applyRowUpdate(
 	if tbl.ClusteredPK {
 		_, pkIdx, ok := tbl.Column(tbl.PKColumns[0])
 		if !ok {
-			return 0, fmt.Errorf("%w: clustered PK column not found on %q", ErrNotFound, tbl.Name)
+			return 0, fmt.Errorf("%w: clustered PK column not found on %q", catalog.ErrNotFound, tbl.Name)
 		}
 		if newVals[pkIdx].IsNull() {
 			return 0, fmt.Errorf("%w: primary key %s.%s", ErrNotNullViolation, tbl.Name, tbl.PKColumns[0])
@@ -993,7 +993,7 @@ func applyRowUpdate(
 			return 0, err
 		}
 		if newRowKey != oldRowKey {
-			if err := st.ftsOnDelete(tbl, oldRowKey, oldFull); err != nil {
+			if err := st.ftsOnDelete(tbl, oldRowKey); err != nil {
 				return 0, err
 			}
 			if err := st.ftsOnInsert(tbl, newRowKey, newFull); err != nil {
@@ -1175,17 +1175,7 @@ func deleteOneTableRow(
 		return false, err
 	}
 
-	var (
-		needFTSDelete bool
-		oldFull       []record.Value
-	)
-	if st.ftsActive(tbl) {
-		needFTSDelete = true
-		oldFull, err = st.detoastForFTS(tbl, oldRawVals)
-		if err != nil {
-			return false, err
-		}
-	}
+	needFTSDelete := st.ftsActive(tbl)
 
 	for i := range tbl.Indexes {
 		idx := &tbl.Indexes[i]
@@ -1215,7 +1205,7 @@ func deleteOneTableRow(
 		return false, err
 	}
 	if needFTSDelete {
-		if err := st.ftsOnDelete(tbl, rowKey, oldFull); err != nil {
+		if err := st.ftsOnDelete(tbl, rowKey); err != nil {
 			return false, err
 		}
 	}
@@ -1446,7 +1436,7 @@ func resolvePointLookup(st *execState, tbl *catalog.TableDef, pl *dmlPointLookup
 	}
 
 	if pl.uniqueIdxPos < 0 || pl.uniqueIdxPos >= len(tbl.Indexes) {
-		return 0, false, fmt.Errorf("%w: unique index slot %d out of range", ErrNotFound, pl.uniqueIdxPos)
+		return 0, false, fmt.Errorf("%w: unique index slot %d out of range", catalog.ErrNotFound, pl.uniqueIdxPos)
 	}
 	var keyBuf [64]byte
 	kBytes, err := record.EncodeKey(keyBuf[:0], []record.KeyColumnSpec{{Type: pl.recType}}, []record.Value{keyVal})
@@ -1767,7 +1757,12 @@ func resolveRowKeyFromPipelineRow(
 		pkName := tbl.PKColumns[0]
 		_, pkTableIdx, ok := tbl.Column(pkName)
 		if !ok {
-			return 0, false, fmt.Errorf("%w: clustered PK column %q not found on %q", ErrNotFound, pkName, tbl.Name)
+			return 0, false, fmt.Errorf(
+				"%w: clustered PK column %q not found on %q",
+				catalog.ErrNotFound,
+				pkName,
+				tbl.Name,
+			)
 		}
 		ci := findTargetPipelineColIdx(tbl, targetAlias, pipeCols, origins, pkTableIdx, pkName)
 		if ci < 0 || ci >= len(row) {
@@ -1792,7 +1787,12 @@ func resolveRowKeyFromPipelineRow(
 			}
 			colDef, tableColIdx, ok := tbl.Column(colName)
 			if !ok {
-				return 0, false, fmt.Errorf("%w: primary key column %q not found on %q", ErrNotFound, colName, tbl.Name)
+				return 0, false, fmt.Errorf(
+					"%w: primary key column %q not found on %q",
+					catalog.ErrNotFound,
+					colName,
+					tbl.Name,
+				)
 			}
 			ci := findTargetPipelineColIdx(tbl, targetAlias, pipeCols, origins, tableColIdx, colName)
 			if ci < 0 || ci >= len(row) {
@@ -1845,7 +1845,7 @@ func resolvePipelineTargetTable(cat *catalog.Catalog, p *prql.Pipeline) (*catalo
 		if _, isView := cat.View(cur.Source); isView {
 			return nil, "", fmt.Errorf("%w: view %q is not updatable", ErrInvalidArgument, cur.Source)
 		}
-		return nil, "", fmt.Errorf("%w: table %q", ErrNotFound, cur.Source)
+		return nil, "", fmt.Errorf("%w: table %q", catalog.ErrNotFound, cur.Source)
 	}
 	return tbl, cur.SourceAlias, nil
 }

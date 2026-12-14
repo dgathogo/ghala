@@ -14,12 +14,6 @@ import (
 	"ghala.dev/internal/vfs"
 )
 
-// Backup writes a self-contained, checkpointed online snapshot of the database
-// to dstPath at a consistent ReadTx snapshot while bypassing the buffer pool.
-func (p *Pager) Backup(ctx context.Context, dstPath string) error {
-	return p.BackupTo(ctx, nil, dstPath)
-}
-
 // BackupTo writes a self-contained, checkpointed online snapshot of the database
 // to dstPath on dstFS (defaulting to the pager's FS or OSFS when nil).
 func (p *Pager) BackupTo(ctx context.Context, dstFS vfs.FS, dstPath string) error {

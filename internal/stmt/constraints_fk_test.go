@@ -11,6 +11,7 @@ import (
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/exec"
+	"ghala.dev/internal/ftsindex"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/record"
@@ -103,8 +104,7 @@ func (h *harness) execExpectErr(t *testing.T, src string, wantErr error, opts ..
 func TestConstraintSentinelErrorsAndNotNull(t *testing.T) {
 	// Verify sentinel error hierarchy via errors.Is.
 	if !errors.Is(stmt.ErrNotNullViolation, stmt.ErrConstraintViolation) ||
-		!errors.Is(stmt.ErrNotNullViolation, record.ErrNullConstraint) ||
-		!errors.Is(stmt.ErrNotNullViolation, stmt.ErrNullConstraint) {
+		!errors.Is(stmt.ErrNotNullViolation, record.ErrNullConstraint) {
 		t.Fatalf("ErrNotNullViolation hierarchy broken")
 	}
 	if !errors.Is(stmt.ErrCheckViolation, stmt.ErrConstraintViolation) ||
@@ -386,7 +386,6 @@ func TestForeignKeyChildValidationAndSelfReferencing(t *testing.T) {
 
 func TestForeignKeyDeleteActionsAndParentKeyUpdateRestrict(t *testing.T) {
 	h := newHarness(t)
-	hooks := &mockFTSHooks{}
 	bigText := strings.Repeat("T", 2600)
 
 	h.execScript(`
@@ -401,6 +400,7 @@ func TestForeignKeyDeleteActionsAndParentKeyUpdateRestrict(t *testing.T) {
 		create table p_cas { id = int primary_key };
 		create table c_cas { id = int primary_key, pid = int references p_cas(id) on delete cascade, payload = text, tag = text };
 		create index idx_ccas_pid on c_cas { pid };
+		create text index fts_ccas on c_cas { tag } tokenizer:words;
 
 		create table self_res { id = int primary_key, mgr_id = int references self_res(id) on delete restrict };
 
@@ -421,7 +421,7 @@ func TestForeignKeyDeleteActionsAndParentKeyUpdateRestrict(t *testing.T) {
 			{ id = 201, pid = 1, payload = %q, tag = "t2" },
 			{ id = 202, pid = 2, payload = "small", tag = "t3" }
 		];
-	`, bigText, bigText), func(s *stmt.StmtContext) { s.FTSHooks = hooks })
+	`, bigText, bigText))
 
 	// RESTRICT / NO ACTION block delete when children exist.
 	h.execExpectErr(t, `from p_res | filter id == 1 | delete`, stmt.ErrForeignKeyViolation)
@@ -470,17 +470,35 @@ func TestForeignKeyDeleteActionsAndParentKeyUpdateRestrict(t *testing.T) {
 		t.Fatalf("expected 0 rows for pid == 1 after SET NULL, got %v", idxSN)
 	}
 
-	// ON DELETE CASCADE deletes children, frees TOAST, cleans indexes, calls FTSHooks.OnDelete.
-	hooks.deletes = 0
-	hooks.deletedKeys = nil
-	resCas, _ := h.execScript(`from p_cas | filter id == 1 | delete`, func(s *stmt.StmtContext) {
-		s.FTSHooks = hooks
-	})
+	// ON DELETE CASCADE deletes children, frees TOAST, cleans indexes, and updates FTS.
+	resCas, _ := h.execScript(`from p_cas | filter id == 1 | delete`)
 	if len(resCas) != 1 || resCas[0].RowsAffected != 1 {
 		t.Fatalf("CASCADE primary delete RowsAffected = %+v, want 1", resCas)
 	}
-	if hooks.deletes < 2 {
-		t.Fatalf("expected FTSHooks.OnDelete for cascaded c_cas rows, got %d (%v)", hooks.deletes, hooks.deletedKeys)
+	ftsCas, _, ok := h.mgr.Latest().TextIndex("fts_ccas")
+	if !ok {
+		t.Fatal("fts_ccas not registered")
+	}
+	if rtx, rerr := h.p.BeginRead(); rerr != nil {
+		t.Fatalf("BeginRead(fts_ccas): %v", rerr)
+	} else {
+		if _, _, verr := ftsindex.Verify(t.Context(), rtx, ftsCas.RootPageID); verr != nil {
+			_ = rtx.Close()
+			t.Fatalf("ftsindex.Verify(fts_ccas): %v", verr)
+		}
+		if h1 := collectFTSRowKeys(t, rtx, ftsCas.RootPageID, "t1"); len(h1) != 0 {
+			_ = rtx.Close()
+			t.Fatalf("cascaded t1 still indexed: %v", h1)
+		}
+		if h2 := collectFTSRowKeys(t, rtx, ftsCas.RootPageID, "t2"); len(h2) != 0 {
+			_ = rtx.Close()
+			t.Fatalf("cascaded t2 still indexed: %v", h2)
+		}
+		if h3 := collectFTSRowKeys(t, rtx, ftsCas.RootPageID, "t3"); len(h3) != 1 || h3[0] != 202 {
+			_ = rtx.Close()
+			t.Fatalf("surviving t3 FTS hits = %v, want [202]", h3)
+		}
+		_ = rtx.Close()
 	}
 	casRows := h.query(`from c_cas | select { id }`)
 	if len(casRows) != 1 || casRows[0][0].Int64() != 202 {
@@ -736,9 +754,8 @@ func TestSetNullMultipleFKsAndDiamondCascade(t *testing.T) {
 	}
 }
 
-func TestFKInsertOrderingFTSHooksAndEdgeCases(t *testing.T) {
+func TestFKInsertOrderingAndEdgeCases(t *testing.T) {
 	h := newHarness(t)
-	hooks := &mockFTSHooks{}
 
 	h.execScript(`
 		create table fk_par { id = int primary_key, code = text unique };
@@ -748,6 +765,7 @@ func TestFKInsertOrderingFTSHooksAndEdgeCases(t *testing.T) {
 			pcode = text references fk_par(code),
 			name = text not_null check (name != "")
 		};
+		create text index fts_fk_ch on fk_ch { name } tokenizer:words;
 		create table self_cas {
 			id = int primary_key,
 			mgr_id = int references self_cas(id) on delete cascade
@@ -762,17 +780,24 @@ func TestFKInsertOrderingFTSHooksAndEdgeCases(t *testing.T) {
 		];
 	`)
 
-	// Failed FK insert must NOT invoke FTSHooks.OnInsert.
-	hooks.inserts = 0
-	hooks.insertedKeys = nil
+	// Failed FK insert must NOT leave FTS entries behind.
 	h.execExpectErr(
 		t,
 		`insert fk_ch [ { id = 2, pid = 999, name = "bad_fk" } ]`,
 		stmt.ErrForeignKeyViolation,
-		func(s *stmt.StmtContext) { s.FTSHooks = hooks },
 	)
-	if hooks.inserts != 0 || len(hooks.insertedKeys) != 0 {
-		t.Fatalf("failed FK insert invoked FTSHooks.OnInsert: count=%d keys=%v", hooks.inserts, hooks.insertedKeys)
+	ftsCh, _, ok := h.mgr.Latest().TextIndex("fts_fk_ch")
+	if !ok {
+		t.Fatal("fts_fk_ch not registered")
+	}
+	if rtx, rerr := h.p.BeginRead(); rerr != nil {
+		t.Fatalf("BeginRead(fts_fk_ch): %v", rerr)
+	} else {
+		if hits := collectFTSRowKeys(t, rtx, ftsCh.RootPageID, "bad_fk"); len(hits) != 0 {
+			_ = rtx.Close()
+			t.Fatalf("failed FK insert indexed in FTS: %v", hits)
+		}
+		_ = rtx.Close()
 	}
 
 	// Oversized > 1900 B child FK text value against indexed parent returns ErrForeignKeyViolation.

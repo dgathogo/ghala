@@ -933,40 +933,40 @@ func TestBackupValidationSelfOverwriteAndLockContention(t *testing.T) {
 	p := openFreelistTestPager(t, fs, "live.db", Options{DisableAutoCheckpoint: true})
 	_ = allocPages(t, p, 2)
 
-	if err := p.Backup(ctx, ""); !errors.Is(err, vfs.ErrInvalidOptions) {
+	if err := p.BackupTo(ctx, nil, ""); !errors.Is(err, vfs.ErrInvalidOptions) {
 		t.Fatalf("Backup empty dst = %v, want ErrInvalidOptions", err)
 	}
 	cctx, cancel := context.WithCancel(ctx)
 	cancel()
-	if err := p.Backup(cctx, "out.db"); !errors.Is(err, context.Canceled) {
+	if err := p.BackupTo(cctx, nil, "out.db"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Backup canceled = %v, want context.Canceled", err)
 	}
 	for _, bad := range []string{"live.db", "/live.db", "./live.db", "live.db-wal", "/live.db-wal", "../escape.db"} {
-		if err := p.Backup(ctx, bad); !errors.Is(err, vfs.ErrInvalidOptions) {
+		if err := p.BackupTo(ctx, nil, bad); !errors.Is(err, vfs.ErrInvalidOptions) {
 			t.Fatalf("Backup(%q) = %v, want ErrInvalidOptions", bad, err)
 		}
 	}
 
 	// Lock contention on existing dstPath (rw and ro).
 	otherRW := openFreelistTestPager(t, fs, "busy_rw.db", Options{DisableAutoCheckpoint: true})
-	if err := p.Backup(ctx, "busy_rw.db"); !errors.Is(err, vfs.ErrLocked) {
+	if err := p.BackupTo(ctx, nil, "busy_rw.db"); !errors.Is(err, vfs.ErrLocked) {
 		t.Fatalf("Backup over open rw dst = %v, want ErrLocked", err)
 	}
 	_ = otherRW.Close()
 
 	otherRO := openFreelistTestPager(t, fs, "busy_rw.db", Options{ReadOnly: true})
-	if err := p.Backup(ctx, "busy_rw.db"); !errors.Is(err, vfs.ErrLocked) {
+	if err := p.BackupTo(ctx, nil, "busy_rw.db"); !errors.Is(err, vfs.ErrLocked) {
 		t.Fatalf("Backup over open ro dst = %v, want ErrLocked", err)
 	}
 	_ = otherRO.Close()
 
 	// Broken and closed pager guards.
 	p.fenceBroken(ErrPagerBroken)
-	if err := p.Backup(ctx, "ok.db"); !errors.Is(err, ErrPagerBroken) {
+	if err := p.BackupTo(ctx, nil, "ok.db"); !errors.Is(err, ErrPagerBroken) {
 		t.Fatalf("broken Backup = %v, want ErrPagerBroken", err)
 	}
 	_ = p.Close()
-	if err := p.Backup(ctx, "ok.db"); !errors.Is(err, ErrClosed) {
+	if err := p.BackupTo(ctx, nil, "ok.db"); !errors.Is(err, ErrClosed) {
 		t.Fatalf("closed Backup = %v, want ErrClosed", err)
 	}
 
@@ -984,17 +984,17 @@ func TestBackupValidationSelfOverwriteAndLockContention(t *testing.T) {
 		} else {
 			t.Fatalf("Symlink: %v", err)
 		}
-	} else if err := pOS.Backup(ctx, symPath); !errors.Is(err, vfs.ErrInvalidOptions) {
+	} else if err := pOS.BackupTo(ctx, nil, symPath); !errors.Is(err, vfs.ErrInvalidOptions) {
 		t.Fatalf("Backup symlink = %v, want ErrInvalidOptions", err)
 	}
 	hardPath := filepath.Join(dir, "hard.db")
 	if err := os.Link(srcPath, hardPath); err != nil {
 		t.Fatalf("Link: %v", err)
 	}
-	if err := pOS.Backup(ctx, hardPath); !errors.Is(err, vfs.ErrInvalidOptions) {
+	if err := pOS.BackupTo(ctx, nil, hardPath); !errors.Is(err, vfs.ErrInvalidOptions) {
 		t.Fatalf("Backup hardlink = %v, want ErrInvalidOptions", err)
 	}
-	if err := pOS.Backup(ctx, filepath.Join(dir, ".", "real.db-wal")); !errors.Is(err, vfs.ErrInvalidOptions) {
+	if err := pOS.BackupTo(ctx, nil, filepath.Join(dir, ".", "real.db-wal")); !errors.Is(err, vfs.ErrInvalidOptions) {
 		t.Fatalf("Backup -wal alias = %v, want ErrInvalidOptions", err)
 	}
 }
@@ -1017,7 +1017,7 @@ func TestBackupModesPoolBypassNonceAndFreeListParity(t *testing.T) {
 
 		// Empty TotalPages == 1 backup must produce full 8192 B file.
 		emptyBkp := "empty.db"
-		if err := p.Backup(ctx, emptyBkp); err != nil {
+		if err := p.BackupTo(ctx, nil, emptyBkp); err != nil {
 			t.Fatalf("empty Backup (enc=%v): %v", encrypted, err)
 		}
 		info, err := fs.Stat(emptyBkp)
@@ -1041,7 +1041,7 @@ func TestBackupModesPoolBypassNonceAndFreeListParity(t *testing.T) {
 
 		// 1. Live rw Backup: verify zero pool stat changes and <= 1 AEAD nonce consumed.
 		stBefore := p.Stats()
-		if err := p.Backup(ctx, "bkp_rw.db"); err != nil {
+		if err := p.BackupTo(ctx, nil, "bkp_rw.db"); err != nil {
 			t.Fatalf("rw Backup (enc=%v): %v", encrypted, err)
 		}
 		stAfter := p.Stats()
@@ -1096,7 +1096,7 @@ func TestBackupModesPoolBypassNonceAndFreeListParity(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Open ro src: %v", err)
 		}
-		if err := roSrc.Backup(ctx, "bkp_ro.db"); err != nil {
+		if err := roSrc.BackupTo(ctx, nil, "bkp_ro.db"); err != nil {
 			_ = roSrc.Close()
 			t.Fatalf("ro Backup (enc=%v): %v", encrypted, err)
 		}
@@ -1115,12 +1115,15 @@ func TestBackupModesPoolBypassNonceAndFreeListParity(t *testing.T) {
 		}
 		_ = f.Close()
 
-		raPager, err := OpenReaderAt(bytes.NewReader(raw), int64(len(raw)), key, MinCacheFrames*page.PageSize)
+		raPager, err := OpenReaderAt(
+			bytes.NewReader(raw), int64(len(raw)),
+			Options{EncryptionKey: key, CacheSizeBytes: MinCacheFrames * page.PageSize},
+		)
 		if err != nil {
 			t.Fatalf("OpenReaderAt: %v", err)
 		}
 		osDst := filepath.Join(t.TempDir(), "from_readerat.db")
-		if err := raPager.Backup(ctx, osDst); err != nil {
+		if err := raPager.BackupTo(ctx, nil, osDst); err != nil {
 			_ = raPager.Close()
 			t.Fatalf("OpenReaderAt Backup (enc=%v): %v", encrypted, err)
 		}
@@ -1149,7 +1152,7 @@ func TestBackupExistingDestWALGenerationAndCrashCuts(t *testing.T) {
 
 	// Seed dst.db from an initial backup, open dst.db rw, checkpoint-restart twice to reach WALGeneration=3,
 	// then leave an uncommitted/uncheckpointed frame in dst.db-wal.
-	if err := pSrc.Backup(ctx, "dst.db"); err != nil {
+	if err := pSrc.BackupTo(ctx, nil, "dst.db"); err != nil {
 		t.Fatalf("initial Backup: %v", err)
 	}
 	pDst, err := Open(ctx, "dst.db", Options{
@@ -1174,7 +1177,7 @@ func TestBackupExistingDestWALGenerationAndCrashCuts(t *testing.T) {
 
 	// Add more data to src, then overwrite dst.db via Backup.
 	_ = allocPages(t, pSrc, 2)
-	if err := pSrc.Backup(ctx, "dst.db"); err != nil {
+	if err := pSrc.BackupTo(ctx, nil, "dst.db"); err != nil {
 		t.Fatalf("overwrite Backup: %v", err)
 	}
 	sbDst := readDiskSuperblock(t, fs, "dst.db", key)
@@ -1199,7 +1202,7 @@ func TestBackupExistingDestWALGenerationAndCrashCuts(t *testing.T) {
 
 	// Fail SyncFull on tmpFile (1st Sync is tmpFile.SyncFull).
 	_ = fs.SetFaults(simvfs.FaultConfig{FailAfterSyncs: 1})
-	if err := pSrc.Backup(ctx, "other.db"); !errors.Is(err, simvfs.ErrInjected) {
+	if err := pSrc.BackupTo(ctx, nil, "other.db"); !errors.Is(err, simvfs.ErrInjected) {
 		t.Fatalf("faulted Backup = %v, want ErrInjected", err)
 	}
 	_ = fs.SetFaults(simvfs.FaultConfig{})
@@ -1223,7 +1226,7 @@ func TestBackupExistingDestWALGenerationAndCrashCuts(t *testing.T) {
 
 	// 3. Crash cut simulation between Rename and Remove/SyncDir:
 	//    Backup src -> same-DBSalt dst2, fail on SyncDir (after Rename & Remove), then CrashPowerLoss.
-	if err := pSrc.Backup(ctx, "dst2.db"); err != nil {
+	if err := pSrc.BackupTo(ctx, nil, "dst2.db"); err != nil {
 		t.Fatalf("seed dst2: %v", err)
 	}
 	pDst2, err := Open(ctx, "dst2.db", Options{
@@ -1241,7 +1244,7 @@ func TestBackupExistingDestWALGenerationAndCrashCuts(t *testing.T) {
 
 	// Fail on 2nd Sync (1st is tmpFile.SyncFull, 2nd is SyncDir)!
 	_ = fs.SetFaults(simvfs.FaultConfig{FailAfterSyncs: 2})
-	if err := pSrc.Backup(ctx, "dst2.db"); !errors.Is(err, simvfs.ErrInjected) {
+	if err := pSrc.BackupTo(ctx, nil, "dst2.db"); !errors.Is(err, simvfs.ErrInjected) {
 		t.Fatalf("SyncDir-faulted Backup = %v, want ErrInjected", err)
 	}
 	_ = fs.SetFaults(simvfs.FaultConfig{})
@@ -1265,7 +1268,7 @@ func TestBackupExistingDestWALGenerationAndCrashCuts(t *testing.T) {
 	}
 	_, _ = staleTmp.WriteAt([]byte("stale"), 0)
 	_ = staleTmp.Close()
-	if err := pSrc.Backup(ctx, "fresh.db"); err != nil {
+	if err := pSrc.BackupTo(ctx, nil, "fresh.db"); err != nil {
 		t.Fatalf("Backup over stale tmp: %v", err)
 	}
 
@@ -1274,7 +1277,7 @@ func TestBackupExistingDestWALGenerationAndCrashCuts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lock tmp: %v", err)
 	}
-	if err := pSrc.Backup(ctx, "fresh2.db"); !errors.Is(err, vfs.ErrLocked) {
+	if err := pSrc.BackupTo(ctx, nil, "fresh2.db"); !errors.Is(err, vfs.ErrLocked) {
 		_ = lockedTmp.Close()
 		t.Fatalf("Backup with locked tmp = %v, want ErrLocked", err)
 	}
@@ -1282,7 +1285,7 @@ func TestBackupExistingDestWALGenerationAndCrashCuts(t *testing.T) {
 	_ = fs.Remove("fresh2.db.bkp.tmp")
 
 	// Incompatible overwrite succeeds cleanly (unlinks old incompatible -wal pre-Rename).
-	if err := pSrc.Backup(ctx, "other.db"); err != nil {
+	if err := pSrc.BackupTo(ctx, nil, "other.db"); err != nil {
 		t.Fatalf("incompatible overwrite Backup: %v", err)
 	}
 	roOther, err := Open(ctx, "other.db", Options{FS: fs, ReadOnly: true, EncryptionKey: key})
@@ -1293,7 +1296,7 @@ func TestBackupExistingDestWALGenerationAndCrashCuts(t *testing.T) {
 
 	// Cancel ctx during Backup streaming (FailAfterReads cleans up .bkp.tmp).
 	_ = fs.SetFaults(simvfs.FaultConfig{FailAfterReads: 1})
-	if err := pSrc.Backup(ctx, "fail_read.db"); !errors.Is(err, simvfs.ErrInjected) {
+	if err := pSrc.BackupTo(ctx, nil, "fail_read.db"); !errors.Is(err, simvfs.ErrInjected) {
 		t.Fatalf("read-faulted Backup = %v, want ErrInjected", err)
 	}
 	_ = fs.SetFaults(simvfs.FaultConfig{})
@@ -1371,7 +1374,7 @@ func TestConcurrentUpdateCheckpointBackupSoakAndSimVFSDST(t *testing.T) {
 				t.Errorf("soak Checkpoint(%v): %v", mode, err)
 			}
 			bkpName := fmt.Sprintf("soak_bkp_%d.db", i)
-			if err := p.Backup(ctx, bkpName); err != nil {
+			if err := p.BackupTo(ctx, nil, bkpName); err != nil {
 				t.Errorf("soak Backup(%s): %v", bkpName, err)
 				return
 			}
@@ -1513,7 +1516,7 @@ func runGroupBackupDSTSeed(t *testing.T, seed uint64, sectorSize int, encrypted 
 		}
 
 		if step%3 == 2 {
-			if err := p.Backup(ctx, "dst3_bkp.db"); err != nil {
+			if err := p.BackupTo(ctx, nil, "dst3_bkp.db"); err != nil {
 				t.Fatalf("Backup: %v", err)
 			}
 			bkpP, err := Open(ctx, "dst3_bkp.db", Options{FS: fs, ReadOnly: true, EncryptionKey: key})

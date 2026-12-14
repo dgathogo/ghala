@@ -211,7 +211,7 @@ func TestPoolSizingAndValidationGuards(t *testing.T) {
 		if _, err := pool.readPage(ctx, &stateMu, walIdx, 0, 10, &pins, badID); !errors.Is(err, ErrInvalidPageID) {
 			t.Fatalf("readPage(%d) err = %v, want ErrInvalidPageID", badID, err)
 		}
-		if _, err := pool.writerReadPage(
+		if _, err := pool.writerReadPageTracked(
 			ctx,
 			&stateMu,
 			walIdx,
@@ -220,14 +220,15 @@ func TestPoolSizingAndValidationGuards(t *testing.T) {
 			10,
 			&pins,
 			nil,
+			pool.walLoad,
 			badID,
 		); !errors.Is(
 			err,
 			ErrInvalidPageID,
 		) {
-			t.Fatalf("writerReadPage(%d) err = %v, want ErrInvalidPageID", badID, err)
+			t.Fatalf("writerReadPageTracked(%d) err = %v, want ErrInvalidPageID", badID, err)
 		}
-		if _, err := pool.writerWritePage(
+		if _, err := pool.writerWritePageTracked(
 			ctx,
 			&stateMu,
 			walIdx,
@@ -236,31 +237,38 @@ func TestPoolSizingAndValidationGuards(t *testing.T) {
 			10,
 			&pins,
 			nil,
+			pool.walLoad,
+			nil,
+			nil,
 			badID,
 		); !errors.Is(
 			err,
 			ErrInvalidPageID,
 		) {
-			t.Fatalf("writerWritePage(%d) err = %v, want ErrInvalidPageID", badID, err)
+			t.Fatalf("writerWritePageTracked(%d) err = %v, want ErrInvalidPageID", badID, err)
 		}
 	}
 
 	totalPages := uint32(10)
-	if _, err := pool.writerAllocPage(
-		ctx,
-		1,
-		&totalPages,
-		&pins,
-		page.KindInvalid,
-	); !errors.Is(
+	if _, err := pool.writerAllocPageTracked(ctx, 1, &totalPages, &pins, nil, page.KindInvalid); !errors.Is(
 		err,
 		page.ErrInvalidPageKind,
 	) {
-		t.Fatalf("writerAllocPage(KindInvalid) err = %v, want ErrInvalidPageKind", err)
+		t.Fatalf("writerAllocPageTracked(KindInvalid) err = %v, want ErrInvalidPageKind", err)
 	}
 	fullPages := page.MaxTotalPages
-	if _, err := pool.writerAllocPage(ctx, 1, &fullPages, &pins, page.KindTableLeaf); !errors.Is(err, ErrDatabaseFull) {
-		t.Fatalf("writerAllocPage(MaxTotalPages) err = %v, want ErrDatabaseFull", err)
+	if _, err := pool.writerAllocPageTracked(
+		ctx,
+		1,
+		&fullPages,
+		&pins,
+		nil,
+		page.KindTableLeaf,
+	); !errors.Is(
+		err,
+		ErrDatabaseFull,
+	) {
+		t.Fatalf("writerAllocPageTracked(MaxTotalPages) err = %v, want ErrDatabaseFull", err)
 	}
 }
 
@@ -288,9 +296,22 @@ func TestPoolMaxDirtyReserveUnderReadTxPressure(t *testing.T) {
 
 	// Writer dirties 16 distinct pages (exceeding maxDirtyFrames=12) while releasing each pin.
 	for id := page.ID(1); id <= 16; id++ {
-		w, err := pool.writerWritePage(ctx, &stateMu, walIdx, 1, 0, 64, &wPins, makeSpillLookup(txSlots), id)
+		w, err := pool.writerWritePageTracked(
+			ctx,
+			&stateMu,
+			walIdx,
+			1,
+			0,
+			64,
+			&wPins,
+			makeSpillLookup(txSlots),
+			pool.walLoad,
+			nil,
+			nil,
+			id,
+		)
 		if err != nil {
-			t.Fatalf("writerWritePage(%d) failed: %v", id, err)
+			t.Fatalf("writerWritePageTracked(%d) failed: %v", id, err)
 		}
 		w.Payload()[0] = byte(id)
 		w.Release()
@@ -321,13 +342,26 @@ func TestPoolMaxDirtyReserveUnderReadTxPressure(t *testing.T) {
 	clear(txSlots)
 	var pinnedW []WritablePage
 	for id := page.ID(1); id <= page.ID(pool.maxDirtyFrames); id++ {
-		w, err := pool.writerWritePage(ctx, &stateMu, walIdx, 2, 0, 64, &wPins, makeSpillLookup(txSlots), id)
+		w, err := pool.writerWritePageTracked(
+			ctx,
+			&stateMu,
+			walIdx,
+			2,
+			0,
+			64,
+			&wPins,
+			makeSpillLookup(txSlots),
+			pool.walLoad,
+			nil,
+			nil,
+			id,
+		)
 		if err != nil {
-			t.Fatalf("writerWritePage(%d) failed: %v", id, err)
+			t.Fatalf("writerWritePageTracked(%d) failed: %v", id, err)
 		}
 		pinnedW = append(pinnedW, w)
 	}
-	if _, err := pool.writerWritePage(
+	if _, err := pool.writerWritePageTracked(
 		ctx,
 		&stateMu,
 		walIdx,
@@ -336,6 +370,9 @@ func TestPoolMaxDirtyReserveUnderReadTxPressure(t *testing.T) {
 		64,
 		&wPins,
 		makeSpillLookup(txSlots),
+		pool.walLoad,
+		nil,
+		nil,
 		13,
 	); !errors.Is(
 		err,
@@ -344,13 +381,7 @@ func TestPoolMaxDirtyReserveUnderReadTxPressure(t *testing.T) {
 		t.Fatalf("13th dirty page with all 12 dirty frames pinned err = %v, want ErrBufferPoolExhausted", err)
 	}
 	totalPages := uint32(64)
-	if _, err := pool.writerAllocPage(
-		ctx,
-		2,
-		&totalPages,
-		&wPins,
-		page.KindTableLeaf,
-	); !errors.Is(
+	if _, err := pool.writerAllocPageTracked(ctx, 2, &totalPages, &wPins, nil, page.KindTableLeaf); !errors.Is(
 		err,
 		ErrBufferPoolExhausted,
 	) {
@@ -365,7 +396,7 @@ func TestPoolMaxDirtyReserveUnderReadTxPressure(t *testing.T) {
 	be.mu.Lock()
 	be.spillErr = errors.New("injected wal write error")
 	be.mu.Unlock()
-	if _, err := pool.writerWritePage(
+	if _, err := pool.writerWritePageTracked(
 		ctx,
 		&stateMu,
 		walIdx,
@@ -374,6 +405,9 @@ func TestPoolMaxDirtyReserveUnderReadTxPressure(t *testing.T) {
 		64,
 		&wPins,
 		makeSpillLookup(txSlots),
+		pool.walLoad,
+		nil,
+		nil,
 		13,
 	); err == nil {
 		t.Fatalf("expected spill error, got nil")
@@ -421,9 +455,22 @@ func TestPoolWriteTxDirtySpillVictimFallbackAndExhaustion(t *testing.T) {
 
 	// Writer dirties 2 pages (15 and 16), leaving dirtyUnflushedCount = 2 (< maxDirtyFrames = 12) and releases them.
 	for _, id := range []page.ID{15, 16} {
-		w, err := pool.writerWritePage(ctx, &stateMu, walIdx, 1, 0, 64, &wPins, makeSpillLookup(txSlots), id)
+		w, err := pool.writerWritePageTracked(
+			ctx,
+			&stateMu,
+			walIdx,
+			1,
+			0,
+			64,
+			&wPins,
+			makeSpillLookup(txSlots),
+			pool.walLoad,
+			nil,
+			nil,
+			id,
+		)
 		if err != nil {
-			t.Fatalf("writerWritePage(%d) failed: %v", id, err)
+			t.Fatalf("writerWritePageTracked(%d) failed: %v", id, err)
 		}
 		w.Payload()[10] = 0xAA
 		w.Release()
@@ -432,9 +479,20 @@ func TestPoolWriteTxDirtySpillVictimFallbackAndExhaustion(t *testing.T) {
 	// Now ALL 14 clean slots are pinned by readers and 2 unpinned dirty slots belong to tx 1.
 	// Writer needs a cold page (17) via writerReadPage: must fall back to spilling one dirty slot, not fail!
 	spillsBefore := be.spillCount.Load()
-	v17, err := pool.writerReadPage(ctx, &stateMu, walIdx, 1, 0, 64, &wPins, makeSpillLookup(txSlots), 17)
+	v17, err := pool.writerReadPageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		1,
+		0,
+		64,
+		&wPins,
+		makeSpillLookup(txSlots),
+		pool.walLoad,
+		17,
+	)
 	if err != nil {
-		t.Fatalf("writerReadPage(17) with dirty-spill fallback failed: %v", err)
+		t.Fatalf("writerReadPageTracked(17) with dirty-spill fallback failed: %v", err)
 	}
 	if be.spillCount.Load() <= spillsBefore {
 		t.Fatalf("expected dirty-spill victim fallback to spill a dirty frame")
@@ -445,9 +503,22 @@ func TestPoolWriteTxDirtySpillVictimFallbackAndExhaustion(t *testing.T) {
 	// Dirty another page (18) so all remaining 2 slots are dirty, then pin 1 clean + keep 1 dirty unpinned,
 	// or simply write page 15 or 16 whichever was evicted.
 	for _, id := range []page.ID{15, 16} {
-		w, err := pool.writerWritePage(ctx, &stateMu, walIdx, 1, 0, 64, &wPins, makeSpillLookup(txSlots), id)
+		w, err := pool.writerWritePageTracked(
+			ctx,
+			&stateMu,
+			walIdx,
+			1,
+			0,
+			64,
+			&wPins,
+			makeSpillLookup(txSlots),
+			pool.walLoad,
+			nil,
+			nil,
+			id,
+		)
 		if err != nil {
-			t.Fatalf("writerWritePage(%d) after spill fallback failed: %v", id, err)
+			t.Fatalf("writerWritePageTracked(%d) after spill fallback failed: %v", id, err)
 		}
 		if w.Payload()[10] != 0xAA {
 			t.Fatalf("page %d lost dirty payload across spill/reload: got 0x%x, want 0xAA", id, w.Payload()[10])
@@ -456,15 +527,7 @@ func TestPoolWriteTxDirtySpillVictimFallbackAndExhaustion(t *testing.T) {
 	}
 
 	// Now pin the remaining 2 slots by writer as well -> all 16 slots have pinCount > 0 -> ErrBufferPoolExhausted.
-	w15, err := pool.writerWritePage(ctx, &stateMu, walIdx, 1, 0, 64, &wPins, makeSpillLookup(txSlots), 15)
-	if err != nil {
-		t.Fatalf("pin 15 failed: %v", err)
-	}
-	w16, err := pool.writerWritePage(ctx, &stateMu, walIdx, 1, 0, 64, &wPins, makeSpillLookup(txSlots), 16)
-	if err != nil {
-		t.Fatalf("pin 16 failed: %v", err)
-	}
-	if _, err := pool.writerReadPage(
+	w15, err := pool.writerWritePageTracked(
 		ctx,
 		&stateMu,
 		walIdx,
@@ -473,6 +536,41 @@ func TestPoolWriteTxDirtySpillVictimFallbackAndExhaustion(t *testing.T) {
 		64,
 		&wPins,
 		makeSpillLookup(txSlots),
+		pool.walLoad,
+		nil,
+		nil,
+		15,
+	)
+	if err != nil {
+		t.Fatalf("pin 15 failed: %v", err)
+	}
+	w16, err := pool.writerWritePageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		1,
+		0,
+		64,
+		&wPins,
+		makeSpillLookup(txSlots),
+		pool.walLoad,
+		nil,
+		nil,
+		16,
+	)
+	if err != nil {
+		t.Fatalf("pin 16 failed: %v", err)
+	}
+	if _, err := pool.writerReadPageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		1,
+		0,
+		64,
+		&wPins,
+		makeSpillLookup(txSlots),
+		pool.walLoad,
 		19,
 	); !errors.Is(
 		err,
@@ -523,10 +621,23 @@ func TestPoolCOWShadowingPinConflictsAndNeedsWALFlush(t *testing.T) {
 		t.Fatalf("unexpected initial byte")
 	}
 
-	// Writer calls writerWritePage(1) while clean slot has pinCount > 0 -> must COW copy & detach reader slot!
-	wv, err := pool.writerWritePage(ctx, &stateMu, walIdx, 1, 0, 32, &wPins, makeSpillLookup(txSlots), 1)
+	// Writer calls writerWritePageTracked(1) while clean slot has pinCount > 0 -> must COW copy & detach reader slot!
+	wv, err := pool.writerWritePageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		1,
+		0,
+		32,
+		&wPins,
+		makeSpillLookup(txSlots),
+		pool.walLoad,
+		nil,
+		nil,
+		1,
+	)
 	if err != nil {
-		t.Fatalf("writerWritePage(1) COW failed: %v", err)
+		t.Fatalf("writerWritePageTracked(1) COW failed: %v", err)
 	}
 	wv.Payload()[20] = 0x55
 	if rv.Payload()[20] != 0 {
@@ -534,7 +645,7 @@ func TestPoolCOWShadowingPinConflictsAndNeedsWALFlush(t *testing.T) {
 	}
 
 	// Conflicting pin checks on WriteTx:
-	if _, err := pool.writerWritePage(
+	if _, err := pool.writerWritePageTracked(
 		ctx,
 		&stateMu,
 		walIdx,
@@ -543,14 +654,17 @@ func TestPoolCOWShadowingPinConflictsAndNeedsWALFlush(t *testing.T) {
 		32,
 		&wPins,
 		makeSpillLookup(txSlots),
+		pool.walLoad,
+		nil,
+		nil,
 		1,
 	); !errors.Is(
 		err,
 		ErrPinnedPages,
 	) {
-		t.Fatalf("duplicate writerWritePage(1) err = %v, want ErrPinnedPages", err)
+		t.Fatalf("duplicate writerWritePageTracked(1) err = %v, want ErrPinnedPages", err)
 	}
-	if _, err := pool.writerReadPage(
+	if _, err := pool.writerReadPageTracked(
 		ctx,
 		&stateMu,
 		walIdx,
@@ -559,27 +673,20 @@ func TestPoolCOWShadowingPinConflictsAndNeedsWALFlush(t *testing.T) {
 		32,
 		&wPins,
 		makeSpillLookup(txSlots),
+		pool.walLoad,
 		1,
 	); !errors.Is(
 		err,
 		ErrPinnedPages,
 	) {
-		t.Fatalf("writerReadPage(1) under WritablePage err = %v, want ErrPinnedPages", err)
+		t.Fatalf("writerReadPageTracked(1) under WritablePage err = %v, want ErrPinnedPages", err)
 	}
 
 	wv.Release()
 	rv.Release()
 
 	// Multiple writerReadPage pins on same page succeed, then writerWritePage rejects until both release.
-	wr1, err := pool.writerReadPage(ctx, &stateMu, walIdx, 1, 0, 32, &wPins, makeSpillLookup(txSlots), 2)
-	if err != nil {
-		t.Fatalf("writerReadPage(2) #1 failed: %v", err)
-	}
-	wr2, err := pool.writerReadPage(ctx, &stateMu, walIdx, 1, 0, 32, &wPins, makeSpillLookup(txSlots), 2)
-	if err != nil {
-		t.Fatalf("writerReadPage(2) #2 failed: %v", err)
-	}
-	if _, err := pool.writerWritePage(
+	wr1, err := pool.writerReadPageTracked(
 		ctx,
 		&stateMu,
 		walIdx,
@@ -588,12 +695,45 @@ func TestPoolCOWShadowingPinConflictsAndNeedsWALFlush(t *testing.T) {
 		32,
 		&wPins,
 		makeSpillLookup(txSlots),
+		pool.walLoad,
+		2,
+	)
+	if err != nil {
+		t.Fatalf("writerReadPageTracked(2) #1 failed: %v", err)
+	}
+	wr2, err := pool.writerReadPageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		1,
+		0,
+		32,
+		&wPins,
+		makeSpillLookup(txSlots),
+		pool.walLoad,
+		2,
+	)
+	if err != nil {
+		t.Fatalf("writerReadPageTracked(2) #2 failed: %v", err)
+	}
+	if _, err := pool.writerWritePageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		1,
+		0,
+		32,
+		&wPins,
+		makeSpillLookup(txSlots),
+		pool.walLoad,
+		nil,
+		nil,
 		2,
 	); !errors.Is(
 		err,
 		ErrPinnedPages,
 	) {
-		t.Fatalf("writerWritePage(2) under PageView err = %v, want ErrPinnedPages", err)
+		t.Fatalf("writerWritePageTracked(2) under PageView err = %v, want ErrPinnedPages", err)
 	}
 	// Verify writerReadPage on clean page 2 did NOT mark it needsWALFlush!
 	if pool.dirtyCount() != 1 { // only page 1 is dirty
@@ -609,21 +749,45 @@ func TestPoolCOWShadowingPinConflictsAndNeedsWALFlush(t *testing.T) {
 	if pool.dirtyCount() != 0 {
 		t.Fatalf("dirtyCount after flushAllDirty = %d, want 0", pool.dirtyCount())
 	}
-	wr3, err := pool.writerReadPage(ctx, &stateMu, walIdx, 1, 0, 32, &wPins, makeSpillLookup(txSlots), 1)
+	wr3, err := pool.writerReadPageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		1,
+		0,
+		32,
+		&wPins,
+		makeSpillLookup(txSlots),
+		pool.walLoad,
+		1,
+	)
 	if err != nil {
-		t.Fatalf("writerReadPage(1) after flush failed: %v", err)
+		t.Fatalf("writerReadPageTracked(1) after flush failed: %v", err)
 	}
 	if pool.dirtyCount() != 0 {
-		t.Fatalf("writerReadPage(1) turned dirtyCount to %d, want 0", pool.dirtyCount())
+		t.Fatalf("writerReadPageTracked(1) turned dirtyCount to %d, want 0", pool.dirtyCount())
 	}
 	wr3.Release()
 
-	wv2, err := pool.writerWritePage(ctx, &stateMu, walIdx, 1, 0, 32, &wPins, makeSpillLookup(txSlots), 1)
+	wv2, err := pool.writerWritePageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		1,
+		0,
+		32,
+		&wPins,
+		makeSpillLookup(txSlots),
+		pool.walLoad,
+		nil,
+		nil,
+		1,
+	)
 	if err != nil {
-		t.Fatalf("writerWritePage(1) after flush failed: %v", err)
+		t.Fatalf("writerWritePageTracked(1) after flush failed: %v", err)
 	}
 	if pool.dirtyCount() != 1 {
-		t.Fatalf("writerWritePage(1) dirtyCount = %d, want 1", pool.dirtyCount())
+		t.Fatalf("writerWritePageTracked(1) dirtyCount = %d, want 1", pool.dirtyCount())
 	}
 	wv2.Release()
 	pool.discardDirtySlots(1, 0, true)
@@ -652,9 +816,22 @@ func TestPoolCommitSlotsInvalidatesStaleCleanAndDiscardDirtySlots(t *testing.T) 
 	rPins.init(pool)
 
 	// Writer dirties page 1 (marker 0xCC) and flushes it to WAL (so page 1 can be evicted cleanly).
-	w1, err := pool.writerWritePage(ctx, &stateMu, walIdx, 1, 0, 64, &wPins, makeSpillLookup(txSlots), 1)
+	w1, err := pool.writerWritePageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		1,
+		0,
+		64,
+		&wPins,
+		makeSpillLookup(txSlots),
+		pool.walLoad,
+		nil,
+		nil,
+		1,
+	)
 	if err != nil {
-		t.Fatalf("writerWritePage(1) failed: %v", err)
+		t.Fatalf("writerWritePageTracked(1) failed: %v", err)
 	}
 	w1.Payload()[30] = 0xCC
 	w1.Release()
@@ -702,15 +879,54 @@ func TestPoolCommitSlotsInvalidatesStaleCleanAndDiscardDirtySlots(t *testing.T) 
 
 	// Test discardDirtySlots partial (savepoint) and full rollback non-leak of dirtyUnflushedCount.
 	clear(txSlots)
-	w2, _ := pool.writerWritePage(ctx, &stateMu, walIdx, 2, top1.LSN+1, 64, &wPins, makeSpillLookup(txSlots), 2)
+	w2, _ := pool.writerWritePageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		2,
+		top1.LSN+1,
+		64,
+		&wPins,
+		makeSpillLookup(txSlots),
+		pool.walLoad,
+		nil,
+		nil,
+		2,
+	)
 	w2.Release()
 	if err := pool.flushAllDirty(ctx, 2); err != nil {
 		t.Fatalf("flushAllDirty(2) failed: %v", err)
 	}
 	spLSN := txSlots[2][0].LSN
-	w3, _ := pool.writerWritePage(ctx, &stateMu, walIdx, 2, top1.LSN+1, 64, &wPins, makeSpillLookup(txSlots), 3)
+	w3, _ := pool.writerWritePageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		2,
+		top1.LSN+1,
+		64,
+		&wPins,
+		makeSpillLookup(txSlots),
+		pool.walLoad,
+		nil,
+		nil,
+		3,
+	)
 	w3.Release()
-	w4, _ := pool.writerWritePage(ctx, &stateMu, walIdx, 2, top1.LSN+1, 64, &wPins, makeSpillLookup(txSlots), 4)
+	w4, _ := pool.writerWritePageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		2,
+		top1.LSN+1,
+		64,
+		&wPins,
+		makeSpillLookup(txSlots),
+		pool.walLoad,
+		nil,
+		nil,
+		4,
+	)
 	w4.Release()
 	if pool.dirtyCount() != 2 {
 		t.Fatalf("dirtyCount = %d, want 2", pool.dirtyCount())
@@ -789,9 +1005,22 @@ func TestPoolLoadingCompletionDetachesStaleLoadAndConcurrentRace(t *testing.T) {
 
 	var wPins pinTable
 	wPins.init(pool)
-	w, err := pool.writerWritePage(ctx, &stateMu, walIdx, 1, 0, 32, &wPins, makeSpillLookup(txSlots), 1)
+	w, err := pool.writerWritePageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		1,
+		0,
+		32,
+		&wPins,
+		makeSpillLookup(txSlots),
+		pool.walLoad,
+		nil,
+		nil,
+		1,
+	)
 	if err != nil {
-		t.Fatalf("writerWritePage(1) failed: %v", err)
+		t.Fatalf("writerWritePageTracked(1) failed: %v", err)
 	}
 	w.Payload()[40] = 0x77
 	w.Release()
@@ -875,7 +1104,20 @@ func TestPoolLoadingCompletionDetachesStaleLoadAndConcurrentRace(t *testing.T) {
 
 		for mut := range 18 {
 			pid := page.ID(((int(txID)*7 + mut) % int(totalPages-1)) + 1)
-			w, err := pool.writerWritePage(ctx, &stateMu, walIdx, txID, baseSnap, totalPages, &wPins, lookup, pid)
+			w, err := pool.writerWritePageTracked(
+				ctx,
+				&stateMu,
+				walIdx,
+				txID,
+				baseSnap,
+				totalPages,
+				&wPins,
+				lookup,
+				pool.walLoad,
+				nil,
+				nil,
+				pid,
+			)
 			if err != nil {
 				t.Fatalf("tx %d writePage(%d) failed: %v", txID, pid, err)
 			}
@@ -883,7 +1125,7 @@ func TestPoolLoadingCompletionDetachesStaleLoadAndConcurrentRace(t *testing.T) {
 			w.Release()
 		}
 		if txID%5 == 0 {
-			w, err := pool.writerAllocPage(ctx, txID, &totalPages, &wPins, page.KindTableLeaf)
+			w, err := pool.writerAllocPageTracked(ctx, txID, &totalPages, &wPins, nil, page.KindTableLeaf)
 			if err != nil {
 				t.Fatalf("tx %d allocPage failed: %v", txID, err)
 			}
@@ -966,9 +1208,22 @@ func TestPoolMVCCVersionMatchingAndErrorCleanup(t *testing.T) {
 	wPins.init(pool)
 
 	// Write & commit page 1 at LSN 1 (commit 2), then write & commit page 1 again at LSN 3 (commit 4).
-	w, err := pool.writerWritePage(ctx, &stateMu, walIdx, 1, 0, 32, &wPins, makeSpillLookup(txSlots), 1)
+	w, err := pool.writerWritePageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		1,
+		0,
+		32,
+		&wPins,
+		makeSpillLookup(txSlots),
+		pool.walLoad,
+		nil,
+		nil,
+		1,
+	)
 	if err != nil {
-		t.Fatalf("writerWritePage(1) #1 failed: %v", err)
+		t.Fatalf("writerWritePageTracked(1) #1 failed: %v", err)
 	}
 	w.Payload()[0] = 0x11
 	w.Release()
@@ -986,9 +1241,22 @@ func TestPoolMVCCVersionMatchingAndErrorCleanup(t *testing.T) {
 	stateMu.Unlock()
 
 	clear(txSlots)
-	w, err = pool.writerWritePage(ctx, &stateMu, walIdx, 2, v1.LSN+1, 32, &wPins, makeSpillLookup(txSlots), 1)
+	w, err = pool.writerWritePageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		2,
+		v1.LSN+1,
+		32,
+		&wPins,
+		makeSpillLookup(txSlots),
+		pool.walLoad,
+		nil,
+		nil,
+		1,
+	)
 	if err != nil {
-		t.Fatalf("writerWritePage(1) #2 failed: %v", err)
+		t.Fatalf("writerWritePageTracked(1) #2 failed: %v", err)
 	}
 	w.Payload()[0] = 0x22
 	w.Release()
@@ -1047,10 +1315,34 @@ func TestPoolMVCCVersionMatchingAndErrorCleanup(t *testing.T) {
 	if _, err := pool.readPage(ctx, &stateMu, walIdx, 0, 32, &rPins, 9); err == nil {
 		t.Fatalf("expected readPage load error")
 	}
-	if _, err := pool.writerReadPage(ctx, &stateMu, walIdx, 3, v2.LSN+1, 32, &wPins, nil, 9); err == nil {
+	if _, err := pool.writerReadPageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		3,
+		v2.LSN+1,
+		32,
+		&wPins,
+		nil,
+		pool.walLoad,
+		9,
+	); err == nil {
 		t.Fatalf("expected writerReadPage load error")
 	}
-	if _, err := pool.writerWritePage(ctx, &stateMu, walIdx, 3, v2.LSN+1, 32, &wPins, nil, 9); err == nil {
+	if _, err := pool.writerWritePageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		3,
+		v2.LSN+1,
+		32,
+		&wPins,
+		nil,
+		pool.walLoad,
+		nil,
+		nil,
+		9,
+	); err == nil {
 		t.Fatalf("expected writerWritePage load error")
 	}
 	be.mu.Lock()
@@ -1067,10 +1359,34 @@ func TestPoolMVCCVersionMatchingAndErrorCleanup(t *testing.T) {
 		}
 		return 0, 0, false
 	}
-	if _, err := pool.writerReadPage(ctx, &stateMu, walIdx, 3, v2.LSN+1, 32, &wPins, fakeSpill, 10); err == nil {
+	if _, err := pool.writerReadPageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		3,
+		v2.LSN+1,
+		32,
+		&wPins,
+		fakeSpill,
+		pool.walLoad,
+		10,
+	); err == nil {
 		t.Fatalf("expected writerReadPage walLoad error")
 	}
-	if _, err := pool.writerWritePage(ctx, &stateMu, walIdx, 3, v2.LSN+1, 32, &wPins, fakeSpill, 10); err == nil {
+	if _, err := pool.writerWritePageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		3,
+		v2.LSN+1,
+		32,
+		&wPins,
+		fakeSpill,
+		pool.walLoad,
+		nil,
+		nil,
+		10,
+	); err == nil {
 		t.Fatalf("expected writerWritePage walLoad error")
 	}
 	be.mu.Lock()
@@ -1078,9 +1394,22 @@ func TestPoolMVCCVersionMatchingAndErrorCleanup(t *testing.T) {
 	be.mu.Unlock()
 
 	// flushAllDirty returns ErrPinnedPages when dirty page is pinned; ReadTx returns ErrBufferPoolExhausted when all clean pinned.
-	pinnedDirty, err := pool.writerWritePage(ctx, &stateMu, walIdx, 3, v2.LSN+1, 32, &wPins, nil, 11)
+	pinnedDirty, err := pool.writerWritePageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		3,
+		v2.LSN+1,
+		32,
+		&wPins,
+		nil,
+		pool.walLoad,
+		nil,
+		nil,
+		11,
+	)
 	if err != nil {
-		t.Fatalf("writerWritePage(11) failed: %v", err)
+		t.Fatalf("writerWritePageTracked(11) failed: %v", err)
 	}
 	if err := pool.flushAllDirty(ctx, 3); !errors.Is(err, ErrPinnedPages) {
 		t.Fatalf("flushAllDirty with pinned dirty page err = %v, want ErrPinnedPages", err)
@@ -1112,7 +1441,7 @@ func TestPoolMVCCVersionMatchingAndErrorCleanup(t *testing.T) {
 	) {
 		t.Fatalf("readPage(17) when all 16 clean frames pinned err = %v, want ErrBufferPoolExhausted", err)
 	}
-	if _, err := pool.writerWritePage(
+	if _, err := pool.writerWritePageTracked(
 		ctx,
 		&stateMu,
 		walIdx,
@@ -1121,12 +1450,15 @@ func TestPoolMVCCVersionMatchingAndErrorCleanup(t *testing.T) {
 		32,
 		&wPins,
 		nil,
+		pool.walLoad,
+		nil,
+		nil,
 		1,
 	); !errors.Is(
 		err,
 		ErrBufferPoolExhausted,
 	) {
-		t.Fatalf("COW writerWritePage(1) when all 16 frames pinned err = %v, want ErrBufferPoolExhausted", err)
+		t.Fatalf("COW writerWritePageTracked(1) when all 16 frames pinned err = %v, want ErrBufferPoolExhausted", err)
 	}
 	for _, v := range views {
 		v.Release()

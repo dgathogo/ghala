@@ -418,7 +418,7 @@ drop table tmp_drop
 		t.Fatalf("stale catalog err = %v, want ErrInvalidArgument", err)
 	}
 
-	// 3. TextIndexVerifier hook, missing verifier, and duplicate-page collision detection.
+	// 3. Corrupt FTS page detection, valid built-in FTS verification, and duplicate-page collision detection.
 	var textRoot page.ID
 	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 		wcat, err := mgr.BeginWrite(ctx, rw)
@@ -449,40 +449,85 @@ drop table tmp_drop
 		_, err = mgr.PersistCatalog(ctx, rw, nextCat)
 		return err
 	}); err != nil {
-		t.Fatalf("persist text index catalog: %v", err)
+		t.Fatalf("persist corrupt text index catalog: %v", err)
 	}
 
-	// Missing TextIndexVerifier fails with ErrInvalidArgument.
-	if _, err := db.VerifyDatabase(ctx, p, nil, db.VerifyOptions{}); !errors.Is(err, db.ErrInvalidArgument) {
-		t.Fatalf("missing TextIndexVerifier err = %v, want ErrInvalidArgument", err)
+	// Non-manifest root page for text index fails built-in FTS verification with ErrCorrupt.
+	if _, err := db.VerifyDatabase(ctx, p, nil, db.VerifyOptions{}); !errors.Is(err, db.ErrCorrupt) {
+		t.Fatalf("corrupt FTS root err = %v, want db.ErrCorrupt", err)
 	}
 
-	// Duplicate page collision (TextIndexVerifier returns both textRoot and docs.RootPageID) -> ErrCorrupt.
-	docsTbl, _ := mgr.Latest().Table("docs")
-	if _, err := db.VerifyDatabase(ctx, p, nil, db.VerifyOptions{
-		TextIndexVerifier: func(_ context.Context, _ pager.PageReader, root page.ID, _ uint32) ([]page.ID, error) {
-			return []page.ID{root, docsTbl.RootPageID}, nil
-		},
-	}); !errors.Is(err, db.ErrCorrupt) {
-		t.Fatalf("duplicate page collision err = %v, want db.ErrCorrupt", err)
+	// Repair catalog by freeing the synthetic page and creating a real FTS index via stmt.
+	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+		wcat, err := mgr.BeginWrite(ctx, rw)
+		if err != nil {
+			return err
+		}
+		if err := rw.FreePage(ctx, textRoot); err != nil {
+			return err
+		}
+		_, _, err = wcat.DropIndex(ctx, "fts_docs", false)
+		return err
+	}); err != nil {
+		t.Fatalf("cleanup synthetic text index: %v", err)
 	}
+	execStmtPRQL(t, ctx, p, mgr, `create text index fts_docs on docs { body } tokenizer:words`)
 
-	// Valid TextIndexVerifier succeeds and accounts for 100% of pages.
-	repText, err := db.VerifyDatabase(ctx, p, nil, db.VerifyOptions{
-		TextIndexVerifier: func(_ context.Context, _ pager.PageReader, root page.ID, _ uint32) ([]page.ID, error) {
-			return []page.ID{root}, nil
-		},
-	})
+	// Valid built-in FTS verification succeeds and accounts for 100% of pages.
+	repText, err := db.VerifyDatabase(ctx, p, nil, db.VerifyOptions{})
 	if err != nil {
-		t.Fatalf("VerifyDatabase with TextIndexVerifier: %v", err)
+		t.Fatalf("VerifyDatabase with built-in FTS: %v", err)
 	}
-	if repText.VerifiedTextIndexes != 1 || repText.TextIndexPages != 1 {
+	if repText.VerifiedTextIndexes != 1 || repText.TextIndexPages == 0 {
 		t.Fatalf("unexpected text index verify report: %+v", repText)
 	}
 	accText := 1 + repText.FreePages + repText.SchemaPages + repText.TablePages +
 		repText.IndexPages + repText.ToastPages + repText.TextIndexPages
 	if uint32(accText) != repText.TotalPages {
 		t.Fatalf("text index accounting mismatch: %d != %d", accText, repText.TotalPages)
+	}
+
+	// Duplicate page collision (two catalog entries claiming the same FTS root page) -> ErrCorrupt.
+	realTidx, _, ok := mgr.Latest().TextIndex("fts_docs")
+	if !ok {
+		t.Fatal("missing fts_docs")
+	}
+	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+		wcat, err := mgr.BeginWrite(ctx, rw)
+		if err != nil {
+			return err
+		}
+		b := catalog.BuilderFromCatalog(wcat.Current(), wcat.Current().Epoch()+1)
+		if err := b.AddTextIndex(catalog.TextIndexDef{
+			Name:       "fts_docs_dup",
+			TableName:  "docs",
+			RootPageID: realTidx.RootPageID,
+			Columns:    []string{"body"},
+			Tokenizer:  "words",
+		}); err != nil {
+			return err
+		}
+		nextCat, err := b.Build()
+		if err != nil {
+			return err
+		}
+		_, err = mgr.PersistCatalog(ctx, rw, nextCat)
+		return err
+	}); err != nil {
+		t.Fatalf("add duplicate text index: %v", err)
+	}
+	if _, err := db.VerifyDatabase(ctx, p, nil, db.VerifyOptions{}); !errors.Is(err, db.ErrCorrupt) {
+		t.Fatalf("duplicate page collision err = %v, want db.ErrCorrupt", err)
+	}
+	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+		wcat, err := mgr.BeginWrite(ctx, rw)
+		if err != nil {
+			return err
+		}
+		_, _, err = wcat.DropIndex(ctx, "fts_docs_dup", false)
+		return err
+	}); err != nil {
+		t.Fatalf("remove duplicate text index: %v", err)
 	}
 
 	// 4. Leak a page directly via pager WriteTx (AllocPage without freeing or linking) -> ErrCorrupt.
@@ -496,11 +541,7 @@ drop table tmp_drop
 	}); err != nil {
 		t.Fatalf("AllocPage leak: %v", err)
 	}
-	if _, err := db.VerifyDatabase(ctx, p, mgr.Latest(), db.VerifyOptions{
-		TextIndexVerifier: func(_ context.Context, _ pager.PageReader, root page.ID, _ uint32) ([]page.ID, error) {
-			return []page.ID{root}, nil
-		},
-	}); !errors.Is(err, db.ErrCorrupt) {
+	if _, err := db.VerifyDatabase(ctx, p, mgr.Latest(), db.VerifyOptions{}); !errors.Is(err, db.ErrCorrupt) {
 		t.Fatalf("leaked page err = %v, want db.ErrCorrupt", err)
 	}
 
@@ -585,7 +626,7 @@ insert docs [{ id = 1, body = "`+strings.Repeat("x", 9000)+`" }]
 	}
 }
 
-func TestVerifyDatabase_TextIndexVerifierAndConcurrentRaceAndDST(t *testing.T) {
+func TestVerifyDatabase_ConcurrentRaceAndDST(t *testing.T) {
 	ctx := t.Context()
 	sim, err := simvfs.New(simvfs.SimFSOptions{})
 	if err != nil {

@@ -145,7 +145,7 @@ func TestDB_VacuumOnlineCompactionIndexesFTSAndSequences(t *testing.T) {
 	}
 
 	var prePages uint32
-	if err := eng.Pager().View(ctx, func(rtx *pager.ReadTx) error {
+	if err := eng.PagerForTest().View(ctx, func(rtx *pager.ReadTx) error {
 		prePages = rtx.TotalPages()
 		return nil
 	}); err != nil {
@@ -196,7 +196,7 @@ func TestDB_VacuumOnlineCompactionIndexesFTSAndSequences(t *testing.T) {
 	}
 
 	var postPages uint32
-	if err := eng.Pager().View(ctx, func(rtx *pager.ReadTx) error {
+	if err := eng.PagerForTest().View(ctx, func(rtx *pager.ReadTx) error {
 		postPages = rtx.TotalPages()
 		return nil
 	}); err != nil {
@@ -217,7 +217,7 @@ func TestDB_VacuumOnlineCompactionIndexesFTSAndSequences(t *testing.T) {
 	if !ok {
 		t.Fatal("missing parents table")
 	}
-	if err := eng.Pager().View(ctx, func(rtx *pager.ReadTx) error {
+	if err := eng.PagerForTest().View(ctx, func(rtx *pager.ReadTx) error {
 		for _, tidx := range pTbl.TextIndexes {
 			_, vst, verr := ftsindex.Verify(ctx, rtx, tidx.RootPageID)
 			if verr != nil {
@@ -523,7 +523,7 @@ func TestDB_VacuumCompositeUniqueNullsPerColumnTOASTAndZeroFreeFTS(t *testing.T)
 	if !ok {
 		t.Fatal("missing uniq_nulls")
 	}
-	if err := eng.Pager().View(ctx, func(rtx *pager.ReadTx) error {
+	if err := eng.PagerForTest().View(ctx, func(rtx *pager.ReadTx) error {
 		cur, err := (btree.Table{Root: tbl.RootPageID}).OpenCursor(ctx, rtx)
 		if err != nil {
 			return err

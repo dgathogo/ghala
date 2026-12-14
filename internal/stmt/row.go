@@ -425,7 +425,7 @@ func resolveColumnTarget(tbl *catalog.TableDef, segs []string, fallbackName stri
 		if _, idx, ok := tbl.Column(segs[0]); ok {
 			return idx, nil, nil
 		}
-		return -1, nil, fmt.Errorf("%w: column %s.%s", ErrNotFound, tbl.Name, segs[0])
+		return -1, nil, fmt.Errorf("%w: column %s.%s", catalog.ErrNotFound, tbl.Name, segs[0])
 	}
 	if _, idx, ok := tbl.Column(strings.Join(segs, ".")); ok {
 		return idx, nil, nil
@@ -433,7 +433,7 @@ func resolveColumnTarget(tbl *catalog.TableDef, segs []string, fallbackName stri
 	if _, idx, ok := tbl.Column(segs[0]); ok {
 		return idx, segs[1:], nil
 	}
-	return -1, nil, fmt.Errorf("%w: column %s.%s", ErrNotFound, tbl.Name, segs[0])
+	return -1, nil, fmt.Errorf("%w: column %s.%s", catalog.ErrNotFound, tbl.Name, segs[0])
 }
 
 // resolveSourceColumnTarget resolves a pipeline output column name/segments against
@@ -675,37 +675,6 @@ func collectReferencedCols(expr prql.Expr, needed []bool, needAll *bool) {
 	}
 }
 
-func detoastAllRow(
-	ctx context.Context,
-	rw pager.PageReadWriter,
-	schema *record.Schema,
-	vals []record.Value,
-	maxValBytes uint32,
-) ([]record.Value, error) {
-	hasToast := false
-	for _, v := range vals {
-		if v.IsToast() {
-			hasToast = true
-			break
-		}
-	}
-	if !hasToast {
-		return vals, nil
-	}
-	out := append([]record.Value(nil), vals...)
-	for i := range out {
-		if !out[i].IsToast() {
-			continue
-		}
-		resolved, err := record.DetoastValue(ctx, rw, schema.Column(i), out[i], maxValBytes)
-		if err != nil {
-			return nil, err
-		}
-		out[i] = resolved
-	}
-	return out, nil
-}
-
 func detoastSingleCol(
 	ctx context.Context,
 	rw pager.PageReadWriter,
@@ -814,7 +783,12 @@ func extractIndexKeyAndIncludeInto(
 		}
 		colDef, colIdx, ok := tbl.Column(segs[0])
 		if !ok {
-			return nil, false, nil, fmt.Errorf("%w: index %q column %q not found", ErrNotFound, idx.Name, segs[0])
+			return nil, false, nil, fmt.Errorf(
+				"%w: index %q column %q not found",
+				catalog.ErrNotFound,
+				idx.Name,
+				segs[0],
+			)
 		}
 		cv, derr := detoastSingleCol(st.ctx, st.sctx.RW, recSchema, colIdx, vals[colIdx], st.maxValueBytes)
 		if derr != nil {
@@ -842,7 +816,12 @@ func extractIndexKeyAndIncludeInto(
 		for i, incName := range idx.Include {
 			_, colIdx, ok := tbl.Column(incName)
 			if !ok {
-				return nil, false, nil, fmt.Errorf("%w: index %q include %q not found", ErrNotFound, idx.Name, incName)
+				return nil, false, nil, fmt.Errorf(
+					"%w: index %q include %q not found",
+					catalog.ErrNotFound,
+					idx.Name,
+					incName,
+				)
 			}
 			incSpecs[i] = recSchema.Column(colIdx)
 			iv, derr := detoastSingleCol(st.ctx, st.sctx.RW, recSchema, colIdx, vals[colIdx], st.maxValueBytes)

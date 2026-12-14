@@ -1608,9 +1608,6 @@ func (tx *ReadTx) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport,
 	if opts.MaxValueBytes == 0 {
 		opts.MaxValueBytes = tx.engine.maxValueBytes
 	}
-	if opts.TextIndexVerifier == nil {
-		opts.TextIndexVerifier = tx.engine.textIndexVerifier
-	}
 	opts.Tx = tx.tx
 	return VerifyDatabase(ctx, tx.engine.pager, tx.cat, opts)
 }
@@ -1903,9 +1900,6 @@ func (tx *WriteTx) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport
 	}
 	if opts.MaxValueBytes == 0 {
 		opts.MaxValueBytes = tx.engine.maxValueBytes
-	}
-	if opts.TextIndexVerifier == nil {
-		opts.TextIndexVerifier = tx.engine.textIndexVerifier
 	}
 	opts.Tx = tx.tx
 	return VerifyDatabase(ctx, tx.engine.pager, tx.wcat.Current(), opts)

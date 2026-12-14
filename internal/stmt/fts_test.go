@@ -1,7 +1,6 @@
 package stmt_test
 
 import (
-	"context"
 	"crypto/rand"
 	"errors"
 	"strings"
@@ -14,7 +13,6 @@ import (
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
-	"ghala.dev/internal/record"
 	"ghala.dev/internal/stmt"
 	"ghala.dev/internal/vfs"
 )
@@ -283,6 +281,7 @@ func TestFTSBackfillWorkMemAndDeleteFKOrderingAndBatchFlush(t *testing.T) {
 		}
 		parsed, err := prql.ParseStatements(`
 			create table parents { id = int primary_key, label = text };
+			create text index fts_parents on parents { label } tokenizer:words;
 			create table children {
 				id = int primary_key,
 				parent_id = int references parents(id) on delete restrict
@@ -335,8 +334,7 @@ func TestFTSBackfillWorkMemAndDeleteFKOrderingAndBatchFlush(t *testing.T) {
 		t.Fatalf("setup: %v", err)
 	}
 
-	// 1. Delete blocked by RESTRICT must NOT invoke FTSHooks.OnDelete!
-	recHooks := &recordingFTSHooks{}
+	// 1. Delete blocked by RESTRICT must NOT mutate FTS index on parents.
 	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 		wcat, err := mgr.BeginWrite(ctx, rw)
 		if err != nil {
@@ -347,17 +345,21 @@ func TestFTSBackfillWorkMemAndDeleteFKOrderingAndBatchFlush(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		sctx := &stmt.StmtContext{RW: rw, WCat: wcat, FTSHooks: recHooks}
+		sctx := &stmt.StmtContext{RW: rw, WCat: wcat}
 		_, _, derr := stmt.ExecuteDML(ctx, sctx, delIR)
 		if !errors.Is(derr, stmt.ErrForeignKeyViolation) {
 			t.Fatalf("delete err = %v, want ErrForeignKeyViolation", derr)
 		}
+		pTidx, _, ok := wcat.Current().TextIndex("fts_parents")
+		if !ok {
+			t.Fatal("fts_parents not registered")
+		}
+		if hits := collectFTSRowKeys(t, rw, pTidx.RootPageID, "alpha"); len(hits) != 1 || hits[0] != 1 {
+			t.Fatalf("RESTRICT-failed delete altered FTS hits = %v, want [1]", hits)
+		}
 		return nil
 	}); err != nil {
 		t.Fatalf("fk restrict check: %v", err)
-	}
-	if recHooks.deletes != 0 {
-		t.Fatalf("RESTRICT-failed delete called FTSHooks.OnDelete %d times, want 0", recHooks.deletes)
 	}
 
 	// 2. Backfill under tight WorkMem (1500 B — smaller than full 40 rows ~8 KiB, larger than 1 row ~250 B)
@@ -416,40 +418,6 @@ func TestFTSBackfillWorkMemAndDeleteFKOrderingAndBatchFlush(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("WorkMem backfill/DML test: %v", err)
 	}
-}
-
-type recordingFTSHooks struct {
-	deletes int
-}
-
-func (r *recordingFTSHooks) OnInsert(context.Context, *catalog.TableDef, int64, []record.Value) error {
-	return nil
-}
-
-func (r *recordingFTSHooks) OnUpdate(context.Context, *catalog.TableDef, int64, []record.Value, []record.Value) error {
-	return nil
-}
-
-func (r *recordingFTSHooks) OnDelete(context.Context, *catalog.TableDef, int64, []record.Value) error {
-	r.deletes++
-	return nil
-}
-
-func (r *recordingFTSHooks) Flush(context.Context, pager.PageReadWriter) error {
-	return nil
-}
-
-func (r *recordingFTSHooks) CreateTextIndex(
-	context.Context,
-	pager.PageReadWriter,
-	*catalog.TableDef,
-	*prql.CreateIndexStmt,
-) (page.ID, error) {
-	return 1, nil
-}
-
-func (r *recordingFTSHooks) DropTextIndex(context.Context, pager.PageReadWriter, *catalog.TextIndexDef) error {
-	return nil
 }
 
 func mustParseSingle(t *testing.T, src string) prql.ParsedStatement {

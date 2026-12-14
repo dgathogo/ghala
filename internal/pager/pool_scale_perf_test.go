@@ -152,20 +152,33 @@ func TestDirtySlots_TrackingInvariants(t *testing.T) {
 
 	totalPages := uint32(32)
 	// Write + Alloc + BlindOverwrite.
-	w1, err := pool.writerWritePage(ctx, &stateMu, walIdx, 1, 0, totalPages, &pins, nil, 1)
+	w1, err := pool.writerWritePageTracked(
+		ctx,
+		&stateMu,
+		walIdx,
+		1,
+		0,
+		totalPages,
+		&pins,
+		nil,
+		pool.walLoad,
+		nil,
+		nil,
+		1,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	w1.Release()
-	assertDirtySlotsInvariant(t, pool, "after writerWritePage(1)")
+	assertDirtySlotsInvariant(t, pool, "after writerWritePageTracked(1)")
 
-	wAlloc, err := pool.writerAllocPage(ctx, 1, &totalPages, &pins, page.KindTableLeaf)
+	wAlloc, err := pool.writerAllocPageTracked(ctx, 1, &totalPages, &pins, nil, page.KindTableLeaf)
 	if err != nil {
 		t.Fatal(err)
 	}
 	allocID := wAlloc.ID()
 	wAlloc.Release()
-	assertDirtySlotsInvariant(t, pool, "after writerAllocPage")
+	assertDirtySlotsInvariant(t, pool, "after writerAllocPageTracked")
 
 	blindIdx, err := pool.reserveBlindSlot(ctx, 1, 1)
 	if err != nil {
@@ -206,7 +219,20 @@ func TestDirtySlots_TrackingInvariants(t *testing.T) {
 
 	// Dirty multiple slots under tx 2, discard partially, fill clean reads to force eviction, then resetAllForReplace.
 	for id := page.ID(3); id <= page.ID(8); id++ {
-		w, err := pool.writerWritePage(ctx, &stateMu, walIdx, 2, 0, totalPages, &pins, nil, id)
+		w, err := pool.writerWritePageTracked(
+			ctx,
+			&stateMu,
+			walIdx,
+			2,
+			0,
+			totalPages,
+			&pins,
+			nil,
+			pool.walLoad,
+			nil,
+			nil,
+			id,
+		)
 		if err != nil {
 			t.Fatal(err)
 		}
