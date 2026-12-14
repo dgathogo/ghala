@@ -3,8 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,54 +18,19 @@ import (
 	"ghala.dev"
 )
 
-type doctorVerifyReportJSON struct {
-	TotalPages          uint32 `json:"total_pages"`
-	FreePages           int    `json:"free_pages"`
-	TablePages          int    `json:"table_pages"`
-	IndexPages          int    `json:"index_pages"`
-	ToastPages          int    `json:"toast_pages"`
-	SchemaPages         int    `json:"schema_pages"`
-	TextIndexPages      int    `json:"text_index_pages"`
-	VerifiedTables      int    `json:"verified_tables"`
-	VerifiedIndexes     int    `json:"verified_indexes"`
-	VerifiedTextIndexes int    `json:"verified_text_indexes"`
-}
-
 type doctorVerifySection struct {
-	Skipped  bool                    `json:"skipped,omitempty"`
-	Verified bool                    `json:"verified"`
-	Error    string                  `json:"error,omitempty"`
-	Report   *doctorVerifyReportJSON `json:"report,omitempty"`
-}
-
-type doctorReaderJSON struct {
-	ReaderID                 uint64 `json:"reader_id"`
-	SnapshotLSN              uint64 `json:"snapshot_lsn"`
-	AgeNs                    int64  `json:"age_ns"`
-	BlockingCheckpointStage1 bool   `json:"blocking_checkpoint_stage1"`
-	BlockingWALReset         bool   `json:"blocking_wal_reset"`
-	Stack                    string `json:"stack,omitempty"`
-}
-
-type doctorSlowQueryJSON struct {
-	TimestampUTC     string `json:"timestamp_utc"`
-	ActiveDurationNs int64  `json:"active_duration_ns"`
-	TotalLifetimeNs  int64  `json:"total_lifetime_ns"`
-	StmtKind         string `json:"stmt_kind"`
-	PlanCacheHit     bool   `json:"plan_cache_hit"`
-	Rows             int64  `json:"rows"`
-	PagesRead        int64  `json:"pages_read"`
-	PeakWorkMemBytes int64  `json:"peak_work_mem_bytes"`
-	ErrorCode        string `json:"error_code,omitempty"`
-	Query            string `json:"query"`
+	Skipped  bool              `json:"skipped,omitempty"`
+	Verified bool              `json:"verified"`
+	Error    string            `json:"error,omitempty"`
+	Report   *verifyReportJSON `json:"report,omitempty"`
 }
 
 type doctorLiveSection struct {
-	Stats       *statsJSON            `json:"stats,omitempty"`
-	Readers     []doctorReaderJSON    `json:"readers,omitempty"`
-	SlowQueries []doctorSlowQueryJSON `json:"slow_queries,omitempty"`
-	Storage     *[]storageObjectJSON  `json:"storage,omitzero"`
-	Errors      []string              `json:"errors,omitempty"`
+	Stats       *statsJSON           `json:"stats,omitempty"`
+	Readers     []readerJSON         `json:"readers,omitempty"`
+	SlowQueries []slowQueryJSON      `json:"slow_queries,omitempty"`
+	Storage     *[]storageObjectJSON `json:"storage,omitzero"`
+	Errors      []string             `json:"errors,omitempty"`
 }
 
 type doctorBundle struct {
@@ -166,12 +129,7 @@ func runDoctor(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 
 	bundle := buildDoctorBundle(ctx, df, inspectOpts, openOpts)
 
-	var rawJSON []byte
-	if df.common.format == "json" {
-		rawJSON, err = json.Marshal(&bundle, jsontext.WithIndent("  "))
-	} else {
-		rawJSON, err = json.Marshal(&bundle)
-	}
+	rawJSON, err := marshalJSONValue(&bundle, df.common.format == "json")
 	if err != nil {
 		return err
 	}
@@ -271,7 +229,7 @@ func collectDoctorDBProbes(
 			bundle.Errors = append(bundle.Errors, "verify: "+msg)
 		}
 		if verr == nil || vrep != (ghala.VerifyReport{}) {
-			sec.Report = &doctorVerifyReportJSON{
+			sec.Report = &verifyReportJSON{
 				TotalPages:          vrep.TotalPages,
 				FreePages:           vrep.FreePages,
 				TablePages:          vrep.TablePages,
@@ -335,13 +293,13 @@ func collectDoctorSocketProbes(
 		live.Errors = append(live.Errors, msg)
 		bundle.Errors = append(bundle.Errors, msg)
 	} else {
-		out := make([]doctorReaderJSON, len(readers))
+		out := make([]readerJSON, len(readers))
 		for i, r := range readers {
 			stack := r.Stack
 			if redacted {
 				stack = redactStackPaths(stack)
 			}
-			out[i] = doctorReaderJSON{
+			out[i] = readerJSON{
 				ReaderID:                 r.ReaderID,
 				SnapshotLSN:              r.SnapshotLSN,
 				AgeNs:                    r.Age.Nanoseconds(),
@@ -359,9 +317,9 @@ func collectDoctorSocketProbes(
 		live.Errors = append(live.Errors, msg)
 		bundle.Errors = append(bundle.Errors, msg)
 	} else {
-		out := make([]doctorSlowQueryJSON, len(slow))
+		out := make([]slowQueryJSON, len(slow))
 		for i, sq := range slow {
-			out[i] = doctorSlowQueryJSON{
+			out[i] = slowQueryJSON{
 				TimestampUTC:     sq.TimestampUTC.UTC().Format(time.RFC3339Nano),
 				ActiveDurationNs: sq.ActiveDuration.Nanoseconds(),
 				TotalLifetimeNs:  sq.TotalLifetime.Nanoseconds(),

@@ -4,8 +4,6 @@ import (
 	"context"
 	"sync"
 
-	"ghala.dev/internal/exec"
-	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/prql/ir"
 )
@@ -102,16 +100,14 @@ func (s *Session) Execute(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	qStart, qTrack := s.engine.startQueryLogTimer(ctx)
-	ctx, qt := s.engine.beginQueryTrace(
-		ctx, query, "exec", s.rtx != nil || s.engine.readOnly, false, s.wtx != nil || s.rtx != nil,
+	ctx, qs := s.engine.startQueryScope(
+		ctx, query, "exec", s.rtx != nil || s.engine.readOnly, s.wtx != nil || s.rtx != nil,
 	)
 	defer func() {
-		s.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
 		if rowsOut != nil && errOut == nil {
-			qt.finishQuery(rowsOut, nil)
+			qs.endQuery(rowsOut, nil)
 		} else {
-			qt.finishExec(nil, errOut)
+			qs.endExec(nil, errOut)
 		}
 	}()
 	if err := ctx.Err(); err != nil {
@@ -129,7 +125,7 @@ func (s *Session) Execute(
 
 	if s.wtx == nil && s.rtx == nil && !s.hasLets {
 		if rows, res, hit, cerr := s.engine.tryExecuteCached(ctx, query, pa, true); hit || cerr != nil {
-			qt.setCacheHit(hit)
+			qs.setCacheHit(hit)
 			if cerr == nil && rows != nil {
 				s.activeRows = rows
 			}
@@ -462,90 +458,7 @@ func (s *Session) stepIdle(
 	}
 
 	// Multi-statement idle segment: run atomically in Engine.Update until tx-control or admin boundary.
-	if s.engine.readOnly {
-		return idx, nil, ExecResult{}, ErrReadOnly
-	}
-	segEnd := len(parsed)
-	var segRows *Rows
-	var segRes ExecResult
-	err = s.engine.Update(ctx, func(wtx *WriteTx) error {
-		var prevRows *Rows
-		for k := idx; k < len(parsed); k++ {
-			var curLowered ir.Statement
-			if k == idx && wtx.wcat.Current() == latest {
-				curLowered = lowered
-			} else {
-				var lerr error
-				curLowered, lerr = s.compiler.Lower(parsed[k], wtx.wcat.Current())
-				if lerr != nil {
-					if prevRows != nil {
-						_ = prevRows.Close()
-					}
-					return NormalizeQueryError(lerr, query)
-				}
-			}
-			switch st := curLowered.(type) {
-			case *ir.LetStmt:
-				s.hasLets = true
-				continue
-			case *ir.ReleaseStmt:
-				if prevRows != nil {
-					_ = prevRows.Close()
-				}
-				return ErrTxState
-			case *ir.VacuumStmt:
-				segEnd = k
-				segRows = prevRows
-				return nil
-			case *ir.BeginStmt:
-				segEnd = k
-				segRows = prevRows
-				return nil
-			case *ir.AdminStmt:
-				switch st.Kind {
-				case "commit", "rollback", "savepoint", "rollback_to":
-					if prevRows != nil {
-						_ = prevRows.Close()
-					}
-					return ErrTxState
-				default:
-					segEnd = k
-					segRows = prevRows
-					return nil
-				}
-			}
-			if prevRows != nil {
-				_ = prevRows.Close()
-				prevRows = nil
-			}
-			isLast := k == len(parsed)-1
-			r, res, xerr := s.engine.execLoweredInWriteTx(
-				ctx, query, curLowered, pa, wtx.tx, wtx.wcat,
-				isLast && curLowered.ReturnsRows(), true, true, false, usedNamed,
-			)
-			if xerr != nil {
-				return xerr
-			}
-			segRes.RowsAffected += res.RowsAffected
-			if res.LastInsertID != 0 {
-				segRes.LastInsertID = res.LastInsertID
-			}
-			prevRows = r
-		}
-		segRows = prevRows
-		return nil
-	})
-	if err != nil {
-		if segRows != nil {
-			_ = segRows.Close()
-		}
-		return idx, nil, ExecResult{}, err
-	}
-	return segEnd, segRows, segRes, nil
+	return s.engine.execAutocommitWriteSegment(
+		ctx, query, parsed, idx, true, latest, lowered, s.compiler, &s.hasLets, pa, usedNamed,
+	)
 }
-
-// Compile-time interface sanity check.
-var (
-	_ exec.Operator    = exec.Operator(nil)
-	_ pager.PageReader = pager.PageReader(nil)
-)

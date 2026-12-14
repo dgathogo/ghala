@@ -271,23 +271,7 @@ func (e *Engine) Update(ctx context.Context, fn func(*WriteTx) error) error {
 		settled := false
 		spRolledBack := false
 		rw.OnSavepointRollback(func() {
-			if !spRolledBack {
-				spRolledBack = true
-				e.telemetry.RecordSavepointRollback()
-				spRollbacks.Add(1)
-			}
-			if settled {
-				return
-			}
-			settled = true
-			if batch.lastSP == spName {
-				batch.lastSP = ""
-			}
-			clean := batch.wcat.RollbackTo(spName)
-			rel := batch.wcat.ReleaseSavepoint(spName)
-			if clean != nil || rel != nil {
-				e.invalidateBatch(batch)
-			}
+			e.rollbackBatchSavepoint(batch, spName, &spRolledBack, &settled, &spRollbacks, false)
 		})
 
 		wtx := &WriteTx{
@@ -302,20 +286,7 @@ func (e *Engine) Update(ctx context.Context, fn func(*WriteTx) error) error {
 		wtx.closeManaged()
 
 		if cbErr != nil {
-			settled = true
-			if !spRolledBack {
-				spRolledBack = true
-				e.telemetry.RecordSavepointRollback()
-				spRollbacks.Add(1)
-			}
-			if batch.lastSP == spName {
-				batch.lastSP = ""
-			}
-			clean := batch.wcat.RollbackTo(spName)
-			rel := batch.wcat.ReleaseSavepoint(spName)
-			if clean != nil || rel != nil {
-				e.invalidateBatch(batch)
-			}
+			e.rollbackBatchSavepoint(batch, spName, &spRolledBack, &settled, &spRollbacks, true)
 			return cbErr
 		}
 		rw.OnCommit(func() {
@@ -447,11 +418,9 @@ func (e *Engine) Query(ctx context.Context, query string, args ...any) (rowsOut 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	qStart, qTrack := e.startQueryLogTimer(ctx)
-	ctx, qt := e.beginQueryTrace(ctx, query, "query", true, false, false)
+	ctx, qs := e.startQueryScope(ctx, query, "query", true, false)
 	defer func() {
-		e.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
-		qt.finishQuery(rowsOut, errOut)
+		qs.endQuery(rowsOut, errOut)
 	}()
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -462,7 +431,7 @@ func (e *Engine) Query(ctx context.Context, query string, args ...any) (rowsOut 
 	}
 
 	if rows, _, hit, err := e.tryExecuteCached(ctx, query, pa, true); hit || err != nil {
-		qt.setCacheHit(hit)
+		qs.setCacheHit(hit)
 		if err == nil && rows == nil {
 			rows = newEmptyRows()
 		}
@@ -495,12 +464,10 @@ func (e *Engine) Exec(ctx context.Context, query string, args ...any) (resOut Ex
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	qStart, qTrack := e.startQueryLogTimer(ctx)
-	ctx, qt := e.beginQueryTrace(ctx, query, "exec", false, false, false)
+	ctx, qs := e.startQueryScope(ctx, query, "exec", false, false)
 	var tracedRows *Rows
 	defer func() {
-		e.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
-		qt.finishExec(tracedRows, errOut)
+		qs.endExec(tracedRows, errOut)
 	}()
 	if err := ctx.Err(); err != nil {
 		return ExecResult{}, err
@@ -511,7 +478,7 @@ func (e *Engine) Exec(ctx context.Context, query string, args ...any) (resOut Ex
 	}
 
 	if rows, res, hit, err := e.tryExecuteCached(ctx, query, pa, false); hit || err != nil {
-		qt.setCacheHit(hit)
+		qs.setCacheHit(hit)
 		if rows != nil {
 			derr := drainAndCloseRows(rows)
 			tracedRows = rows
@@ -795,10 +762,9 @@ func (e *Engine) runStatelessScript(
 	var totalRes ExecResult
 	usedNamed := make(map[string]bool)
 
-	if handled, rRows, _, rHasLets, rErr := e.tryRunReadOnlyScript(
+	if handled, rRows, _, _, rErr := e.tryRunReadOnlyScript(
 		ctx, query, parsed[idx:], compiler, hasLets, pa, wantRows, len(parsed) > 1, usedNamed,
 	); handled {
-		_ = rHasLets
 		if rErr != nil {
 			return nil, ExecResult{}, rErr
 		}
@@ -866,78 +832,9 @@ func (e *Engine) runStatelessScript(
 		}
 
 		// Collect contiguous mutating/query segment up to next admin/tx/vacuum statement.
-		segStart := idx
-		segEnd := len(parsed)
-		if e.readOnly {
-			closeLastRows()
-			return nil, ExecResult{}, ErrReadOnly
-		}
-		var segRows *Rows
-		var segRes ExecResult
-		uerr := e.Update(ctx, func(wtx *WriteTx) error {
-			segCompiler := prql.NewCompiler()
-			// Replay prior lets into segCompiler so later segments see them.
-			for j := range segStart {
-				if _, lerr := segCompiler.Lower(parsed[j], wtx.wcat.Current()); lerr != nil {
-					// If an earlier DDL statement isn't re-applicable as let, ignore non-let statements here.
-					continue
-				}
-			}
-			var prevRows *Rows
-			for k := segStart; k < len(parsed); k++ {
-				lowered, lerr := segCompiler.Lower(parsed[k], wtx.wcat.Current())
-				if lerr != nil {
-					if prevRows != nil {
-						_ = prevRows.Close()
-					}
-					return NormalizeQueryError(lerr, query)
-				}
-				switch s := lowered.(type) {
-				case *ir.LetStmt:
-					continue
-				case *ir.BeginStmt, *ir.ReleaseStmt:
-					if prevRows != nil {
-						_ = prevRows.Close()
-					}
-					return ErrTxState
-				case *ir.VacuumStmt:
-					segEnd = k
-					segRows = prevRows
-					return nil
-				case *ir.AdminStmt:
-					switch s.Kind {
-					case "commit", "rollback", "savepoint", "rollback_to":
-						if prevRows != nil {
-							_ = prevRows.Close()
-						}
-						return ErrTxState
-					case "checkpoint", "backup":
-						segEnd = k
-						segRows = prevRows
-						return nil
-					}
-				}
-				if prevRows != nil {
-					_ = prevRows.Close()
-					prevRows = nil
-				}
-				isLast := k == len(parsed)-1
-				r, res, xerr := e.execLoweredInWriteTx(
-					ctx, query, lowered, pa, wtx.tx, wtx.wcat,
-					wantRows && isLast, true, len(parsed) > 1, false, usedNamed,
-				)
-				if xerr != nil {
-					return xerr
-				}
-				segRes.RowsAffected += res.RowsAffected
-				if res.LastInsertID != 0 {
-					segRes.LastInsertID = res.LastInsertID
-				}
-				prevRows = r
-			}
-			segRows = prevRows
-			return nil
-		})
+		segEnd, segRows, segRes, uerr := e.execAutocommitWriteSegment(
+			ctx, query, parsed, idx, wantRows, nil, nil, nil, nil, pa, usedNamed,
+		)
 		if uerr != nil {
 			if lastRows != nil {
 				_ = lastRows.Close()
@@ -1035,19 +932,15 @@ func (e *Engine) tryRunReadOnlyScript(
 		case *ir.LetStmt:
 			hasLets = true
 		case *ir.PipelineStmt:
-			spec := collectStmtParams(s)
-			if allowUnusedNamed && pa.isNamed {
-				markUsedNamed(spec, usedNamed)
-			}
 			isLastPipe := i == lastPipeIdx
 			var onClose func() error
 			if isLastPipe {
 				onClose = rtx.Close
 			}
 			allowCache := len(stmts) == 1 && !hasLets && !s.Pipeline.Explain
-			r, rerr := e.executePipelineStmt(
-				ctx, query, s.Pipeline, filterNamedArgs(spec, pa, allowUnusedNamed),
-				rtx, cat, nil, onClose, false, allowCache,
+			r, rerr := e.execLoweredInReadTx(
+				ctx, query, s, rtx, cat, onClose, pa,
+				allowUnusedNamed, allowCache, wantRows, isLastPipe, usedNamed,
 			)
 			if rerr != nil {
 				if outRows != nil {
@@ -1058,19 +951,177 @@ func (e *Engine) tryRunReadOnlyScript(
 				}
 				return true, nil, baseCompiler, baseHasLets, rerr
 			}
-			if !wantRows || !isLastPipe {
-				if derr := drainAndCloseRows(r); derr != nil {
-					if !isLastPipe {
-						_ = rtx.Close()
-					}
-					return true, nil, baseCompiler, baseHasLets, derr
-				}
-				continue
+			if r != nil {
+				outRows = r
 			}
-			outRows = r
 		}
 	}
 	return true, outRows, runCompiler, hasLets, nil
+}
+
+func (e *Engine) rollbackBatchSavepoint(
+	batch *activeBatch,
+	spName string,
+	spRolledBack, settled *bool,
+	spRollbacks *atomic.Int64,
+	fromCallbackErr bool,
+) {
+	if fromCallbackErr {
+		*settled = true
+	}
+	if !*spRolledBack {
+		*spRolledBack = true
+		e.telemetry.RecordSavepointRollback()
+		spRollbacks.Add(1)
+	}
+	if !fromCallbackErr {
+		if *settled {
+			return
+		}
+		*settled = true
+	}
+	if batch.lastSP == spName {
+		batch.lastSP = ""
+	}
+	clean := batch.wcat.RollbackTo(spName)
+	rel := batch.wcat.ReleaseSavepoint(spName)
+	if clean != nil || rel != nil {
+		e.invalidateBatch(batch)
+	}
+}
+
+func (e *Engine) execAutocommitWriteSegment(
+	ctx context.Context,
+	query string,
+	parsed []prql.ParsedStatement,
+	segStart int,
+	wantRows bool,
+	latest *catalog.Catalog,
+	preLowered ir.Statement,
+	compiler *prql.Compiler,
+	hasLets *bool,
+	pa parsedArgs,
+	usedNamed map[string]bool,
+) (int, *Rows, ExecResult, error) {
+	if e.readOnly {
+		return segStart, nil, ExecResult{}, ErrReadOnly
+	}
+	segEnd := len(parsed)
+	var segRows *Rows
+	var segRes ExecResult
+	err := e.Update(ctx, func(wtx *WriteTx) error {
+		segCompiler := compiler
+		if segCompiler == nil {
+			segCompiler = prql.NewCompiler()
+			for j := range segStart {
+				if _, lerr := segCompiler.Lower(parsed[j], wtx.wcat.Current()); lerr != nil {
+					continue
+				}
+			}
+		}
+		var prevRows *Rows
+		for k := segStart; k < len(parsed); k++ {
+			var curLowered ir.Statement
+			if k == segStart && preLowered != nil && wtx.wcat.Current() == latest {
+				curLowered = preLowered
+			} else {
+				var lerr error
+				curLowered, lerr = segCompiler.Lower(parsed[k], wtx.wcat.Current())
+				if lerr != nil {
+					if prevRows != nil {
+						_ = prevRows.Close()
+					}
+					return NormalizeQueryError(lerr, query)
+				}
+			}
+			switch s := curLowered.(type) {
+			case *ir.LetStmt:
+				if hasLets != nil {
+					*hasLets = true
+				}
+				continue
+			case *ir.ReleaseStmt:
+				if prevRows != nil {
+					_ = prevRows.Close()
+				}
+				return ErrTxState
+			case *ir.VacuumStmt, *ir.BeginStmt:
+				segEnd = k
+				segRows = prevRows
+				return nil
+			case *ir.AdminStmt:
+				switch s.Kind {
+				case "commit", "rollback", "savepoint", "rollback_to":
+					if prevRows != nil {
+						_ = prevRows.Close()
+					}
+					return ErrTxState
+				default:
+					segEnd = k
+					segRows = prevRows
+					return nil
+				}
+			}
+			if prevRows != nil {
+				_ = prevRows.Close()
+				prevRows = nil
+			}
+			isLast := k == len(parsed)-1
+			wantStmtRows := wantRows && isLast && (compiler == nil || curLowered.ReturnsRows())
+			r, res, xerr := e.execLoweredInWriteTx(
+				ctx, query, curLowered, pa, wtx.tx, wtx.wcat,
+				wantStmtRows, true, len(parsed) > 1, false, usedNamed,
+			)
+			if xerr != nil {
+				return xerr
+			}
+			segRes.RowsAffected += res.RowsAffected
+			if res.LastInsertID != 0 {
+				segRes.LastInsertID = res.LastInsertID
+			}
+			prevRows = r
+		}
+		segRows = prevRows
+		return nil
+	})
+	if err != nil {
+		if segRows != nil {
+			_ = segRows.Close()
+		}
+		return segStart, nil, ExecResult{}, err
+	}
+	return segEnd, segRows, segRes, nil
+}
+
+func (e *Engine) execLoweredInReadTx(
+	ctx context.Context,
+	query string,
+	s *ir.PipelineStmt,
+	rtx pager.PageReader,
+	cat *catalog.Catalog,
+	onClose func() error,
+	pa parsedArgs,
+	allowUnusedNamed, allowCache, wantRows, isLast bool,
+	usedNamed map[string]bool,
+) (*Rows, error) {
+	spec := collectStmtParams(s)
+	if allowUnusedNamed && pa.isNamed {
+		markUsedNamed(spec, usedNamed)
+	}
+	r, err := e.executePipelineStmt(
+		ctx, query, s.Pipeline, filterNamedArgs(spec, pa, allowUnusedNamed),
+		rtx, cat, nil, onClose, false, allowCache,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if !wantRows || !isLast {
+		if derr := drainAndCloseRows(r); derr != nil {
+			return nil, derr
+		}
+		return nil, nil
+	}
+	return r, nil
 }
 
 func (e *Engine) runStatelessAdmin(
@@ -1434,7 +1485,7 @@ func (e *Engine) wrapDMLResult(
 	needRows bool,
 	materialize bool,
 ) (*Rows, ExecResult, error) {
-	outRes := ExecResult{RowsAffected: res.RowsAffected, LastInsertID: res.LastInsertID}
+	outRes := res
 	if op == nil {
 		return nil, outRes, nil
 	}
@@ -1628,11 +1679,9 @@ func (tx *ReadTx) Query(ctx context.Context, query string, args ...any) (rowsOut
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	qStart, qTrack := tx.engine.startQueryLogTimer(ctx)
-	ctx, qt := tx.engine.beginQueryTrace(ctx, query, "query", true, false, true)
+	ctx, qs := tx.engine.startQueryScope(ctx, query, "query", true, true)
 	defer func() {
-		tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
-		qt.finishQuery(rowsOut, errOut)
+		qs.endQuery(rowsOut, errOut)
 	}()
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1644,7 +1693,7 @@ func (tx *ReadTx) Query(ctx context.Context, query string, args ...any) (rowsOut
 
 	if tx.engine.planCacheSize > 0 {
 		if cp, spec, ok := tx.engine.planCache.get(tx.cat.Epoch(), query); ok {
-			qt.setCacheHit(true)
+			qs.setCacheHit(true)
 			rows, err := tx.engine.executeCompiledPipeline(ctx, cp, spec, pa, tx.tx, tx.cat, nil, nil, false)
 			if err != nil {
 				return nil, err
@@ -1683,12 +1732,10 @@ func (tx *ReadTx) Exec(ctx context.Context, query string, args ...any) (resOut E
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	qStart, qTrack := tx.engine.startQueryLogTimer(ctx)
-	ctx, qt := tx.engine.beginQueryTrace(ctx, query, "exec", true, false, true)
+	ctx, qs := tx.engine.startQueryScope(ctx, query, "exec", true, true)
 	var tracedRows *Rows
 	defer func() {
-		tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
-		qt.finishExec(tracedRows, errOut)
+		qs.endExec(tracedRows, errOut)
 	}()
 	if err := ctx.Err(); err != nil {
 		return ExecResult{}, err
@@ -1743,27 +1790,18 @@ func (tx *ReadTx) execStatements(
 				_ = lastRows.Close()
 				lastRows = nil
 			}
-			spec := collectStmtParams(s)
-			if len(parsed) > 1 && pa.isNamed {
-				markUsedNamed(spec, usedNamed)
-			}
-			isLast := i == len(parsed)-1
 			allowCache := len(parsed) == 1 && !hasLets && !s.Pipeline.Explain
-			rows, rerr := tx.engine.executePipelineStmt(
-				ctx, query, s.Pipeline, filterNamedArgs(spec, pa, len(parsed) > 1),
-				tx.tx, tx.cat, nil, nil, false, allowCache,
+			r, rerr := tx.engine.execLoweredInReadTx(
+				ctx, query, s, tx.tx, tx.cat, nil, pa,
+				len(parsed) > 1, allowCache, wantRows, i == len(parsed)-1, usedNamed,
 			)
 			if rerr != nil {
 				return nil, rerr
 			}
-			if !wantRows || !isLast {
-				if derr := drainAndCloseRows(rows); derr != nil {
-					return nil, derr
-				}
-				continue
+			if r != nil {
+				tx.activeRows = append(tx.activeRows, r)
+				lastRows = r
 			}
-			tx.activeRows = append(tx.activeRows, rows)
-			lastRows = rows
 		case *ir.BeginStmt, *ir.ReleaseStmt, *ir.VacuumStmt:
 			if lastRows != nil {
 				_ = lastRows.Close()
@@ -1974,11 +2012,9 @@ func (tx *WriteTx) Query(ctx context.Context, query string, args ...any) (rowsOu
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	qStart, qTrack := tx.engine.startQueryLogTimer(ctx)
-	ctx, qt := tx.engine.beginQueryTrace(ctx, query, "query", false, false, true)
+	ctx, qs := tx.engine.startQueryScope(ctx, query, "query", false, true)
 	defer func() {
-		tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
-		qt.finishQuery(rowsOut, errOut)
+		qs.endQuery(rowsOut, errOut)
 	}()
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -1989,7 +2025,7 @@ func (tx *WriteTx) Query(ctx context.Context, query string, args ...any) (rowsOu
 	}
 	if tx.engine.planCacheSize > 0 && !tx.wcat.HasUncommittedDDL() {
 		if cp, cd, spec, ok := tx.engine.planCache.getEntry(tx.wcat.Current().Epoch(), query); ok {
-			qt.setCacheHit(true)
+			qs.setCacheHit(true)
 			if cp != nil {
 				rows, err := tx.engine.executeCompiledPipeline(
 					ctx, cp, spec, pa, tx.tx, tx.wcat.Current(), tx.wcat, nil, true,
@@ -2044,12 +2080,10 @@ func (tx *WriteTx) Exec(ctx context.Context, query string, args ...any) (resOut 
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	qStart, qTrack := tx.engine.startQueryLogTimer(ctx)
-	ctx, qt := tx.engine.beginQueryTrace(ctx, query, "exec", false, false, true)
+	ctx, qs := tx.engine.startQueryScope(ctx, query, "exec", false, true)
 	var tracedRows *Rows
 	defer func() {
-		tx.engine.finishQueryMetric(ctx, qStart, qTrack, query, errOut)
-		qt.finishExec(tracedRows, errOut)
+		qs.endExec(tracedRows, errOut)
 	}()
 	if err := ctx.Err(); err != nil {
 		return ExecResult{}, err
@@ -2060,7 +2094,7 @@ func (tx *WriteTx) Exec(ctx context.Context, query string, args ...any) (resOut 
 	}
 	if tx.engine.planCacheSize > 0 && !tx.wcat.HasUncommittedDDL() {
 		if cp, cd, spec, ok := tx.engine.planCache.getEntry(tx.wcat.Current().Epoch(), query); ok {
-			qt.setCacheHit(true)
+			qs.setCacheHit(true)
 			if cp != nil {
 				rows, err := tx.engine.executeCompiledPipeline(
 					ctx, cp, spec, pa, tx.tx, tx.wcat.Current(), tx.wcat, nil, true,

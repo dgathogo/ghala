@@ -319,6 +319,56 @@ func (ps *PreparedStmt) Query(ctx context.Context, args ...any) (*Rows, error) {
 	return rows, nil
 }
 
+func preparedStmtKind(wantRows bool) string {
+	if wantRows {
+		return "query"
+	}
+	return "exec"
+}
+
+func delegatePrepared(
+	ctx context.Context,
+	wantRows bool,
+	query string,
+	args []any,
+	delegated *bool,
+	queryFn func(context.Context, string, ...any) (*Rows, error),
+	execFn func(context.Context, string, ...any) (ExecResult, error),
+) (*Rows, ExecResult, error) {
+	*delegated = true
+	if wantRows {
+		rows, err := queryFn(ctx, query, args...)
+		return rows, ExecResult{}, err
+	}
+	res, err := execFn(ctx, query, args...)
+	return nil, res, err
+}
+
+func execPreparedPipeline(
+	ctx context.Context,
+	eng *Engine,
+	cp *exec.CompiledPlan,
+	spec stmtParamSpec,
+	pa parsedArgs,
+	tx pager.PageReader,
+	cat *catalog.Catalog,
+	wcat *catalog.WriteCatalog,
+	onClose func() error,
+	materialize bool,
+	wantRows bool,
+	tracedRows **Rows,
+) (*Rows, error) {
+	rows, err := eng.executeCompiledPipeline(ctx, cp, spec, pa, tx, cat, wcat, onClose, materialize)
+	if err != nil {
+		return nil, err
+	}
+	if !wantRows {
+		*tracedRows = rows
+		return nil, drainAndCloseRows(rows)
+	}
+	return rows, nil
+}
+
 func (ps *PreparedStmt) execAutocommit(
 	ctx context.Context,
 	wantRows bool,
@@ -329,10 +379,7 @@ func (ps *PreparedStmt) execAutocommit(
 		return nil, ExecResult{}, err
 	}
 	delegated := false
-	stmtKind := "exec"
-	if wantRows {
-		stmtKind = "query"
-	}
+	stmtKind := preparedStmtKind(wantRows)
 	qStart, qTrack := ps.eng.startQueryLogTimer(ctx)
 	var qt *queryTrace
 	var tracedRows *Rows
@@ -361,13 +408,7 @@ func (ps *PreparedStmt) execAutocommit(
 		return nil, ExecResult{}, err
 	}
 	if raw || (cp == nil && cd == nil) {
-		delegated = true
-		if wantRows {
-			rows, qerr := ps.eng.Query(ctx, ps.query, args...)
-			return rows, ExecResult{}, qerr
-		}
-		res, xerr := ps.eng.Exec(ctx, ps.query, args...)
-		return nil, res, xerr
+		return delegatePrepared(ctx, wantRows, ps.query, args, &delegated, ps.eng.Query, ps.eng.Exec)
 	}
 
 	if cp != nil {
@@ -391,25 +432,14 @@ func (ps *PreparedStmt) execAutocommit(
 			}
 			if raw || cp == nil {
 				_ = rtx.Close()
-				delegated = true
-				if wantRows {
-					rows, qerr := ps.eng.Query(ctx, ps.query, args...)
-					return rows, ExecResult{}, qerr
-				}
-				res, xerr := ps.eng.Exec(ctx, ps.query, args...)
-				return nil, res, xerr
+				return delegatePrepared(ctx, wantRows, ps.query, args, &delegated, ps.eng.Query, ps.eng.Exec)
 			}
 		}
 		ctx, qt = ps.eng.beginQueryTrace(ctx, ps.query, stmtKind, true, cacheHit, false)
-		rows, err := ps.eng.executeCompiledPipeline(ctx, cp, spec, pa, rtx, cat, nil, rtx.Close, false)
-		if err != nil {
-			return nil, ExecResult{}, err
-		}
-		if !wantRows && rows != nil {
-			tracedRows = rows
-			return nil, ExecResult{}, drainAndCloseRows(rows)
-		}
-		return rows, ExecResult{}, nil
+		rows, err := execPreparedPipeline(
+			ctx, ps.eng, cp, spec, pa, rtx, cat, nil, rtx.Close, false, wantRows, &tracedRows,
+		)
+		return rows, ExecResult{}, err
 	}
 
 	if ps.eng.readOnly {
@@ -420,18 +450,10 @@ func (ps *PreparedStmt) execAutocommit(
 	var outRes ExecResult
 	uerr := ps.eng.Update(ctx, func(wtx *WriteTx) error {
 		if wtx.wcat.HasUncommittedDDL() {
-			delegated = true
-			if wantRows {
-				r, qerr := wtx.Query(ctx, ps.query, args...)
-				if qerr != nil {
-					return qerr
-				}
-				outRows = r
-				return nil
-			}
-			res, xerr := wtx.Exec(ctx, ps.query, args...)
+			r, res, err := delegatePrepared(ctx, wantRows, ps.query, args, &delegated, wtx.Query, wtx.Exec)
+			outRows = r
 			outRes = res
-			return xerr
+			return err
 		}
 		curCat := wtx.wcat.Current()
 		curDML, curSpec, curRaw := cd, spec, raw
@@ -446,18 +468,10 @@ func (ps *PreparedStmt) execAutocommit(
 			cacheHit = curHit
 		}
 		if curRaw || curDML == nil {
-			delegated = true
-			if wantRows {
-				r, qerr := wtx.Query(ctx, ps.query, args...)
-				if qerr != nil {
-					return qerr
-				}
-				outRows = r
-				return nil
-			}
-			res, xerr := wtx.Exec(ctx, ps.query, args...)
+			r, res, err := delegatePrepared(ctx, wantRows, ps.query, args, &delegated, wtx.Query, wtx.Exec)
+			outRows = r
 			outRes = res
-			return xerr
+			return err
 		}
 		ctx, qt = ps.eng.beginQueryTrace(ctx, ps.query, stmtKind, false, cacheHit, false)
 		r, res, xerr := ps.eng.executeCompiledDMLInTx(
@@ -520,10 +534,7 @@ func (ps *PreparedStmt) execReadTx(
 		return nil, ErrTxState
 	}
 	delegated := false
-	stmtKind := "exec"
-	if wantRows {
-		stmtKind = "query"
-	}
+	stmtKind := preparedStmtKind(wantRows)
 	qStart, qTrack := rtx.engine.startQueryLogTimer(ctx)
 	var qt *queryTrace
 	var tracedRows *Rows
@@ -556,23 +567,19 @@ func (ps *PreparedStmt) execReadTx(
 		return nil, ErrReadOnly
 	}
 	if raw || cp == nil {
-		delegated = true
-		if wantRows {
-			return rtx.Query(ctx, ps.query, args...)
-		}
-		_, xerr := rtx.Exec(ctx, ps.query, args...)
-		return nil, xerr
+		rows, _, err := delegatePrepared(ctx, wantRows, ps.query, args, &delegated, rtx.Query, rtx.Exec)
+		return rows, err
 	}
 	ctx, qt = rtx.engine.beginQueryTrace(ctx, ps.query, stmtKind, true, cacheHit, true)
-	rows, err := rtx.engine.executeCompiledPipeline(ctx, cp, spec, pa, rtx.tx, rtx.cat, nil, nil, false)
+	rows, err := execPreparedPipeline(
+		ctx, rtx.engine, cp, spec, pa, rtx.tx, rtx.cat, nil, nil, false, wantRows, &tracedRows,
+	)
 	if err != nil {
 		return nil, err
 	}
-	if !wantRows {
-		tracedRows = rows
-		return nil, drainAndCloseRows(rows)
+	if rows != nil {
+		rtx.activeRows = append(rtx.activeRows, rows)
 	}
-	rtx.activeRows = append(rtx.activeRows, rows)
 	return rows, nil
 }
 
@@ -617,10 +624,7 @@ func (ps *PreparedStmt) execWriteTx(
 		return nil, ExecResult{}, err
 	}
 	delegated := false
-	stmtKind := "exec"
-	if wantRows {
-		stmtKind = "query"
-	}
+	stmtKind := preparedStmtKind(wantRows)
 	qStart, qTrack := wtx.engine.startQueryLogTimer(ctx)
 	var qt *queryTrace
 	var tracedRows *Rows
@@ -639,13 +643,7 @@ func (ps *PreparedStmt) execWriteTx(
 		return nil, ExecResult{}, err
 	}
 	if wtx.wcat.HasUncommittedDDL() {
-		delegated = true
-		if wantRows {
-			rows, qerr := wtx.Query(ctx, ps.query, args...)
-			return rows, ExecResult{}, qerr
-		}
-		res, xerr := wtx.Exec(ctx, ps.query, args...)
-		return nil, res, xerr
+		return delegatePrepared(ctx, wantRows, ps.query, args, &delegated, wtx.Query, wtx.Exec)
 	}
 	pa, err := parseArgs(args)
 	if err != nil {
@@ -658,27 +656,17 @@ func (ps *PreparedStmt) execWriteTx(
 		return nil, ExecResult{}, err
 	}
 	if raw || (cp == nil && cd == nil) {
-		delegated = true
-		if wantRows {
-			rows, qerr := wtx.Query(ctx, ps.query, args...)
-			return rows, ExecResult{}, qerr
-		}
-		res, xerr := wtx.Exec(ctx, ps.query, args...)
-		return nil, res, xerr
+		return delegatePrepared(ctx, wantRows, ps.query, args, &delegated, wtx.Query, wtx.Exec)
 	}
 	if cp != nil {
 		ctx, qt = wtx.engine.beginQueryTrace(ctx, ps.query, stmtKind, false, cacheHit, true)
-		rows, err := wtx.engine.executeCompiledPipeline(
-			ctx, cp, spec, pa, wtx.tx, wtx.wcat.Current(), wtx.wcat, nil, true,
+		rows, err := execPreparedPipeline(
+			ctx, wtx.engine, cp, spec, pa, wtx.tx, wtx.wcat.Current(), wtx.wcat, nil, true, wantRows, &tracedRows,
 		)
 		if err != nil {
 			return nil, ExecResult{}, err
 		}
-		if !wantRows {
-			tracedRows = rows
-			return nil, ExecResult{}, drainAndCloseRows(rows)
-		}
-		if !wtx.managed {
+		if rows != nil && !wtx.managed {
 			wtx.activeRows = append(wtx.activeRows, rows)
 		}
 		return rows, ExecResult{}, nil

@@ -167,10 +167,10 @@ func TestDifferentialSQLiteOracle(t *testing.T) {
 
 	// Differential read queries: joins, aggregates, windows, set ops.
 	queries := []struct {
-		name  string
-		sq    string
-		prql  string
-		args  []any
+		name string
+		sq   string
+		prql string
+		args []any
 	}{
 		{
 			name: "inner_join_agg",

@@ -35,10 +35,7 @@ type NamedParam struct {
 }
 
 // ExecResult summarizes the row mutation outcome of Exec or Session.Execute.
-type ExecResult struct {
-	RowsAffected int64
-	LastInsertID int64
-}
+type ExecResult = stmt.ExecResult
 
 // Stats reports live storage, plan cache, and engine telemetry counters.
 type Stats struct {

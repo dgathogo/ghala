@@ -1,8 +1,6 @@
 package main
 
 import (
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -148,18 +146,7 @@ func wrapInspectErr(dbPath string, err error) error {
 }
 
 func writeInspectJSON(v any, format string, w io.Writer) error {
-	var b []byte
-	var err error
-	if format == "json" {
-		b, err = json.Marshal(v, jsontext.WithIndent("  "))
-	} else {
-		b, err = json.Marshal(v)
-	}
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(w, string(b))
-	return err
+	return writeJSONValue(w, v, format == "json")
 }
 
 func printInspectHeader(rep ghala.HeaderInspectReport, format string, w io.Writer) error {

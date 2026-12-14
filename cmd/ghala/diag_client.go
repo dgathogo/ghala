@@ -96,17 +96,7 @@ func (c *diagClient) doJSON(ctx context.Context, method, path string, reqBody, d
 }
 
 func (c *diagClient) Stats(ctx context.Context) (ghala.Stats, error) {
-	var raw struct {
-		PlanCacheHits    uint64         `json:"plan_cache_hits"`
-		PlanCacheMisses  uint64         `json:"plan_cache_misses"`
-		PlanCacheEntries int            `json:"plan_cache_entries"`
-		Pager            pagerStatsJSON `json:"pager"`
-		Telemetry        []struct {
-			Name  string `json:"name"`
-			Value int64  `json:"value"`
-			Kind  string `json:"kind"`
-		} `json:"telemetry"`
-	}
+	var raw statsJSON
 	if err := c.doJSON(ctx, http.MethodGet, "/stats", nil, &raw); err != nil {
 		return ghala.Stats{}, err
 	}
@@ -150,19 +140,7 @@ func (c *diagClient) Storage(ctx context.Context, includeToast bool) ([]ghala.St
 	q := url.Values{}
 	q.Set("include_toast", strconv.FormatBool(includeToast))
 	var raw struct {
-		Storage []struct {
-			ObjectName     string   `json:"object_name"`
-			TableName      string   `json:"table_name"`
-			Kind           string   `json:"kind"`
-			RootPageID     *uint32  `json:"root_page_id"`
-			PageCount      int      `json:"page_count"`
-			LeafPages      *int     `json:"leaf_pages"`
-			InteriorPages  *int     `json:"interior_pages"`
-			TreeHeight     *int     `json:"tree_height"`
-			ApproxFillPct  *float64 `json:"approx_fill_pct"`
-			HasTreeMetrics bool     `json:"has_tree_metrics"`
-			Bytes          int64    `json:"bytes"`
-		} `json:"storage"`
+		Storage []storageObjectJSON `json:"storage"`
 	}
 	if err := c.doJSON(ctx, http.MethodGet, "/storage?"+q.Encode(), nil, &raw); err != nil {
 		return nil, err
@@ -199,14 +177,7 @@ func (c *diagClient) Storage(ctx context.Context, includeToast bool) ([]ghala.St
 
 func (c *diagClient) Readers(ctx context.Context) ([]ghala.ActiveReaderInfo, error) {
 	var raw struct {
-		Readers []struct {
-			ReaderID                 uint64 `json:"reader_id"`
-			SnapshotLSN              uint64 `json:"snapshot_lsn"`
-			AgeNs                    int64  `json:"age_ns"`
-			BlockingCheckpointStage1 bool   `json:"blocking_checkpoint_stage1"`
-			BlockingWALReset         bool   `json:"blocking_wal_reset"`
-			Stack                    string `json:"stack"`
-		} `json:"readers"`
+		Readers []readerJSON `json:"readers"`
 	}
 	if err := c.doJSON(ctx, http.MethodGet, "/readers", nil, &raw); err != nil {
 		return nil, err
@@ -227,18 +198,7 @@ func (c *diagClient) Readers(ctx context.Context) ([]ghala.ActiveReaderInfo, err
 
 func (c *diagClient) SlowQueries(ctx context.Context) ([]ghala.SlowQueryEntry, error) {
 	var raw struct {
-		SlowQueries []struct {
-			TimestampUTC     string `json:"timestamp_utc"`
-			ActiveDurationNs int64  `json:"active_duration_ns"`
-			TotalLifetimeNs  int64  `json:"total_lifetime_ns"`
-			StmtKind         string `json:"stmt_kind"`
-			PlanCacheHit     bool   `json:"plan_cache_hit"`
-			Rows             int64  `json:"rows"`
-			PagesRead        int64  `json:"pages_read"`
-			PeakWorkMemBytes int64  `json:"peak_work_mem_bytes"`
-			ErrorCode        string `json:"error_code"`
-			Query            string `json:"query"`
-		} `json:"slow_queries"`
+		SlowQueries []slowQueryJSON `json:"slow_queries"`
 	}
 	if err := c.doJSON(ctx, http.MethodGet, "/slow-queries", nil, &raw); err != nil {
 		return nil, err

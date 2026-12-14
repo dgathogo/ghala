@@ -6,8 +6,6 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/hex"
-	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -597,18 +595,7 @@ func runExec(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 			RowsAffected int64 `json:"rows_affected"`
 			LastInsertID int64 `json:"last_insert_id"`
 		}{res.RowsAffected, res.LastInsertID}
-		var b []byte
-		var merr error
-		if cf.format == "json" {
-			b, merr = json.Marshal(out, jsontext.WithIndent("  "))
-		} else {
-			b, merr = json.Marshal(out)
-		}
-		if merr != nil {
-			return merr
-		}
-		_, err = fmt.Fprintln(stdout, string(b))
-		return err
+		return writeJSONValue(stdout, out, cf.format == "json")
 	}
 	_, err = fmt.Fprintf(stdout, "rows_affected=%d last_insert_id=%d\n", res.RowsAffected, res.LastInsertID)
 	return err
@@ -677,18 +664,7 @@ func writeExplainReport(rep *ghala.ExplainReport, format string, w io.Writer) er
 		_, err := fmt.Fprintln(w, rep.Text)
 		return err
 	}
-	var b []byte
-	var err error
-	if format == "json" {
-		b, err = json.Marshal(rep, jsontext.WithIndent("  "))
-	} else {
-		b, err = json.Marshal(rep)
-	}
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(w, string(b))
-	return err
+	return writeJSONValue(w, rep, format == "json")
 }
 
 func runExplain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -742,56 +718,6 @@ func runSchema(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	defer func() { _ = db.Close() }()
 
 	return db.DumpSchema(ctx, stdout)
-}
-
-type statsJSON struct {
-	PlanCacheHits    uint64               `json:"plan_cache_hits"`
-	PlanCacheMisses  uint64               `json:"plan_cache_misses"`
-	PlanCacheEntries int                  `json:"plan_cache_entries"`
-	Pager            pagerStatsJSON       `json:"pager"`
-	Telemetry        []metricJSON         `json:"telemetry"`
-	Storage          *[]storageObjectJSON `json:"storage,omitzero"`
-}
-
-type storageObjectJSON struct {
-	ObjectName     string   `json:"object_name"`
-	TableName      string   `json:"table_name"`
-	Kind           string   `json:"kind"`
-	RootPageID     *uint32  `json:"root_page_id"`
-	PageCount      int      `json:"page_count"`
-	LeafPages      *int     `json:"leaf_pages"`
-	InteriorPages  *int     `json:"interior_pages"`
-	TreeHeight     *int     `json:"tree_height"`
-	ApproxFillPct  *float64 `json:"approx_fill_pct"`
-	HasTreeMetrics bool     `json:"has_tree_metrics"`
-	Bytes          int64    `json:"bytes"`
-}
-
-type pagerStatsJSON struct {
-	CacheHits            uint64 `json:"cache_hits"`
-	CacheMisses          uint64 `json:"cache_misses"`
-	CacheEvictions       uint64 `json:"cache_evictions"`
-	DirtySpills          uint64 `json:"dirty_spills"`
-	InPlaceSlotReuses    uint64 `json:"in_place_slot_reuses"`
-	WALFramesWritten     uint64 `json:"wal_frames_written"`
-	WALFramesCommitted   uint64 `json:"wal_frames_committed"`
-	WALFramesReplayed    uint64 `json:"wal_frames_replayed"`
-	BackgroundErrors     uint64 `json:"background_errors"`
-	EncryptedPageWrites  uint64 `json:"encrypted_page_writes"`
-	WALSizeBytes         int64  `json:"wal_size_bytes"`
-	ActiveReaders        int64  `json:"active_readers"`
-	PinnedFrames         int64  `json:"pinned_frames"`
-	OldestReaderLSN      uint64 `json:"oldest_reader_lsn"`
-	OldestReaderAgeNs    int64  `json:"oldest_reader_age_ns"`
-	CheckpointsCompleted uint64 `json:"checkpoints_completed"`
-	FreePagesAvailable   uint32 `json:"free_pages_available"`
-	FreePagesPending     uint32 `json:"free_pages_pending"`
-}
-
-type metricJSON struct {
-	Name  string `json:"name"`
-	Value int64  `json:"value"`
-	Kind  string `json:"kind"`
 }
 
 func runStats(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -990,19 +916,7 @@ func writeStatsJSON(
 	pretty bool,
 	w io.Writer,
 ) error {
-	payload := buildStatsJSON(st, tableStats, showTables)
-	var b []byte
-	var err error
-	if pretty {
-		b, err = json.Marshal(payload, jsontext.WithIndent("  "))
-	} else {
-		b, err = json.Marshal(payload)
-	}
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(w, string(b))
-	return err
+	return writeJSONValue(w, buildStatsJSON(st, tableStats, showTables), pretty)
 }
 
 func runVerify(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -1024,42 +938,24 @@ func runVerify(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 func printVerifyReport(rep ghala.VerifyReport, format string, w io.Writer) error {
 	if format == "json" || format == "jsonl" {
 		payload := struct {
-			Verified            bool   `json:"verified"`
-			TotalPages          uint32 `json:"total_pages"`
-			FreePages           int    `json:"free_pages"`
-			TablePages          int    `json:"table_pages"`
-			IndexPages          int    `json:"index_pages"`
-			ToastPages          int    `json:"toast_pages"`
-			SchemaPages         int    `json:"schema_pages"`
-			TextIndexPages      int    `json:"text_index_pages"`
-			VerifiedTables      int    `json:"verified_tables"`
-			VerifiedIndexes     int    `json:"verified_indexes"`
-			VerifiedTextIndexes int    `json:"verified_text_indexes"`
+			Verified bool `json:"verified"`
+			verifyReportJSON
 		}{
-			Verified:            true,
-			TotalPages:          rep.TotalPages,
-			FreePages:           rep.FreePages,
-			TablePages:          rep.TablePages,
-			IndexPages:          rep.IndexPages,
-			ToastPages:          rep.ToastPages,
-			SchemaPages:         rep.SchemaPages,
-			TextIndexPages:      rep.TextIndexPages,
-			VerifiedTables:      rep.VerifiedTables,
-			VerifiedIndexes:     rep.VerifiedIndexes,
-			VerifiedTextIndexes: rep.VerifiedTextIndexes,
+			true,
+			verifyReportJSON{
+				TotalPages:          rep.TotalPages,
+				FreePages:           rep.FreePages,
+				TablePages:          rep.TablePages,
+				IndexPages:          rep.IndexPages,
+				ToastPages:          rep.ToastPages,
+				SchemaPages:         rep.SchemaPages,
+				TextIndexPages:      rep.TextIndexPages,
+				VerifiedTables:      rep.VerifiedTables,
+				VerifiedIndexes:     rep.VerifiedIndexes,
+				VerifiedTextIndexes: rep.VerifiedTextIndexes,
+			},
 		}
-		var b []byte
-		var merr error
-		if format == "json" {
-			b, merr = json.Marshal(payload, jsontext.WithIndent("  "))
-		} else {
-			b, merr = json.Marshal(payload)
-		}
-		if merr != nil {
-			return merr
-		}
-		_, err := fmt.Fprintln(w, string(b))
-		return err
+		return writeJSONValue(w, payload, format == "json")
 	}
 	_, err := fmt.Fprintf(
 		w,
@@ -1338,40 +1234,20 @@ func importCSVRows(
 				}
 			}
 			batch := make([][]string, 0, batchRows)
-			if firstData != nil {
-				batch = append(batch, firstData)
-				if len(batch) >= batchRows {
-					n, berr := flushCSVBatch(ctx, tx, quotedTable, quotedCols, batch, cfg)
-					if berr != nil {
-						return berr
-					}
-					stagedInserted += n
-					batch = batch[:0]
-				}
-			}
-			for {
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				rec, rerr := cr.Read()
-				if errors.Is(rerr, io.EOF) {
-					break
-				}
-				if rerr != nil {
-					return rerr
-				}
-				if len(rec) != len(quotedCols) {
-					return fmt.Errorf("CSV row width %d != header width %d", len(rec), len(quotedCols))
-				}
+			if err := readCSVRecords(ctx, cr, firstData, len(quotedCols), func(rec []string) error {
 				batch = append(batch, rec)
-				if len(batch) >= batchRows {
-					n, berr := flushCSVBatch(ctx, tx, quotedTable, quotedCols, batch, cfg)
-					if berr != nil {
-						return berr
-					}
-					stagedInserted += n
-					batch = batch[:0]
+				if len(batch) < batchRows {
+					return nil
 				}
+				n, berr := flushCSVBatch(ctx, tx, quotedTable, quotedCols, batch, cfg)
+				if berr != nil {
+					return berr
+				}
+				stagedInserted += n
+				batch = batch[:0]
+				return nil
+			}); err != nil {
+				return err
 			}
 			if len(batch) > 0 {
 				n, berr := flushCSVBatch(ctx, tx, quotedTable, quotedCols, batch, cfg)
@@ -1391,9 +1267,6 @@ func importCSVRows(
 	var inserted int64
 	created := createDDL == ""
 	chunk := make([][]string, 0, cfg.commitEvery)
-	if firstData != nil {
-		chunk = append(chunk, firstData)
-	}
 	commitChunk := func() error {
 		if len(chunk) == 0 && created {
 			return nil
@@ -1423,37 +1296,51 @@ func importCSVRows(
 		chunk = chunk[:0]
 		return nil
 	}
-	if len(chunk) >= cfg.commitEvery {
-		if err := commitChunk(); err != nil {
-			return inserted, err
-		}
-	}
-
-	for {
-		if err := ctx.Err(); err != nil {
-			return inserted, err
-		}
-		rec, rerr := cr.Read()
-		if errors.Is(rerr, io.EOF) {
-			break
-		}
-		if rerr != nil {
-			return inserted, rerr
-		}
-		if len(rec) != len(quotedCols) {
-			return inserted, fmt.Errorf("CSV row width %d != header width %d", len(rec), len(quotedCols))
-		}
+	if err := readCSVRecords(ctx, cr, firstData, len(quotedCols), func(rec []string) error {
 		chunk = append(chunk, rec)
 		if len(chunk) >= cfg.commitEvery {
-			if err := commitChunk(); err != nil {
-				return inserted, err
-			}
+			return commitChunk()
 		}
+		return nil
+	}); err != nil {
+		return inserted, err
 	}
 	if err := commitChunk(); err != nil {
 		return inserted, err
 	}
 	return inserted, nil
+}
+
+func readCSVRecords(
+	ctx context.Context,
+	cr *csv.Reader,
+	firstData []string,
+	colCount int,
+	onRow func([]string) error,
+) error {
+	if firstData != nil {
+		if err := onRow(firstData); err != nil {
+			return err
+		}
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rec, err := cr.Read()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if len(rec) != colCount {
+			return fmt.Errorf("CSV row width %d != header width %d", len(rec), colCount)
+		}
+		if err := onRow(rec); err != nil {
+			return err
+		}
+	}
 }
 
 func flushCSVBatch(

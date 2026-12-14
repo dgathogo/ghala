@@ -897,7 +897,7 @@ func formatDumpValue(
 	case record.TypeBlob:
 		return ir.FormatExpr(&ir.BlobLit{Data: v.Bytes()})
 	case record.TypeDate:
-		s := time.Unix(int64(v.DateDays())*86400, 0).UTC().Format("2006-01-02")
+		s := time.Unix(int64(v.DateDays())*record.SecondsPerDay, 0).UTC().Format("2006-01-02")
 		return ir.FormatExpr(&ir.Literal{Type: ir.TypeText, Value: s})
 	case record.TypeTime:
 		s := formatTimeNanos(v.TimeNanos())

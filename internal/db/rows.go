@@ -21,13 +21,6 @@ import (
 	"ghala.dev/internal/record"
 )
 
-const (
-	secondsPerDay  = 86_400
-	nanosPerSecond = 1_000_000_000
-	nanosPerMinute = 60 * nanosPerSecond
-	nanosPerHour   = 60 * nanosPerMinute
-)
-
 // Rows streams or iterates query result rows.
 type Rows struct {
 	ctx      context.Context
@@ -328,7 +321,7 @@ func vectorRowToDriverValue(vec *eval.Vector, phys int) (driver.Value, error) {
 	case record.TypeBlob:
 		return slices.Clone(vec.BytesAt(phys)), nil
 	case record.TypeDate:
-		return time.Unix(int64(int32(vec.Ints()[phys]))*secondsPerDay, 0).UTC(), nil
+		return time.Unix(int64(int32(vec.Ints()[phys]))*record.SecondsPerDay, 0).UTC(), nil
 	case record.TypeTime:
 		return formatTimeNanos(vec.Ints()[phys]), nil
 	case record.TypeTimestamp:
@@ -366,7 +359,7 @@ func recordValueToDriverValue(val record.Value) (driver.Value, error) {
 		}
 		return b, nil
 	case record.TypeDate:
-		return time.Unix(int64(val.DateDays())*secondsPerDay, 0).UTC(), nil
+		return time.Unix(int64(val.DateDays())*record.SecondsPerDay, 0).UTC(), nil
 	case record.TypeTime:
 		return formatTimeNanos(val.TimeNanos()), nil
 	case record.TypeTimestamp:
@@ -406,7 +399,7 @@ func recordValueToStructJSONAny(val record.Value) (any, error) {
 	case record.TypeJSON:
 		return jsonb.ToJSONString(val.Bytes())
 	case record.TypeDate:
-		return time.Unix(int64(val.DateDays())*secondsPerDay, 0).UTC().Format(time.DateOnly), nil
+		return time.Unix(int64(val.DateDays())*record.SecondsPerDay, 0).UTC().Format(time.DateOnly), nil
 	case record.TypeTime:
 		return formatTimeNanos(val.TimeNanos()), nil
 	case record.TypeTimestamp:
@@ -433,12 +426,12 @@ func recordValueToStructJSONAny(val record.Value) (any, error) {
 }
 
 func formatTimeNanos(nanos int64) string {
-	h := nanos / nanosPerHour
-	rem := nanos % nanosPerHour
-	m := rem / nanosPerMinute
-	rem %= nanosPerMinute
-	s := rem / nanosPerSecond
-	ns := rem % nanosPerSecond
+	h := nanos / record.NanosPerHour
+	rem := nanos % record.NanosPerHour
+	m := rem / record.NanosPerMinute
+	rem %= record.NanosPerMinute
+	s := rem / record.NanosPerSecond
+	ns := rem % record.NanosPerSecond
 	if ns == 0 {
 		return fmt.Sprintf("%02d:%02d:%02d", h, m, s)
 	}
@@ -825,7 +818,7 @@ func extractTimeVec(vec *eval.Vector, phys int) (time.Time, error) {
 	case record.TypeTimestamp:
 		return time.Unix(vec.Ints()[phys], int64(vec.Nanos()[phys])).UTC(), nil
 	case record.TypeDate:
-		return time.Unix(int64(int32(vec.Ints()[phys]))*secondsPerDay, 0).UTC(), nil
+		return time.Unix(int64(int32(vec.Ints()[phys]))*record.SecondsPerDay, 0).UTC(), nil
 	default:
 		return time.Time{}, fmt.Errorf("cannot scan %s into time.Time", vec.Type())
 	}
@@ -875,7 +868,7 @@ func vectorValueToAny(vec *eval.Vector, phys int) (any, error) {
 	case record.TypeJSON:
 		return jsonb.ToJSON(vec.BytesAt(phys))
 	case record.TypeDate:
-		return time.Unix(int64(int32(vec.Ints()[phys]))*secondsPerDay, 0).UTC(), nil
+		return time.Unix(int64(int32(vec.Ints()[phys]))*record.SecondsPerDay, 0).UTC(), nil
 	case record.TypeTime:
 		return time.Duration(vec.Ints()[phys]), nil
 	case record.TypeTimestamp:

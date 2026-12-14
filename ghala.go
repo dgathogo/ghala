@@ -83,18 +83,8 @@ func OpenSQL(path string, opts ...Option) (*sql.DB, error) {
 	if err != nil {
 		return nil, mapError(err)
 	}
-	for _, opt := range opts {
-		if opt == nil {
-			continue
-		}
-		prevKey := cfg.EncryptionKey
-		if err := opt.apply(&cfg); err != nil {
-			clear(prevKey)
-			return nil, err
-		}
-		if len(prevKey) > 0 && (len(cfg.EncryptionKey) == 0 || &prevKey[0] != &cfg.EncryptionKey[0]) {
-			clear(prevKey)
-		}
+	if err := applyOptions(&cfg, opts); err != nil {
+		return nil, err
 	}
 	eng, err := db.Open(context.Background(), cleanPath, cfg)
 	if err != nil {
@@ -147,7 +137,7 @@ func (d *DB) checkOpen() error {
 
 func translateArgs(args []any) []any {
 	for i, arg := range args {
-		switch v := arg.(type) {
+		switch arg.(type) {
 		case NamedParam, *NamedParam:
 			out := make([]any, len(args))
 			copy(out[:i], args[:i])
@@ -163,7 +153,6 @@ func translateArgs(args []any) []any {
 					out[j] = args[j]
 				}
 			}
-			_ = v
 			return out
 		}
 	}
@@ -379,14 +368,7 @@ func (d *DB) ActiveReaders() []ActiveReaderInfo {
 	}
 	out := make([]ActiveReaderInfo, len(raw))
 	for i, r := range raw {
-		out[i] = ActiveReaderInfo{
-			ReaderID:                 r.ReaderID,
-			SnapshotLSN:              r.SnapshotLSN,
-			Age:                      r.Age,
-			BlockingCheckpointStage1: r.BlockingCheckpointStage1,
-			BlockingWALReset:         r.BlockingWALReset,
-			Stack:                    r.Stack,
-		}
+		out[i] = ActiveReaderInfo(r)
 	}
 	return out
 }
@@ -417,18 +399,7 @@ func (d *DB) SlowQueries() []SlowQueryEntry {
 	}
 	out := make([]SlowQueryEntry, len(raw))
 	for i, sq := range raw {
-		out[i] = SlowQueryEntry{
-			TimestampUTC:     sq.TimestampUTC,
-			ActiveDuration:   sq.ActiveDuration,
-			TotalLifetime:    sq.TotalLifetime,
-			StmtKind:         sq.StmtKind,
-			PlanCacheHit:     sq.PlanCacheHit,
-			Rows:             sq.Rows,
-			PagesRead:        sq.PagesRead,
-			PeakWorkMemBytes: sq.PeakWorkMemBytes,
-			ErrorCode:        sq.ErrorCode,
-			Query:            sq.Query,
-		}
+		out[i] = SlowQueryEntry(sq)
 	}
 	return out
 }
@@ -680,15 +651,8 @@ func convertDBExplainNode(n db.ExplainNode) ExplainNode {
 		Detail: n.Detail,
 	}
 	if n.Stats != nil {
-		out.Stats = &ExplainOperatorStats{
-			RowsIn:       n.Stats.RowsIn,
-			RowsOut:      n.Stats.RowsOut,
-			ChunksOut:    n.Stats.ChunksOut,
-			PagesRead:    n.Stats.PagesRead,
-			AllocBytes:   n.Stats.AllocBytes,
-			PeakMemBytes: n.Stats.PeakMemBytes,
-			Duration:     n.Stats.Duration,
-		}
+		st := ExplainOperatorStats(*n.Stats)
+		out.Stats = &st
 	}
 	if len(n.Children) > 0 {
 		out.Children = make([]ExplainNode, len(n.Children))

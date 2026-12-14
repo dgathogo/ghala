@@ -243,25 +243,11 @@ func mapError(err error) error {
 }
 
 func convertVerifyReport(r db.VerifyReport) VerifyReport {
-	return VerifyReport{
-		TotalPages:          r.TotalPages,
-		FreePages:           r.FreePages,
-		TablePages:          r.TablePages,
-		IndexPages:          r.IndexPages,
-		ToastPages:          r.ToastPages,
-		SchemaPages:         r.SchemaPages,
-		TextIndexPages:      r.TextIndexPages,
-		VerifiedTables:      r.VerifiedTables,
-		VerifiedIndexes:     r.VerifiedIndexes,
-		VerifiedTextIndexes: r.VerifiedTextIndexes,
-	}
+	return VerifyReport(r)
 }
 
 func convertExecResult(r db.ExecResult) ExecResult {
-	return ExecResult{
-		RowsAffected: r.RowsAffected,
-		LastInsertID: r.LastInsertID,
-	}
+	return ExecResult(r)
 }
 
 func convertPagerStats(p pager.Stats) PagerStats {

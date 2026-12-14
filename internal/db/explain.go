@@ -21,23 +21,10 @@ type ExplainOptions struct {
 }
 
 // ExplainOperatorStats holds per-operator execution counters collected under Explain Analyze.
-type ExplainOperatorStats struct {
-	RowsIn       int64
-	RowsOut      int64
-	ChunksOut    int64
-	PagesRead    int64
-	AllocBytes   int64
-	PeakMemBytes int64
-	Duration     time.Duration
-}
+type ExplainOperatorStats = exec.OperatorStats
 
 // ExplainNode describes one operator in a structured execution plan tree.
-type ExplainNode struct {
-	Name     string
-	Detail   string
-	Children []ExplainNode
-	Stats    *ExplainOperatorStats
-}
+type ExplainNode = exec.ExplainNode
 
 // ExplainReport summarizes the compiled (and optionally executed) query plan and metadata.
 type ExplainReport struct {
@@ -143,7 +130,7 @@ func (e *Engine) Explain(ctx context.Context, query string, opts ExplainOptions)
 			limitBytes = 0
 		}
 		report = &ExplainReport{
-			Plan:              convertExecExplainNode(execTree),
+			Plan:              execTree,
 			Text:              text,
 			Analyze:           analyze,
 			PlanCacheHit:      cacheHit,
@@ -164,31 +151,6 @@ func clearExecExplainStats(node *exec.ExplainNode) {
 	for i := range node.Children {
 		clearExecExplainStats(&node.Children[i])
 	}
-}
-
-func convertExecExplainNode(n exec.ExplainNode) ExplainNode {
-	out := ExplainNode{
-		Name:   n.Name,
-		Detail: n.Detail,
-	}
-	if n.Stats != nil {
-		out.Stats = &ExplainOperatorStats{
-			RowsIn:       n.Stats.RowsIn,
-			RowsOut:      n.Stats.RowsOut,
-			ChunksOut:    n.Stats.ChunksOut,
-			PagesRead:    n.Stats.PagesRead,
-			AllocBytes:   n.Stats.AllocBytes,
-			PeakMemBytes: n.Stats.PeakMemBytes,
-			Duration:     n.Stats.Duration,
-		}
-	}
-	if len(n.Children) > 0 {
-		out.Children = make([]ExplainNode, len(n.Children))
-		for i, ch := range n.Children {
-			out.Children[i] = convertExecExplainNode(ch)
-		}
-	}
-	return out
 }
 
 func stripExplainPrefix(queryText string) string {

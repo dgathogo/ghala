@@ -132,17 +132,9 @@ func WithTraceHooks(hooks TraceHooks) Option {
 		if hooks.OnQueryDone != nil {
 			fn := hooks.OnQueryDone
 			h.OnQueryDone = func(ctx context.Context, info db.QueryDoneInfo) {
-				fn(ctx, QueryDoneInfo{
-					Query:                 info.Query,
-					OpenDuration:          info.OpenDuration,
-					ExecActiveDuration:    info.ExecActiveDuration,
-					TotalLifetimeDuration: info.TotalLifetimeDuration,
-					Rows:                  info.Rows,
-					PagesRead:             info.PagesRead,
-					PeakWorkMemBytes:      info.PeakWorkMemBytes,
-					PlanCacheHit:          info.PlanCacheHit,
-					Err:                   mapError(info.Err),
-				})
+				out := QueryDoneInfo(info)
+				out.Err = mapError(out.Err)
+				fn(ctx, out)
 			}
 		}
 		if hooks.OnWriteTxStart != nil {
@@ -154,28 +146,17 @@ func WithTraceHooks(hooks TraceHooks) Option {
 		if hooks.OnWriteTxDone != nil {
 			fn := hooks.OnWriteTxDone
 			h.OnWriteTxDone = func(ctx context.Context, info db.WriteTxDoneInfo) {
-				fn(ctx, WriteTxDoneInfo{
-					Mode:               info.Mode,
-					LockWaitDuration:   info.LockWaitDuration,
-					WorkDuration:       info.WorkDuration,
-					SavepointRollbacks: info.SavepointRollbacks,
-					Err:                mapError(info.Err),
-				})
+				out := WriteTxDoneInfo(info)
+				out.Err = mapError(out.Err)
+				fn(ctx, out)
 			}
 		}
 		if hooks.OnCommit != nil {
 			fn := hooks.OnCommit
 			h.OnCommit = func(ctx context.Context, info db.PhysicalCommitInfo) {
-				fn(ctx, PhysicalCommitInfo{
-					GroupCommitSize:    info.GroupCommitSize,
-					DirtyPages:         info.DirtyPages,
-					DirtySpills:        info.DirtySpills,
-					CommitSyncDuration: info.CommitSyncDuration,
-					Duration:           info.Duration,
-					SchemaChanged:      info.SchemaChanged,
-					Committed:          info.Committed,
-					Err:                mapError(info.Err),
-				})
+				out := PhysicalCommitInfo(info)
+				out.Err = mapError(out.Err)
+				fn(ctx, out)
 			}
 		}
 		if hooks.OnReadTxStart != nil {
@@ -187,11 +168,9 @@ func WithTraceHooks(hooks TraceHooks) Option {
 		if hooks.OnReadTxDone != nil {
 			fn := hooks.OnReadTxDone
 			h.OnReadTxDone = func(ctx context.Context, info db.ReadTxDoneInfo) {
-				fn(ctx, ReadTxDoneInfo{
-					SnapshotLSN:      info.SnapshotLSN,
-					LifetimeDuration: info.LifetimeDuration,
-					Err:              mapError(info.Err),
-				})
+				out := ReadTxDoneInfo(info)
+				out.Err = mapError(out.Err)
+				fn(ctx, out)
 			}
 		}
 		if hooks.OnLifecycleStart != nil {
@@ -203,17 +182,9 @@ func WithTraceHooks(hooks TraceHooks) Option {
 		if hooks.OnLifecycleDone != nil {
 			fn := hooks.OnLifecycleDone
 			h.OnLifecycleDone = func(ctx context.Context, info db.LifecycleDoneInfo) {
-				fn(ctx, LifecycleDoneInfo{
-					Op:                 info.Op,
-					Mode:               info.Mode,
-					Duration:           info.Duration,
-					BlockedByReaderLSN: info.BlockedByReaderLSN,
-					PagesCopied:        info.PagesCopied,
-					WALResetBytes:      info.WALResetBytes,
-					WALFramesReplayed:  info.WALFramesReplayed,
-					SyncDuration:       info.SyncDuration,
-					Err:                mapError(info.Err),
-				})
+				out := LifecycleDoneInfo(info)
+				out.Err = mapError(out.Err)
+				fn(ctx, out)
 			}
 		}
 		cfg.TraceHooks = h

@@ -23,15 +23,27 @@ func (f optionFunc) apply(cfg *db.Options) error {
 	return f(cfg)
 }
 
-func buildDBOptions(opts []Option) (db.Options, error) {
-	var cfg db.Options
+func applyOptions(cfg *db.Options, opts []Option) error {
 	for _, opt := range opts {
 		if opt == nil {
 			continue
 		}
-		if err := opt.apply(&cfg); err != nil {
-			return db.Options{}, err
+		prevKey := cfg.EncryptionKey
+		if err := opt.apply(cfg); err != nil {
+			clear(prevKey)
+			return err
 		}
+		if len(prevKey) > 0 && (len(cfg.EncryptionKey) == 0 || &prevKey[0] != &cfg.EncryptionKey[0]) {
+			clear(prevKey)
+		}
+	}
+	return nil
+}
+
+func buildDBOptions(opts []Option) (db.Options, error) {
+	var cfg db.Options
+	if err := applyOptions(&cfg, opts); err != nil {
+		return db.Options{}, err
 	}
 	return cfg, nil
 }
