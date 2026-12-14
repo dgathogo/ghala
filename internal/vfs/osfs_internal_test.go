@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -49,5 +50,23 @@ func TestMapOSPathAndOpenError(t *testing.T) {
 	fileErr := mapOSOpenError(regFile, os.ErrPermission)
 	if errors.Is(fileErr, ErrIsDir) || !errors.Is(fileErr, os.ErrPermission) {
 		t.Fatalf("mapOSOpenError(file, ErrPermission) = %v, want os.ErrPermission (and not ErrIsDir)", fileErr)
+	}
+
+	// Simulate Windows ERROR_PATH_NOT_FOUND, where syscall.ENOTDIR matches os.ErrNotExist.
+	winPathNotFound := errors.Join(os.ErrNotExist, syscall.ENOTDIR)
+	missingParent := filepath.Join(dir, "nope", "child.db")
+	if got := mapOSPathError(
+		missingParent,
+		winPathNotFound,
+	); !errors.Is(got, ErrNotExist) ||
+		errors.Is(got, ErrNotDir) {
+		t.Fatalf("mapOSPathError(%q, winPathNotFound) = %v, want ErrNotExist (and not ErrNotDir)", missingParent, got)
+	}
+	fileAncestor := filepath.Join(regFile, "child")
+	if got := mapOSPathError(fileAncestor, winPathNotFound); !errors.Is(got, ErrNotDir) {
+		t.Fatalf("mapOSPathError(%q, winPathNotFound) = %v, want ErrNotDir", fileAncestor, got)
+	}
+	if got := mapOSPathError(regFile, winPathNotFound); !errors.Is(got, ErrNotDir) {
+		t.Fatalf("mapOSPathError(%q, winPathNotFound) = %v, want ErrNotDir", regFile, got)
 	}
 }

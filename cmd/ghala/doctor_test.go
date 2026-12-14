@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -104,7 +105,10 @@ func TestCLI_DoctorBundlesAndRedaction(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Stat bundle: %v", err)
 		}
-		if fi.Mode().Perm() != 0o600 {
+		if fi.Size() == 0 {
+			t.Fatalf("expected non-empty bundle file at %s", outPath)
+		}
+		if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 			t.Fatalf("bundle file perm = %o, want 0600", fi.Mode().Perm())
 		}
 		fileBytes, _ := os.ReadFile(outPath)

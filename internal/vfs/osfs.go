@@ -384,15 +384,23 @@ func mapOSPathError(path string, err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, syscall.ENOTDIR) {
-		return fmt.Errorf("%w: %w", ErrNotDir, err)
-	}
-	// On Windows, an ancestor component that is a regular file returns
-	// ERROR_PATH_NOT_FOUND (matching os.ErrNotExist) instead of ENOTDIR.
-	if errors.Is(err, os.ErrNotExist) && hasNonDirAncestor(path) {
-		return fmt.Errorf("%w: %w", ErrNotDir, err)
+	// On Windows, syscall.ENOTDIR == ERROR_PATH_NOT_FOUND, which also matches os.ErrNotExist.
+	// Inspect existing ancestors before mapping ENOTDIR so missing directories stay ErrNotExist.
+	if errors.Is(err, os.ErrNotExist) {
+		if hasNonDirAncestor(path) || (errors.Is(err, syscall.ENOTDIR) && isExistingNonDir(path)) {
+			return fmt.Errorf("%w: %w", ErrNotDir, err)
+		}
+		return fmt.Errorf("%w: %w", ErrNotExist, err)
 	}
 	return mapOSError(err)
+}
+
+func isExistingNonDir(path string) bool {
+	if path == "" {
+		return false
+	}
+	fi, err := os.Stat(filepath.Clean(path))
+	return err == nil && !fi.IsDir()
 }
 
 func hasNonDirAncestor(path string) bool {
