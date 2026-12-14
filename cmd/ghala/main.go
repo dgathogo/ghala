@@ -149,6 +149,7 @@ Commands:
   explain      Show logical/physical query plan (--analyze executes and reports stats)
   schema       Print database DDL schema
   stats        Print live pager and plan-cache statistics
+  inspect      Inspect database header, WAL, page, or freelist offline read-only
   verify       Verify database file pages and indexes offline/online
   backup       Write a consistent database backup to destination path
   vacuum       Compact database pages, reclaim freelist, and rotate encryption salt
@@ -176,6 +177,8 @@ func dispatchSubcommand(
 		return runSchema(ctx, args, stdin, stdout, stderr)
 	case "stats":
 		return runStats(ctx, args, stdin, stdout, stderr)
+	case "inspect":
+		return runInspect(args, stdin, stdout, stderr)
 	case "verify":
 		return runVerify(ctx, args, stdin, stdout, stderr)
 	case "backup":
@@ -329,6 +332,20 @@ func resolveEncryptionKey(
 	stdin io.Reader,
 	stdinConsumed bool,
 ) (ghala.Option, bool, error) {
+	key, hasKey, err := resolveRawEncryptionKey(cf, setFlags, stdin, stdinConsumed)
+	if err != nil || !hasKey {
+		return nil, false, err
+	}
+	defer clear(key)
+	return ghala.WithEncryption(key), true, nil
+}
+
+func resolveRawEncryptionKey(
+	cf *commonFlags,
+	setFlags map[string]bool,
+	stdin io.Reader,
+	stdinConsumed bool,
+) ([]byte, bool, error) {
 	if setFlags["key-file"] && strings.TrimSpace(cf.keyFile) == "" {
 		return nil, false, errors.New("--key-file requires a non-empty file path")
 	}
@@ -368,13 +385,15 @@ func resolveEncryptionKey(
 		}
 		// Check exact 32-byte binary keys before trimming whitespace so raw 0x20/0x0a key bytes stay intact.
 		if len(buf) == 32 {
-			return ghala.WithEncryption(buf), true, nil
+			key := make([]byte, 32)
+			copy(key, buf)
+			return key, true, nil
 		}
-		opt, err := decodeHexKeyBytes(buf, "--key-file")
+		key, err := decodeHexKeyBytes(buf, "--key-file")
 		if err != nil {
 			return nil, false, errors.New("--key-file must contain 32 raw bytes or 64 hexadecimal characters")
 		}
-		return opt, true, nil
+		return key, true, nil
 	}
 
 	if cf.keyStdin {
@@ -393,34 +412,34 @@ func resolveEncryptionKey(
 		if len(line) > maxCLIKeyBytes {
 			return nil, false, errors.New("--key-stdin line exceeds maximum length")
 		}
-		opt, err := decodeHexKeyBytes(line, "--key-stdin")
-		return opt, err == nil, err
+		key, err := decodeHexKeyBytes(line, "--key-stdin")
+		return key, err == nil, err
 	}
 
 	if hasEnvKey {
 		raw := []byte(envKeyHex)
 		defer clear(raw)
-		opt, err := decodeHexKeyBytes(raw, "GHALA_KEY_HEX")
-		return opt, err == nil, err
+		key, err := decodeHexKeyBytes(raw, "GHALA_KEY_HEX")
+		return key, err == nil, err
 	}
 
 	raw := []byte(cf.keyHex)
 	defer clear(raw)
-	opt, err := decodeHexKeyBytes(raw, "--key-hex")
-	return opt, err == nil, err
+	key, err := decodeHexKeyBytes(raw, "--key-hex")
+	return key, err == nil, err
 }
 
-func decodeHexKeyBytes(raw []byte, srcName string) (ghala.Option, error) {
+func decodeHexKeyBytes(raw []byte, srcName string) ([]byte, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) != 64 {
 		return nil, fmt.Errorf("%s must be 64 hexadecimal characters (32 bytes)", srcName)
 	}
-	var key [32]byte
-	defer clear(key[:])
-	if _, err := hex.Decode(key[:], trimmed); err != nil {
+	key := make([]byte, 32)
+	if _, err := hex.Decode(key, trimmed); err != nil {
+		clear(key)
 		return nil, fmt.Errorf("%s must be 64 hexadecimal characters (32 bytes)", srcName)
 	}
-	return ghala.WithEncryption(key[:]), nil
+	return key, nil
 }
 
 func parseDurabilityFlag(mode string) (ghala.Option, error) {
