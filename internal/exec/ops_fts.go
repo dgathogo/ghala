@@ -62,7 +62,7 @@ func splitFTSProjectedCols(
 }
 
 func ftsColumnTypes(tbl *catalog.TableDef, prqlCols []ir.Column, proj []uint16) []eval.ColumnType {
-	out := columnTypesFromPRQL(prqlCols)
+	out := eval.ColumnTypesFromPRQL(prqlCols, nil)
 	if len(out) != len(proj) {
 		return out
 	}
@@ -338,12 +338,11 @@ func (o *ftsSearchOp) Close() error {
 	return nil
 }
 
-func (o *ftsSearchOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *ftsSearchOp) Children() []Operator      { return nil }
+func (o *ftsSearchOp) Children() []Operator { return nil }
 func (o *ftsSearchOp) Explain() ExplainNode {
 	return o.buildExplain("FTSSearch", o.tmpl.explainStr, nil)
 }
-func (o *ftsSearchOp) Stats() OperatorStats { return o.snapshotStats() }
+
 func (o *ftsSearchOp) Rebind(params eval.Params) error {
 	_ = o.Close()
 	o.params = slices.Clone(params)
@@ -703,12 +702,11 @@ func (o *trigramScanOp) Close() error {
 	return nil
 }
 
-func (o *trigramScanOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *trigramScanOp) Children() []Operator      { return nil }
+func (o *trigramScanOp) Children() []Operator { return nil }
 func (o *trigramScanOp) Explain() ExplainNode {
 	return o.buildExplain("TrigramScan", o.tmpl.explainStr, nil)
 }
-func (o *trigramScanOp) Stats() OperatorStats { return o.snapshotStats() }
+
 func (o *trigramScanOp) Rebind(params eval.Params) error {
 	_ = o.Close()
 	o.params = slices.Clone(params)

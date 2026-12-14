@@ -305,40 +305,6 @@ func clonePRQLCols(cols []ir.Column) []ir.Column {
 	return out
 }
 
-func columnTypesFromPRQL(cols []ir.Column) []eval.ColumnType {
-	if len(cols) == 0 {
-		return nil
-	}
-	out := make([]eval.ColumnType, len(cols))
-	for i, c := range cols {
-		out[i] = prqlColumnToColumnType(c)
-	}
-	return out
-}
-
-func prqlColumnToColumnType(c ir.Column) eval.ColumnType {
-	rt := eval.IRTypeToRecordType(c.Type)
-	if rt == record.TypeStruct {
-		fields := columnTypesFromPRQL(c.Fields)
-		if len(fields) == 0 {
-			return eval.ColumnType{Type: record.TypeBool, Nullable: true}
-		}
-		return eval.ColumnType{
-			Type:         record.TypeStruct,
-			Nullable:     true,
-			StructFields: fields,
-		}
-	}
-	if !rt.ValidColumnType() {
-		return eval.ColumnType{Type: record.TypeBool, Nullable: true}
-	}
-	return eval.ColumnType{
-		Type:     rt,
-		Nullable: true,
-		EnumID:   c.EnumID,
-	}
-}
-
 func addChunkAllocDelta(ch *eval.Chunk, prevBytes int64, stats *OperatorStats) {
 	if ch == nil || stats == nil {
 		return

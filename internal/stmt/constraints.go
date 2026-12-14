@@ -238,16 +238,29 @@ func validateTableChecks(
 		evalRow[i] = resolved
 	}
 
-	ectx := eval.EvalContext{
-		Row:              eval.SliceRowView(evalRow),
+	return evaluateNamedCheckPreds(st, compiled.checks, tablePRQL, evalRow, "")
+}
+
+func evaluateNamedCheckPreds(
+	st *execState,
+	checks []compiledCheck,
+	tablePRQL []ir.Column,
+	vals []record.Value,
+	targetName string,
+) error {
+	ectx := &eval.EvalContext{
+		Row:              eval.SliceRowView(vals),
 		Now:              st.now,
 		HasNow:           true,
 		Schema:           tablePRQL,
 		Mem:              st.mem,
 		DisallowVolatile: true,
 	}
-	for _, chk := range compiled.checks {
-		v, err := chk.eval.EvalRow(&ectx)
+	for _, chk := range checks {
+		if targetName != "" && !strings.EqualFold(chk.name, targetName) {
+			continue
+		}
+		v, err := chk.eval.EvalRow(ectx)
 		if err != nil {
 			return err
 		}

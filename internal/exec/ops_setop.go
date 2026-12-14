@@ -54,7 +54,7 @@ func compileSetOpNode(n *plan.PhysicalSetOp) (*compiledSetOp, error) {
 		return nil, err
 	}
 
-	outSchema := columnTypesFromPRQL(n.Columns)
+	outSchema := eval.ColumnTypesFromPRQL(n.Columns, nil)
 	isDynamic := make([]bool, len(n.Columns))
 	enumIDs := make([]int, len(n.Columns))
 	for i, c := range n.Columns {
@@ -376,12 +376,11 @@ func (o *appendOp) Close() error {
 	return firstErr
 }
 
-func (o *appendOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *appendOp) Children() []Operator      { return []Operator{o.left, o.right} }
+func (o *appendOp) Children() []Operator { return []Operator{o.left, o.right} }
 func (o *appendOp) Explain() ExplainNode {
 	return o.buildExplain("Append", o.tmpl.explainStr, []Operator{o.left, o.right})
 }
-func (o *appendOp) Stats() OperatorStats { return o.snapshotStats() }
+
 func (o *appendOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)
@@ -767,8 +766,7 @@ func (o *multisetSetOp) Close() error {
 	return firstErr
 }
 
-func (o *multisetSetOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *multisetSetOp) Children() []Operator      { return []Operator{o.left, o.right} }
+func (o *multisetSetOp) Children() []Operator { return []Operator{o.left, o.right} }
 func (o *multisetSetOp) Explain() ExplainNode {
 	name := "Remove"
 	if o.tmpl.kind == "intersect" {
@@ -776,7 +774,7 @@ func (o *multisetSetOp) Explain() ExplainNode {
 	}
 	return o.buildExplain(name, o.tmpl.explainStr, []Operator{o.left, o.right})
 }
-func (o *multisetSetOp) Stats() OperatorStats { return o.snapshotStats() }
+
 func (o *multisetSetOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)

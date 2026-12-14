@@ -412,7 +412,7 @@ func initProjectBatch(cols []ir.Column) (exprs []ir.Expr, names []string, dirty 
 func exprUsesDirtyOrRowRef(e ir.Expr, dirty []bool) bool {
 	found := false
 	hasDirty := slices.Contains(dirty, true)
-	walkExpr(e, func(node ir.Expr) bool {
+	ir.WalkExpr(e, func(node ir.Expr) bool {
 		switch ex := node.(type) {
 		case *ir.ColumnRef:
 			if ex.Index >= 0 && ex.Index < len(dirty) && dirty[ex.Index] {

@@ -456,24 +456,6 @@ var textPredFuncs = map[string]func(s, sub string) bool{
 	"std.text.ends_with":   strings.HasSuffix,
 }
 
-var stdBinaryOps = map[string]token.Type{
-	"std.add":          token.TokenPlus,
-	"std.sub":          token.TokenMinus,
-	"std.mul":          token.TokenStar,
-	"std.div_i":        token.TokenIntDiv,
-	"std.div_f":        token.TokenSlash,
-	"std.mod":          token.TokenPercent,
-	"std.eq":           token.TokenEq,
-	"std.ne":           token.TokenNeq,
-	"std.gt":           token.TokenGt,
-	"std.lt":           token.TokenLt,
-	"std.gte":          token.TokenGte,
-	"std.lte":          token.TokenLte,
-	"std.and":          token.TokenAnd,
-	"std.or":           token.TokenOr,
-	"std.regex_search": token.TokenRegex,
-}
-
 func mathRound(digits int64, val float64) float64 {
 	if math.IsNaN(val) || math.IsInf(val, 0) {
 		return val
@@ -560,7 +542,7 @@ func valueToUTCTime(v record.Value) (time.Time, bool, error) {
 		sec, nsec := v.Timestamp()
 		return time.Unix(sec, int64(nsec)).UTC(), false, nil
 	case record.TypeDate:
-		return time.Unix(int64(v.DateDays())*secondsPerDay, 0).UTC(), true, nil
+		return time.Unix(int64(v.DateDays())*record.SecondsPerDay, 0).UTC(), true, nil
 	default:
 		return time.Time{}, false, fmt.Errorf("%w: temporal type expected, got %s", record.ErrTypeMismatch, v.Type())
 	}
@@ -627,7 +609,7 @@ func dateTrunc(unit string, v record.Value) (record.Value, error) {
 		return record.Value{}, fmt.Errorf("%w: unsupported date.trunc unit %q", ErrInvalidArgument, unit)
 	}
 	if isDate {
-		days := record.FloorDivInt64(tr.Unix(), secondsPerDay)
+		days := record.FloorDivInt64(tr.Unix(), record.SecondsPerDay)
 		if days < math.MinInt32 || days > math.MaxInt32 {
 			return record.Value{}, record.ErrValueOutOfRange
 		}
@@ -669,13 +651,13 @@ func dateDiff(unit string, startVal, endVal record.Value) (record.Value, error) 
 		sWeek := time.Date(st.Year(), st.Month(), st.Day()-sOff, 0, 0, 0, 0, time.UTC)
 		eWeek := time.Date(et.Year(), et.Month(), et.Day()-eOff, 0, 0, 0, 0, time.UTC)
 		return subInt64Val(
-			record.FloorDivInt64(eWeek.Unix(), 7*secondsPerDay),
-			record.FloorDivInt64(sWeek.Unix(), 7*secondsPerDay),
+			record.FloorDivInt64(eWeek.Unix(), 7*record.SecondsPerDay),
+			record.FloorDivInt64(sWeek.Unix(), 7*record.SecondsPerDay),
 		)
 	case "day":
 		return subInt64Val(
-			record.FloorDivInt64(et.Unix(), secondsPerDay),
-			record.FloorDivInt64(st.Unix(), secondsPerDay),
+			record.FloorDivInt64(et.Unix(), record.SecondsPerDay),
+			record.FloorDivInt64(st.Unix(), record.SecondsPerDay),
 		)
 	case "hour":
 		return subInt64Val(record.FloorDivInt64(et.Unix(), 3600), record.FloorDivInt64(st.Unix(), 3600))
@@ -708,7 +690,7 @@ func dateDiff(unit string, startVal, endVal record.Value) (record.Value, error) 
 		if err != nil {
 			return record.Value{}, err
 		}
-		ns, err := mulInt64(dSec, nanosPerSecond)
+		ns, err := mulInt64(dSec, record.NanosPerSecond)
 		if err != nil {
 			return record.Value{}, err
 		}
@@ -737,15 +719,15 @@ func addInt64Val(a, b int64) (record.Value, error) {
 func timeDiff(u string, sNanos, eNanos int64) (record.Value, error) {
 	switch u {
 	case "hour":
-		return record.IntValue(eNanos/nanosPerHour - sNanos/nanosPerHour), nil
+		return record.IntValue(eNanos/record.NanosPerHour - sNanos/record.NanosPerHour), nil
 	case "minute":
-		return record.IntValue(eNanos/nanosPerMinute - sNanos/nanosPerMinute), nil
+		return record.IntValue(eNanos/record.NanosPerMinute - sNanos/record.NanosPerMinute), nil
 	case "second":
-		return record.IntValue(eNanos/nanosPerSecond - sNanos/nanosPerSecond), nil
+		return record.IntValue(eNanos/record.NanosPerSecond - sNanos/record.NanosPerSecond), nil
 	case "millisecond":
-		return record.IntValue(eNanos/nanosPerMillisecond - sNanos/nanosPerMillisecond), nil
+		return record.IntValue(eNanos/record.NanosPerMillisecond - sNanos/record.NanosPerMillisecond), nil
 	case "microsecond":
-		return record.IntValue(eNanos/nanosPerMicrosecond - sNanos/nanosPerMicrosecond), nil
+		return record.IntValue(eNanos/record.NanosPerMicrosecond - sNanos/record.NanosPerMicrosecond), nil
 	case "nanosecond":
 		return record.IntValue(eNanos - sNanos), nil
 	default:
@@ -770,12 +752,12 @@ func dateToText(format string, val record.Value) (record.Value, error) {
 		}
 	case record.TypeTime:
 		nanos := val.TimeNanos()
-		h := int(nanos / nanosPerHour)
-		rem := nanos % nanosPerHour
-		m := int(rem / nanosPerMinute)
-		rem %= nanosPerMinute
-		s := int(rem / nanosPerSecond)
-		ns := int(rem % nanosPerSecond)
+		h := int(nanos / record.NanosPerHour)
+		rem := nanos % record.NanosPerHour
+		m := int(rem / record.NanosPerMinute)
+		rem %= record.NanosPerMinute
+		s := int(rem / record.NanosPerSecond)
+		ns := int(rem % record.NanosPerSecond)
 		t = time.Date(1970, 1, 1, h, m, s, ns, time.UTC)
 	default:
 		return record.Value{}, fmt.Errorf(

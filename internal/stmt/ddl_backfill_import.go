@@ -342,42 +342,6 @@ func validateAddColumnChecks(
 	}
 }
 
-func evaluateNamedCheckPreds(
-	st *execState,
-	checks []compiledCheck,
-	tablePRQL []ir.Column,
-	vals []record.Value,
-	targetName string,
-) error {
-	ectx := &eval.EvalContext{
-		Row:              eval.SliceRowView(vals),
-		Now:              st.now,
-		HasNow:           true,
-		Schema:           tablePRQL,
-		Mem:              st.mem,
-		DisallowVolatile: true,
-	}
-	for _, chk := range checks {
-		if targetName != "" && !strings.EqualFold(chk.name, targetName) {
-			continue
-		}
-		v, err := chk.eval.EvalRow(ectx)
-		if err != nil {
-			return err
-		}
-		if v.IsNull() {
-			continue
-		}
-		if v.Type() != record.TypeBool {
-			return fmt.Errorf("%w: check %q evaluated to %s, want bool", ErrCheckViolation, chk.name, v.Type())
-		}
-		if !v.Bool() {
-			return fmt.Errorf("%w: %s", ErrCheckViolation, chk.name)
-		}
-	}
-	return nil
-}
-
 func validateAddColumnFK(st *execState, updatedTbl *catalog.TableDef, initialDefault record.Value) error {
 	newCol := updatedTbl.Columns[len(updatedTbl.Columns)-1]
 	cat := st.sctx.WCat.Current()

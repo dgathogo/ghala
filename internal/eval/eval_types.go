@@ -17,12 +17,6 @@ import (
 )
 
 const (
-	secondsPerDay          = 86_400
-	nanosPerSecond         = 1_000_000_000
-	nanosPerMicrosecond    = 1_000
-	nanosPerMillisecond    = 1_000_000
-	nanosPerMinute         = 60 * nanosPerSecond
-	nanosPerHour           = 3600 * nanosPerSecond
 	minInt64AsFloat64      = -0x1p63
 	maxInt64PlusOneFloat64 = 0x1p63
 )
@@ -77,6 +71,54 @@ func IRTypeToRecordType(t ir.Type) record.Type {
 		return record.TypeStruct
 	default:
 		return record.TypeNull
+	}
+}
+
+// ColumnTypesFromPRQL converts resolved PRQL schema columns into execution ColumnTypes.
+// When resolveComposite is non-nil, composite types without inline fields are resolved via it.
+func ColumnTypesFromPRQL(
+	cols []ir.Column,
+	resolveComposite func(typeName string) ([]ir.Column, bool),
+) []ColumnType {
+	if len(cols) == 0 {
+		return nil
+	}
+	out := make([]ColumnType, len(cols))
+	for i, c := range cols {
+		out[i] = ColumnTypeFromPRQL(c, resolveComposite)
+	}
+	return out
+}
+
+// ColumnTypeFromPRQL converts one resolved PRQL column into an execution ColumnType.
+func ColumnTypeFromPRQL(
+	c ir.Column,
+	resolveComposite func(typeName string) ([]ir.Column, bool),
+) ColumnType {
+	rt := IRTypeToRecordType(c.Type)
+	if rt == record.TypeStruct {
+		fields := c.Fields
+		if len(fields) == 0 && c.TypeName != "" && resolveComposite != nil {
+			if cf, ok := resolveComposite(c.TypeName); ok {
+				fields = cf
+			}
+		}
+		if len(fields) == 0 {
+			return ColumnType{Type: record.TypeBool, Nullable: true}
+		}
+		return ColumnType{
+			Type:         record.TypeStruct,
+			Nullable:     true,
+			StructFields: ColumnTypesFromPRQL(fields, resolveComposite),
+		}
+	}
+	if !rt.ValidColumnType() {
+		return ColumnType{Type: record.TypeBool, Nullable: true}
+	}
+	return ColumnType{
+		Type:     rt,
+		Nullable: true,
+		EnumID:   c.EnumID,
 	}
 }
 
@@ -364,11 +406,11 @@ func coerceParamValue(p *ir.Param, params Params) (record.Value, error) {
 		}
 	}
 	if target == record.TypeTimestamp && val.Type() == record.TypeDate {
-		return record.TimestampValue(int64(val.DateDays())*secondsPerDay, 0)
+		return record.TimestampValue(int64(val.DateDays())*record.SecondsPerDay, 0)
 	}
 	if target == record.TypeDate && val.Type() == record.TypeTimestamp {
 		sec, _ := val.Timestamp()
-		days := record.FloorDivInt64(sec, secondsPerDay)
+		days := record.FloorDivInt64(sec, record.SecondsPerDay)
 		if days < math.MinInt32 || days > math.MaxInt32 {
 			return record.Value{}, record.ErrValueOutOfRange
 		}
@@ -405,7 +447,7 @@ func formatValueText(val record.Value) (string, error) {
 	case record.TypeBlob:
 		return hex.EncodeToString(val.Bytes()), nil
 	case record.TypeDate:
-		t := time.Unix(int64(val.DateDays())*secondsPerDay, 0).UTC()
+		t := time.Unix(int64(val.DateDays())*record.SecondsPerDay, 0).UTC()
 		return fmt.Sprintf("%04d-%02d-%02d", t.Year(), int(t.Month()), t.Day()), nil
 	case record.TypeTime:
 		return formatTimeNanos(val.TimeNanos()), nil
@@ -444,12 +486,12 @@ func formatValueText(val record.Value) (string, error) {
 }
 
 func formatTimeNanos(nanos int64) string {
-	h := nanos / nanosPerHour
-	rem := nanos % nanosPerHour
-	m := rem / nanosPerMinute
-	rem %= nanosPerMinute
-	s := rem / nanosPerSecond
-	ns := rem % nanosPerSecond
+	h := nanos / record.NanosPerHour
+	rem := nanos % record.NanosPerHour
+	m := rem / record.NanosPerMinute
+	rem %= record.NanosPerMinute
+	s := rem / record.NanosPerSecond
+	ns := rem % record.NanosPerSecond
 	if ns == 0 {
 		return fmt.Sprintf("%02d:%02d:%02d", h, m, s)
 	}
@@ -648,7 +690,7 @@ func castToDate(val record.Value) (record.Value, error) {
 	switch val.Type() {
 	case record.TypeTimestamp:
 		sec, _ := val.Timestamp()
-		days := record.FloorDivInt64(sec, secondsPerDay)
+		days := record.FloorDivInt64(sec, record.SecondsPerDay)
 		if days < math.MinInt32 || days > math.MaxInt32 {
 			return record.Value{}, record.ErrValueOutOfRange
 		}
@@ -664,8 +706,8 @@ func castToTime(val record.Value) (record.Value, error) {
 	switch val.Type() {
 	case record.TypeTimestamp:
 		sec, nsec := val.Timestamp()
-		daySec := ((sec % secondsPerDay) + secondsPerDay) % secondsPerDay
-		return record.TimeValue(daySec*nanosPerSecond + int64(nsec))
+		daySec := ((sec % record.SecondsPerDay) + record.SecondsPerDay) % record.SecondsPerDay
+		return record.TimeValue(daySec*record.NanosPerSecond + int64(nsec))
 	case record.TypeText:
 		return parseTimeString(strings.TrimSpace(val.Text()))
 	default:
@@ -676,7 +718,7 @@ func castToTime(val record.Value) (record.Value, error) {
 func castToTimestamp(val record.Value) (record.Value, error) {
 	switch val.Type() {
 	case record.TypeDate:
-		return record.TimestampValue(int64(val.DateDays())*secondsPerDay, 0)
+		return record.TimestampValue(int64(val.DateDays())*record.SecondsPerDay, 0)
 	case record.TypeText:
 		return parseTimestampString(strings.TrimSpace(val.Text()))
 	default:

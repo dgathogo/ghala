@@ -223,7 +223,7 @@ func evalBinaryNullness(
 }
 
 func evalCallNullness(ex *ir.Call, isTargetNull func(int) bool) (mustBeNull, mustNotBeTrue bool) {
-	if tok, ok := stdBinaryOpMap[ex.Func]; ok && len(ex.Args) == 2 {
+	if tok, ok := ir.StdBinaryOp(ex.Func); ok && len(ex.Args) == 2 {
 		return evalBinaryNullness(tok, ex.Args[0].Value, ex.Args[1].Value, isTargetNull)
 	}
 	switch ex.Func {
@@ -326,7 +326,7 @@ func findAntiJoinConjunct(conjuncts []ir.Expr, j *LogicalJoin, leftLen, rightLen
 }
 
 func exprSideUse(e ir.Expr, leftLen int) (usesLeft, usesRight bool) {
-	walkExpr(e, func(node ir.Expr) bool {
+	ir.WalkExpr(e, func(node ir.Expr) bool {
 		switch ex := node.(type) {
 		case *ir.ColumnRef:
 			if ex.Index < leftLen {
@@ -648,7 +648,7 @@ func hasExactPKOrUniqueFilter(tbl *catalog.TableDef, pred ir.Expr) bool {
 
 func exprHasColRef(e ir.Expr) bool {
 	found := false
-	walkExpr(e, func(node ir.Expr) bool {
+	ir.WalkExpr(e, func(node ir.Expr) bool {
 		switch node.(type) {
 		case *ir.ColumnRef, *ir.RowRef:
 			found = true
@@ -661,7 +661,7 @@ func exprHasColRef(e ir.Expr) bool {
 
 func exprHasRowRef(e ir.Expr) bool {
 	found := false
-	walkExpr(e, func(node ir.Expr) bool {
+	ir.WalkExpr(e, func(node ir.Expr) bool {
 		if _, ok := node.(*ir.RowRef); ok {
 			found = true
 			return false
@@ -791,7 +791,7 @@ func buildOrderedInnerJoin(
 	}
 	for pi := range preds {
 		mask := make([]bool, len(leaves))
-		walkExpr(preds[pi].expr, func(ex ir.Expr) bool {
+		ir.WalkExpr(preds[pi].expr, func(ex ir.Expr) bool {
 			if ref, ok := ex.(*ir.ColumnRef); ok && ref.Index >= 0 && ref.Index < totalCols {
 				mask[colToLeaf[ref.Index]] = true
 			}
@@ -957,7 +957,7 @@ func matchInequalityExpr(e ir.Expr) (lhs, rhs ir.Expr, op valcmp.CompareOp, ok b
 		lhs, rhs = ex.Left, ex.Right
 	case *ir.Call:
 		var mapped bool
-		if tok, mapped = stdBinaryOpMap[ex.Func]; mapped && len(ex.Args) == 2 {
+		if tok, mapped = ir.StdBinaryOp(ex.Func); mapped && len(ex.Args) == 2 {
 			lhs, rhs = ex.Args[0].Value, ex.Args[1].Value
 		}
 	}
@@ -1095,7 +1095,7 @@ func splitJoinCondition(on ir.Expr, leftLen, rightLen int) (equi []JoinKeyPair, 
 		rUL, rUR := exprSideUse(rhs, leftLen)
 		switch {
 		case lUL && !lUR && !rUL && rUR:
-			lEnum, rEnum := exprEnumID(lhs), exprEnumID(rhs)
+			lEnum, rEnum := ir.ExprEnumID(lhs), ir.ExprEnumID(rhs)
 			equi = append(equi, JoinKeyPair{
 				LeftExpr:    lhs,
 				RightExpr:   remapExprCols(rhs, rightShift),
@@ -1103,7 +1103,7 @@ func splitJoinCondition(on ir.Expr, leftLen, rightLen int) (equi []JoinKeyPair, 
 				RightEnumID: rEnum,
 			})
 		case !lUL && lUR && rUL && !rUR:
-			lEnum, rEnum := exprEnumID(rhs), exprEnumID(lhs)
+			lEnum, rEnum := ir.ExprEnumID(rhs), ir.ExprEnumID(lhs)
 			equi = append(equi, JoinKeyPair{
 				LeftExpr:    rhs,
 				RightExpr:   remapExprCols(lhs, rightShift),
@@ -1115,18 +1115,6 @@ func splitJoinCondition(on ir.Expr, leftLen, rightLen int) (equi []JoinKeyPair, 
 		}
 	}
 	return equi, joinConjuncts(resParts)
-}
-
-func exprEnumID(e ir.Expr) int {
-	switch ex := e.(type) {
-	case *ir.ColumnRef:
-		return ex.EnumID
-	case *ir.EnumRef:
-		return ex.EnumID
-	case *ir.Param:
-		return ex.EnumID
-	}
-	return 0
 }
 
 func equiKeysToExpr(equi []JoinKeyPair, leftLen int, rightCols []ir.Column) ir.Expr {
@@ -1163,7 +1151,7 @@ func extractScanAndFilter(node LogicalNode) (*LogicalScan, ir.Expr, bool) {
 
 func maxParamIndex(e ir.Expr) int {
 	maxP := 0
-	walkExpr(e, func(node ir.Expr) bool {
+	ir.WalkExpr(e, func(node ir.Expr) bool {
 		if p, ok := node.(*ir.Param); ok && p.Index > maxP {
 			maxP = p.Index
 		}
@@ -1684,7 +1672,7 @@ func planJoinNode(j *LogicalJoin, pctx physCtx) (PhysicalNode, error) {
 // ---------------------------------------------------------------------------
 
 func collectExprColRefsSplit(e ir.Expr, leftLen int, leftNeed, rightNeed []bool) {
-	walkExpr(e, func(node ir.Expr) bool {
+	ir.WalkExpr(e, func(node ir.Expr) bool {
 		switch ex := node.(type) {
 		case *ir.ColumnRef:
 			if ex.Index >= 0 && ex.Index < leftLen {

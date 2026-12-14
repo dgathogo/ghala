@@ -31,34 +31,14 @@ func tablePRQLColumns(cat *catalog.Catalog, tbl *catalog.TableDef) []ir.Column {
 }
 
 func prqlTypeToRecordType(t ir.Type) (record.Type, bool) {
-	switch t {
-	case ir.TypeBool:
-		return record.TypeBool, true
-	case ir.TypeInt:
-		return record.TypeInt, true
-	case ir.TypeFloat:
-		return record.TypeFloat, true
-	case ir.TypeText:
-		return record.TypeText, true
-	case ir.TypeBlob:
-		return record.TypeBlob, true
-	case ir.TypeDate:
-		return record.TypeDate, true
-	case ir.TypeTime:
-		return record.TypeTime, true
-	case ir.TypeTimestamp:
-		return record.TypeTimestamp, true
-	case ir.TypeUUID:
-		return record.TypeUUID, true
-	case ir.TypeEnum:
-		return record.TypeEnum, true
-	case ir.TypeJSON:
-		return record.TypeJSON, true
-	case ir.TypeComposite:
-		return record.TypeStruct, true
-	default:
+	if t == ir.TypeTuple {
 		return 0, false
 	}
+	rt := eval.IRTypeToRecordType(t)
+	if !rt.ValidColumnType() {
+		return 0, false
+	}
+	return rt, true
 }
 
 func evalAssignExpr(
@@ -1124,39 +1104,11 @@ func (o *returningOp) Rebind(params eval.Params) error {
 }
 
 func columnTypesFromPRQL(cat *catalog.Catalog, cols []ir.Column) []eval.ColumnType {
-	out := make([]eval.ColumnType, len(cols))
-	for i, c := range cols {
-		out[i] = prqlColToExecType(cat, c)
+	var resolveComposite func(string) ([]ir.Column, bool)
+	if cat != nil {
+		resolveComposite = cat.Composite
 	}
-	return out
-}
-
-func prqlColToExecType(cat *catalog.Catalog, c ir.Column) eval.ColumnType {
-	rt, ok := prqlTypeToRecordType(c.Type)
-	if !ok {
-		return eval.ColumnType{Type: record.TypeBool, Nullable: true}
-	}
-	if rt == record.TypeStruct {
-		fields := c.Fields
-		if len(fields) == 0 && c.TypeName != "" && cat != nil {
-			if cf, ok := cat.Composite(c.TypeName); ok {
-				fields = cf
-			}
-		}
-		if len(fields) == 0 {
-			return eval.ColumnType{Type: record.TypeBool, Nullable: true}
-		}
-		return eval.ColumnType{
-			Type:         record.TypeStruct,
-			Nullable:     true,
-			StructFields: columnTypesFromPRQL(cat, fields),
-		}
-	}
-	return eval.ColumnType{
-		Type:     rt,
-		Nullable: true,
-		EnumID:   c.EnumID,
-	}
+	return eval.ColumnTypesFromPRQL(cols, resolveComposite)
 }
 
 func sanitizeReturningType(ct eval.ColumnType) (eval.ColumnType, bool) {

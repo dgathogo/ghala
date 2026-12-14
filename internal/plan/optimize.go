@@ -1713,11 +1713,68 @@ func buildExprKeyBound(
 	return bs, -1
 }
 
+type cmpTarget struct {
+	colIdx         int
+	enumID         int
+	canStartsWith  bool
+	staticSubsumes bool
+	paramSubsumes  bool
+}
+
+func keyCmpTarget(key resolvedIndexKey) cmpTarget {
+	return cmpTarget{
+		colIdx:         key.colIdx,
+		enumID:         key.enumID,
+		canStartsWith:  !key.isDynamic && key.recType == record.TypeText,
+		staticSubsumes: !key.isDynamic,
+		paramSubsumes:  false,
+	}
+}
+
+func metaCmpTarget(colIdx int, metas []colMeta) (cmpTarget, bool) {
+	if colIdx < 0 || colIdx >= len(metas) {
+		return cmpTarget{}, false
+	}
+	rt, ok := prqlTypeToRecordType(metas[colIdx].typ)
+	return cmpTarget{
+		colIdx:         colIdx,
+		enumID:         metas[colIdx].enumID,
+		canStartsWith:  ok && rt == record.TypeText,
+		staticSubsumes: true,
+		paramSubsumes:  true,
+	}, true
+}
+
 func extractComparisonsForKey(
 	conjIdx int,
 	e ir.Expr,
 	key resolvedIndexKey,
 	folder ConstantFolder,
+) []predComparison {
+	tgt := keyCmpTarget(key)
+	return extractComparisonsWith(conjIdx, e, folder, func(side ir.Expr) (cmpTarget, bool) {
+		if !exprEqual(side, key.expr) {
+			return cmpTarget{}, false
+		}
+		return tgt, true
+	})
+}
+
+func extractComparisons(conjIdx int, e ir.Expr, metas []colMeta, folder ConstantFolder) []predComparison {
+	return extractComparisonsWith(conjIdx, e, folder, func(side ir.Expr) (cmpTarget, bool) {
+		ref, ok := side.(*ir.ColumnRef)
+		if !ok || len(ref.Path) != 0 {
+			return cmpTarget{}, false
+		}
+		return metaCmpTarget(ref.Index, metas)
+	})
+}
+
+func extractComparisonsWith(
+	conjIdx int,
+	e ir.Expr,
+	folder ConstantFolder,
+	match func(ir.Expr) (cmpTarget, bool),
 ) []predComparison {
 	if e == nil {
 		return nil
@@ -1728,107 +1785,52 @@ func extractComparisonsForKey(
 		if !isCmp {
 			return nil
 		}
-		return makeKeyComparisonPair(conjIdx, op, ex.Left, ex.Right, key, folder, 1)
+		return makeComparisonPair(conjIdx, op, ex.Left, ex.Right, folder, 1, match)
 	case *ir.Call:
-		if tok, ok := stdBinaryOpMap[ex.Func]; ok && len(ex.Args) == 2 {
+		if tok, ok := ir.StdBinaryOp(ex.Func); ok && len(ex.Args) == 2 {
 			if op, isCmp := tokenToCompareOp(tok); isCmp {
-				return makeKeyComparisonPair(conjIdx, op, ex.Args[0].Value, ex.Args[1].Value, key, folder, 1)
+				return makeComparisonPair(conjIdx, op, ex.Args[0].Value, ex.Args[1].Value, folder, 1, match)
 			}
 		}
-		if ex.Func == "std.text.starts_with" && len(ex.Args) == 2 &&
-			!key.isDynamic && key.recType == record.TypeText &&
-			exprEqual(ex.Args[1].Value, key.expr) {
-			return extractStartsWithAtoms(conjIdx, key.colIdx, ex.Args[0].Value, folder, true)
+		if ex.Func == "std.text.starts_with" && len(ex.Args) == 2 {
+			if tgt, ok := match(ex.Args[1].Value); ok && tgt.canStartsWith {
+				return extractStartsWithAtoms(conjIdx, tgt.colIdx, ex.Args[0].Value, folder)
+			}
 		}
 		if ex.Func == "std.in" && len(ex.Args) == 2 {
-			if rng, ok := ex.Args[0].Value.(*ir.Range); ok && exprEqual(ex.Args[1].Value, key.expr) {
-				var parts []predComparison
-				reqParts := 0
-				if rng.Start != nil {
-					reqParts++
-					if cmp, ok := buildKeySingleComparison(conjIdx, valcmp.OpGte, rng.Start, key, folder, 0); ok {
-						parts = append(parts, cmp)
+			if rng, ok := ex.Args[0].Value.(*ir.Range); ok {
+				if tgt, ok := match(ex.Args[1].Value); ok {
+					var parts []predComparison
+					reqParts := 0
+					if rng.Start != nil {
+						reqParts++
+						if cmp, ok := buildSingleComparison(conjIdx, tgt, valcmp.OpGte, rng.Start, folder, 0); ok {
+							parts = append(parts, cmp)
+						}
 					}
-				}
-				if rng.End != nil {
-					reqParts++
-					if cmp, ok := buildKeySingleComparison(conjIdx, valcmp.OpLte, rng.End, key, folder, 0); ok {
-						parts = append(parts, cmp)
+					if rng.End != nil {
+						reqParts++
+						if cmp, ok := buildSingleComparison(conjIdx, tgt, valcmp.OpLte, rng.End, folder, 0); ok {
+							parts = append(parts, cmp)
+						}
 					}
-				}
-				allStatic := reqParts > 0 && len(parts) == reqParts
-				for _, p := range parts {
-					if p.isParam || !p.hasVal {
-						allStatic = false
-						break
+					allStatic := reqParts > 0 && len(parts) == reqParts
+					for _, p := range parts {
+						if p.isParam || !p.hasVal {
+							allStatic = false
+							break
+						}
 					}
+					for i := range parts {
+						parts[i].groupParts = reqParts
+						parts[i].subsumable = allStatic && tgt.staticSubsumes
+					}
+					return parts
 				}
-				for i := range parts {
-					parts[i].groupParts = reqParts
-					parts[i].subsumable = allStatic && !key.isDynamic
-				}
-				return parts
 			}
 		}
 	}
 	return nil
-}
-
-func makeKeyComparisonPair(
-	conjIdx int,
-	op valcmp.CompareOp,
-	left, right ir.Expr,
-	key resolvedIndexKey,
-	folder ConstantFolder,
-	groupParts int,
-) []predComparison {
-	if exprEqual(left, key.expr) {
-		if cmp, ok := buildKeySingleComparison(conjIdx, op, right, key, folder, groupParts); ok {
-			return []predComparison{cmp}
-		}
-	}
-	if exprEqual(right, key.expr) {
-		if cmp, ok := buildKeySingleComparison(conjIdx, flipCompareOp(op), left, key, folder, groupParts); ok {
-			return []predComparison{cmp}
-		}
-	}
-	return nil
-}
-
-func buildKeySingleComparison(
-	conjIdx int,
-	op valcmp.CompareOp,
-	rhs ir.Expr,
-	key resolvedIndexKey,
-	folder ConstantFolder,
-	groupParts int,
-) (predComparison, bool) {
-	if _, isParam := rhs.(*ir.Param); isParam {
-		return predComparison{
-			conjIdx:    conjIdx,
-			colIdx:     key.colIdx,
-			op:         op,
-			rhs:        rhs,
-			isParam:    true,
-			subsumable: false,
-			groupParts: groupParts,
-			enumID:     key.enumID,
-		}, true
-	}
-	if val, ok, err := exprToRecordValue(rhs, folder); err == nil && ok {
-		return predComparison{
-			conjIdx:    conjIdx,
-			colIdx:     key.colIdx,
-			op:         op,
-			rhs:        rhs,
-			rhsVal:     val,
-			hasVal:     true,
-			subsumable: !key.isDynamic,
-			groupParts: groupParts,
-			enumID:     key.enumID,
-		}, true
-	}
-	return predComparison{}, false
 }
 
 func buildColumnBounds(
@@ -1873,67 +1875,6 @@ func buildColumnBounds(
 	return bounds, -1
 }
 
-func extractComparisons(conjIdx int, e ir.Expr, metas []colMeta, folder ConstantFolder) []predComparison {
-	if e == nil {
-		return nil
-	}
-	switch ex := e.(type) {
-	case *ir.Binary:
-		op, isCmp := tokenToCompareOp(ex.Op)
-		if !isCmp {
-			return nil
-		}
-		return makeComparisonPair(conjIdx, op, ex.Left, ex.Right, metas, folder, 1)
-	case *ir.Call:
-		if tok, ok := stdBinaryOpMap[ex.Func]; ok && len(ex.Args) == 2 {
-			if op, isCmp := tokenToCompareOp(tok); isCmp {
-				return makeComparisonPair(conjIdx, op, ex.Args[0].Value, ex.Args[1].Value, metas, folder, 1)
-			}
-		}
-		if ex.Func == "std.text.starts_with" && len(ex.Args) == 2 {
-			if ref, ok := ex.Args[1].Value.(*ir.ColumnRef); ok && len(ref.Path) == 0 &&
-				ref.Index >= 0 && ref.Index < len(metas) {
-				if rt, ok := prqlTypeToRecordType(metas[ref.Index].typ); ok && rt == record.TypeText {
-					return extractStartsWithAtoms(conjIdx, ref.Index, ex.Args[0].Value, folder, true)
-				}
-			}
-		}
-		if ex.Func == "std.in" && len(ex.Args) == 2 {
-			if rng, ok := ex.Args[0].Value.(*ir.Range); ok {
-				if ref, ok := ex.Args[1].Value.(*ir.ColumnRef); ok && len(ref.Path) == 0 {
-					var parts []predComparison
-					reqParts := 0
-					if rng.Start != nil {
-						reqParts++
-						parts = append(
-							parts,
-							makeComparisonPair(conjIdx, valcmp.OpGte, ref, rng.Start, metas, folder, 0)...)
-					}
-					if rng.End != nil {
-						reqParts++
-						parts = append(
-							parts,
-							makeComparisonPair(conjIdx, valcmp.OpLte, ref, rng.End, metas, folder, 0)...)
-					}
-					allStatic := reqParts > 0 && len(parts) == reqParts
-					for _, p := range parts {
-						if p.isParam || !p.hasVal {
-							allStatic = false
-							break
-						}
-					}
-					for i := range parts {
-						parts[i].groupParts = reqParts
-						parts[i].subsumable = allStatic
-					}
-					return parts
-				}
-			}
-		}
-	}
-	return nil
-}
-
 func nextUTF8Prefix(prefix string) (string, bool) {
 	end := len(prefix)
 	for end > 0 {
@@ -1957,7 +1898,6 @@ func extractStartsWithAtoms(
 	conjIdx, colIdx int,
 	prefixExpr ir.Expr,
 	folder ConstantFolder,
-	allowSubsumable bool,
 ) []predComparison {
 	val, ok, err := exprToRecordValue(prefixExpr, folder)
 	if err != nil || !ok || val.IsNull() || val.Type() != record.TypeText {
@@ -1975,7 +1915,7 @@ func extractStartsWithAtoms(
 		hasVal:  true,
 	}
 	if upper, hasUpper := nextUTF8Prefix(prefix); hasUpper {
-		lo.subsumable = allowSubsumable
+		lo.subsumable = true
 		lo.groupParts = 2
 		hi := predComparison{
 			conjIdx:    conjIdx,
@@ -1983,7 +1923,7 @@ func extractStartsWithAtoms(
 			op:         valcmp.OpLt,
 			rhsVal:     record.TextValue(upper),
 			hasVal:     true,
-			subsumable: allowSubsumable,
+			subsumable: true,
 			groupParts: 2,
 		}
 		return []predComparison{lo, hi}
@@ -1997,25 +1937,17 @@ func makeComparisonPair(
 	conjIdx int,
 	op valcmp.CompareOp,
 	left, right ir.Expr,
-	metas []colMeta,
 	folder ConstantFolder,
 	groupParts int,
+	match func(ir.Expr) (cmpTarget, bool),
 ) []predComparison {
-	if ref, ok := left.(*ir.ColumnRef); ok && len(ref.Path) == 0 {
-		if cmp, ok := buildSingleComparison(conjIdx, ref.Index, op, right, metas, folder, groupParts); ok {
+	if tgt, ok := match(left); ok {
+		if cmp, ok := buildSingleComparison(conjIdx, tgt, op, right, folder, groupParts); ok {
 			return []predComparison{cmp}
 		}
 	}
-	if ref, ok := right.(*ir.ColumnRef); ok && len(ref.Path) == 0 {
-		if cmp, ok := buildSingleComparison(
-			conjIdx,
-			ref.Index,
-			flipCompareOp(op),
-			left,
-			metas,
-			folder,
-			groupParts,
-		); ok {
+	if tgt, ok := match(right); ok {
+		if cmp, ok := buildSingleComparison(conjIdx, tgt, flipCompareOp(op), left, folder, groupParts); ok {
 			return []predComparison{cmp}
 		}
 	}
@@ -2023,39 +1955,36 @@ func makeComparisonPair(
 }
 
 func buildSingleComparison(
-	conjIdx, colIdx int,
+	conjIdx int,
+	tgt cmpTarget,
 	op valcmp.CompareOp,
 	rhs ir.Expr,
-	metas []colMeta,
 	folder ConstantFolder,
 	groupParts int,
 ) (predComparison, bool) {
-	if colIdx < 0 || colIdx >= len(metas) {
-		return predComparison{}, false
-	}
 	if _, isParam := rhs.(*ir.Param); isParam {
 		return predComparison{
 			conjIdx:    conjIdx,
-			colIdx:     colIdx,
+			colIdx:     tgt.colIdx,
 			op:         op,
 			rhs:        rhs,
 			isParam:    true,
-			subsumable: groupParts == 1,
+			subsumable: tgt.paramSubsumes && groupParts == 1,
 			groupParts: groupParts,
-			enumID:     metas[colIdx].enumID,
+			enumID:     tgt.enumID,
 		}, true
 	}
 	if val, ok, err := exprToRecordValue(rhs, folder); err == nil && ok {
 		return predComparison{
 			conjIdx:    conjIdx,
-			colIdx:     colIdx,
+			colIdx:     tgt.colIdx,
 			op:         op,
 			rhs:        rhs,
 			rhsVal:     val,
 			hasVal:     true,
-			subsumable: true,
+			subsumable: tgt.staticSubsumes,
 			groupParts: groupParts,
-			enumID:     metas[colIdx].enumID,
+			enumID:     tgt.enumID,
 		}, true
 	}
 	return predComparison{}, false

@@ -18,82 +18,12 @@ import (
 )
 
 const (
-	secondsPerDay    = 86_400
 	maxExprWalkDepth = 256
 	dateOnlyLayout   = "2006-01-02"
 )
 
-var stdBinaryOpMap = map[string]token.Type{
-	"std.add":          token.TokenPlus,
-	"std.sub":          token.TokenMinus,
-	"std.mul":          token.TokenStar,
-	"std.div_i":        token.TokenIntDiv,
-	"std.div_f":        token.TokenSlash,
-	"std.mod":          token.TokenPercent,
-	"std.eq":           token.TokenEq,
-	"std.ne":           token.TokenNeq,
-	"std.gt":           token.TokenGt,
-	"std.lt":           token.TokenLt,
-	"std.gte":          token.TokenGte,
-	"std.lte":          token.TokenLte,
-	"std.and":          token.TokenAnd,
-	"std.or":           token.TokenOr,
-	"std.regex_search": token.TokenRegex,
-}
-
-// walkExpr visits e and its children in pre-order; returning false from fn stops the walk early.
-func walkExpr(e ir.Expr, fn func(ir.Expr) bool) bool {
-	if e == nil {
-		return true
-	}
-	if !fn(e) {
-		return false
-	}
-	switch ex := e.(type) {
-	case *ir.Unary:
-		return walkExpr(ex.Expr, fn)
-	case *ir.IsNull:
-		return walkExpr(ex.Expr, fn)
-	case *ir.Binary:
-		return walkExpr(ex.Left, fn) && walkExpr(ex.Right, fn)
-	case *ir.Call:
-		for _, a := range ex.Args {
-			if !walkExpr(a.Value, fn) {
-				return false
-			}
-		}
-	case *ir.FString:
-		for _, p := range ex.Parts {
-			if !walkExpr(p.Expr, fn) {
-				return false
-			}
-		}
-	case *ir.Array:
-		for _, it := range ex.Items {
-			if !walkExpr(it, fn) {
-				return false
-			}
-		}
-	case *ir.Tuple:
-		for _, f := range ex.Fields {
-			if !walkExpr(f.Value, fn) {
-				return false
-			}
-		}
-	case *ir.Range:
-		return walkExpr(ex.Start, fn) && walkExpr(ex.End, fn)
-	case *ir.Case:
-		for _, br := range ex.Branches {
-			if !walkExpr(br.Condition, fn) || !walkExpr(br.Value, fn) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
 func collectExprColRefs(e ir.Expr, used []bool) {
-	walkExpr(e, func(node ir.Expr) bool {
+	ir.WalkExpr(e, func(node ir.Expr) bool {
 		switch ex := node.(type) {
 		case *ir.ColumnRef:
 			if ex.Index >= 0 && ex.Index < len(used) {
@@ -113,7 +43,7 @@ func collectExprColRefs(e ir.Expr, used []bool) {
 
 func exprHasColumnOrParam(e ir.Expr) bool {
 	found := false
-	walkExpr(e, func(node ir.Expr) bool {
+	ir.WalkExpr(e, func(node ir.Expr) bool {
 		switch node.(type) {
 		case *ir.ColumnRef, *ir.ExcludedRef, *ir.RowRef, *ir.Param:
 			found = true
@@ -399,7 +329,7 @@ func splitDisjuncts(e ir.Expr) []ir.Expr {
 func normalizeExprOpNode(e ir.Expr) ir.Expr {
 	switch ex := e.(type) {
 	case *ir.Call:
-		if tok, ok := stdBinaryOpMap[ex.Func]; ok && len(ex.Args) == 2 {
+		if tok, ok := ir.StdBinaryOp(ex.Func); ok && len(ex.Args) == 2 {
 			return &ir.Binary{Op: tok, Left: ex.Args[0].Value, Right: ex.Args[1].Value, Type: ex.Type}
 		}
 		if ex.Func == "std.neg" && len(ex.Args) == 1 {
@@ -696,7 +626,7 @@ func recordValueToExpr(v record.Value, orig ir.Expr) (ir.Expr, bool) {
 			Type: ir.TypeBlob,
 		}, true
 	case record.TypeDate:
-		t := time.Unix(int64(v.DateDays())*secondsPerDay, 0).UTC()
+		t := time.Unix(int64(v.DateDays())*record.SecondsPerDay, 0).UTC()
 		if t.Year() < 0 || t.Year() > 9999 {
 			return nil, false
 		}

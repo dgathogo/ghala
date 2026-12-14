@@ -187,6 +187,12 @@ func (b *opBase) snapshotStats() OperatorStats {
 	return st
 }
 
+// Schema returns a copy of the operator's output column schema.
+func (b *opBase) Schema() []eval.ColumnType { return cloneColumnTypes(b.outSchema) }
+
+// Stats returns the execution statistics snapshot for the operator.
+func (b *opBase) Stats() OperatorStats { return b.snapshotStats() }
+
 func (b *opBase) buildExplain(name, detail string, children []Operator) ExplainNode {
 	childExplains := make([]ExplainNode, len(children))
 	for i, ch := range children {
@@ -270,7 +276,7 @@ func splitProjectedCols(cols []uint16, totalCols int) (allInts, recInts []int, r
 }
 
 func tableScanColumnTypes(tbl *catalog.TableDef, prqlCols []ir.Column, proj []uint16) []eval.ColumnType {
-	out := columnTypesFromPRQL(prqlCols)
+	out := eval.ColumnTypesFromPRQL(prqlCols, nil)
 	if tbl == nil || len(out) != len(proj) {
 		return out
 	}
@@ -348,7 +354,7 @@ type compiledEmpty struct {
 
 func compileEmptyNode(n *plan.PhysicalEmpty) *compiledEmpty {
 	return &compiledEmpty{
-		outSchema:  columnTypesFromPRQL(n.Columns),
+		outSchema:  eval.ColumnTypesFromPRQL(n.Columns, nil),
 		prqlCols:   clonePRQLCols(n.Columns),
 		explainStr: n.Explain(),
 	}
@@ -388,10 +394,8 @@ func (o *emptyOp) Close() error {
 	return nil
 }
 
-func (o *emptyOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *emptyOp) Children() []Operator      { return nil }
-func (o *emptyOp) Explain() ExplainNode      { return o.buildExplain("Empty", o.explainStr, nil) }
-func (o *emptyOp) Stats() OperatorStats      { return o.snapshotStats() }
+func (o *emptyOp) Children() []Operator { return nil }
+func (o *emptyOp) Explain() ExplainNode { return o.buildExplain("Empty", o.explainStr, nil) }
 func (o *emptyOp) Rebind(params eval.Params) error {
 	o.params = slices.Clone(params)
 	return nil
@@ -431,7 +435,7 @@ func compileValuesNode(n *plan.PhysicalValues) (*compiledValues, error) {
 		rows[r] = evalRow
 	}
 	return &compiledValues{
-		outSchema:  columnTypesFromPRQL(n.Columns),
+		outSchema:  eval.ColumnTypesFromPRQL(n.Columns, nil),
 		prqlCols:   clonePRQLCols(n.Columns),
 		rows:       rows,
 		explainStr: n.Explain(),
@@ -622,10 +626,8 @@ func (o *valuesOp) Close() error {
 	return nil
 }
 
-func (o *valuesOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *valuesOp) Children() []Operator      { return nil }
-func (o *valuesOp) Explain() ExplainNode      { return o.buildExplain("Values", o.tmpl.explainStr, nil) }
-func (o *valuesOp) Stats() OperatorStats      { return o.snapshotStats() }
+func (o *valuesOp) Children() []Operator { return nil }
+func (o *valuesOp) Explain() ExplainNode { return o.buildExplain("Values", o.tmpl.explainStr, nil) }
 func (o *valuesOp) Rebind(params eval.Params) error {
 	_ = o.Close()
 	o.params = slices.Clone(params)
@@ -651,7 +653,7 @@ func compileVirtualScanNode(n *plan.PhysicalVirtualScan) (*compiledVirtualScan, 
 	return &compiledVirtualScan{
 		tableName:     n.VirtualTable.Name,
 		projectedCols: slices.Clone(n.ProjectedCols),
-		outSchema:     columnTypesFromPRQL(n.Columns),
+		outSchema:     eval.ColumnTypesFromPRQL(n.Columns, nil),
 		prqlCols:      clonePRQLCols(n.Columns),
 		explainStr:    n.Explain(),
 	}, nil
@@ -764,12 +766,11 @@ func (o *virtualScanOp) Close() error {
 	return err
 }
 
-func (o *virtualScanOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *virtualScanOp) Children() []Operator      { return nil }
+func (o *virtualScanOp) Children() []Operator { return nil }
 func (o *virtualScanOp) Explain() ExplainNode {
 	return o.buildExplain("VirtualScan", o.tmpl.explainStr, nil)
 }
-func (o *virtualScanOp) Stats() OperatorStats { return o.snapshotStats() }
+
 func (o *virtualScanOp) Rebind(params eval.Params) error {
 	err := o.Close()
 	o.params = slices.Clone(params)
@@ -1248,12 +1249,11 @@ func (o *tableScanOp) Close() error {
 	return err
 }
 
-func (o *tableScanOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *tableScanOp) Children() []Operator      { return nil }
+func (o *tableScanOp) Children() []Operator { return nil }
 func (o *tableScanOp) Explain() ExplainNode {
 	return o.buildExplain("TableScan", o.tmpl.explainStr, nil)
 }
-func (o *tableScanOp) Stats() OperatorStats { return o.snapshotStats() }
+
 func (o *tableScanOp) Rebind(params eval.Params) error {
 	err := o.Close()
 	o.params = slices.Clone(params)
@@ -2732,8 +2732,7 @@ func (o *indexScanOp) Close() error {
 	return nil
 }
 
-func (o *indexScanOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *indexScanOp) Children() []Operator      { return nil }
+func (o *indexScanOp) Children() []Operator { return nil }
 func (o *indexScanOp) Explain() ExplainNode {
 	name := "IndexScan"
 	if o.tmpl.indexOnly {
@@ -2741,7 +2740,7 @@ func (o *indexScanOp) Explain() ExplainNode {
 	}
 	return o.buildExplain(name, o.tmpl.explainStr, nil)
 }
-func (o *indexScanOp) Stats() OperatorStats { return o.snapshotStats() }
+
 func (o *indexScanOp) Rebind(params eval.Params) error {
 	err := o.Close()
 	o.params = slices.Clone(params)
@@ -3037,12 +3036,11 @@ func (o *indexUnionOp) Close() error {
 	return firstErr
 }
 
-func (o *indexUnionOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *indexUnionOp) Children() []Operator      { return slices.Clone(o.branches) }
+func (o *indexUnionOp) Children() []Operator { return slices.Clone(o.branches) }
 func (o *indexUnionOp) Explain() ExplainNode {
 	return o.buildExplain("IndexUnion", o.tmpl.explainStr, o.branches)
 }
-func (o *indexUnionOp) Stats() OperatorStats { return o.snapshotStats() }
+
 func (o *indexUnionOp) Rebind(params eval.Params) error {
 	firstErr := o.Close()
 	o.params = slices.Clone(params)
@@ -3184,12 +3182,11 @@ func (o *filterOp) Close() error {
 	return o.child.Close()
 }
 
-func (o *filterOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *filterOp) Children() []Operator      { return []Operator{o.child} }
+func (o *filterOp) Children() []Operator { return []Operator{o.child} }
 func (o *filterOp) Explain() ExplainNode {
 	return o.buildExplain("Filter", o.tmpl.explainStr, []Operator{o.child})
 }
-func (o *filterOp) Stats() OperatorStats { return o.snapshotStats() }
+
 func (o *filterOp) Rebind(params eval.Params) error {
 	o.params = slices.Clone(params)
 	return o.child.Rebind(params)
@@ -3249,7 +3246,7 @@ func compileProjectNode(n *plan.PhysicalProject) (*compiledProject, error) {
 		exprEvals:       evals,
 		passThroughCols: passThroughCols,
 		allPassThrough:  allPassThrough,
-		outSchema:       columnTypesFromPRQL(n.Columns),
+		outSchema:       eval.ColumnTypesFromPRQL(n.Columns, nil),
 		prqlCols:        clonePRQLCols(n.Columns),
 		inPRQLCols:      inPRQL,
 		explainStr:      n.Explain(),
@@ -3427,12 +3424,11 @@ func (o *projectOp) Close() error {
 	return o.child.Close()
 }
 
-func (o *projectOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *projectOp) Children() []Operator      { return []Operator{o.child} }
+func (o *projectOp) Children() []Operator { return []Operator{o.child} }
 func (o *projectOp) Explain() ExplainNode {
 	return o.buildExplain("Project", o.tmpl.explainStr, []Operator{o.child})
 }
-func (o *projectOp) Stats() OperatorStats { return o.snapshotStats() }
+
 func (o *projectOp) Rebind(params eval.Params) error {
 	o.releaseOwnedVectors()
 	o.params = slices.Clone(params)
@@ -3688,12 +3684,11 @@ func (o *limitOp) Close() error {
 	return o.child.Close()
 }
 
-func (o *limitOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *limitOp) Children() []Operator      { return []Operator{o.child} }
+func (o *limitOp) Children() []Operator { return []Operator{o.child} }
 func (o *limitOp) Explain() ExplainNode {
 	return o.buildExplain("Limit", o.tmpl.explainStr, []Operator{o.child})
 }
-func (o *limitOp) Stats() OperatorStats { return o.snapshotStats() }
+
 func (o *limitOp) Rebind(params eval.Params) error {
 	o.params = slices.Clone(params)
 	o.childClosed = false
@@ -4289,12 +4284,11 @@ func (o *sortOp) Close() error {
 	return o.child.Close()
 }
 
-func (o *sortOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *sortOp) Children() []Operator      { return []Operator{o.child} }
+func (o *sortOp) Children() []Operator { return []Operator{o.child} }
 func (o *sortOp) Explain() ExplainNode {
 	return o.buildExplain("Sort", o.tmpl.explainStr, []Operator{o.child})
 }
-func (o *sortOp) Stats() OperatorStats { return o.snapshotStats() }
+
 func (o *sortOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)
@@ -4790,12 +4784,11 @@ func (o *topNOp) Close() error {
 	return o.child.Close()
 }
 
-func (o *topNOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *topNOp) Children() []Operator      { return []Operator{o.child} }
+func (o *topNOp) Children() []Operator { return []Operator{o.child} }
 func (o *topNOp) Explain() ExplainNode {
 	return o.buildExplain("TopN", o.tmpl.explainStr, []Operator{o.child})
 }
-func (o *topNOp) Stats() OperatorStats { return o.snapshotStats() }
+
 func (o *topNOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)

@@ -411,7 +411,7 @@ func isSafeWidenedIntComparison(conj ir.Expr, targetOutCol int) bool {
 	case *ir.Binary:
 		op, lhs, rhs = ex.Op, ex.Left, ex.Right
 	case *ir.Call:
-		if tok, ok := stdBinaryOpMap[ex.Func]; ok && len(ex.Args) == 2 {
+		if tok, ok := ir.StdBinaryOp(ex.Func); ok && len(ex.Args) == 2 {
 			op, lhs, rhs = tok, ex.Args[0].Value, ex.Args[1].Value
 		}
 	}
@@ -459,7 +459,7 @@ func rewriteFilterForSetOpBranch(
 
 	// Guard widened int -> float columns against 2^53 rounding / int64 overflow divergence.
 	widenedBlocked := false
-	walkExpr(c, func(node ir.Expr) bool {
+	ir.WalkExpr(c, func(node ir.Expr) bool {
 		ref, ok := node.(*ir.ColumnRef)
 		if !ok {
 			return true

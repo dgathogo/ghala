@@ -696,7 +696,7 @@ func compilePostExprs(
 		evals[i] = ev
 		ct := ev.OutputType()
 		if !eval.IsStorableColumnType(ct) {
-			ct = prqlColumnToColumnType(outputCols[i])
+			ct = eval.ColumnTypeFromPRQL(outputCols[i], nil)
 		}
 		outTypes[i] = ct
 	}
@@ -802,19 +802,6 @@ type compiledSimpleAgg struct {
 	explainStr     string
 }
 
-func isIdentityAggPostExprs(postExprs []ir.Expr, numAggs int) bool {
-	if len(postExprs) != numAggs {
-		return false
-	}
-	for i, e := range postExprs {
-		ref, ok := e.(*ir.ColumnRef)
-		if !ok || len(ref.Path) != 0 || ref.Index != i {
-			return false
-		}
-	}
-	return true
-}
-
 func compileSimpleAggregateNode(n *plan.PhysicalSimpleAggregate) (*compiledSimpleAgg, error) {
 	if n.Input == nil {
 		return nil, fmt.Errorf("%w: SimpleAggregate missing input", ErrInvalidArgument)
@@ -860,7 +847,7 @@ func compileSimpleAggregateNode(n *plan.PhysicalSimpleAggregate) (*compiledSimpl
 	}
 	directCountOut := countKind != countCellsNone &&
 		len(outSchema) == len(specs) &&
-		isIdentityAggPostExprs(n.PostExprs, len(specs))
+		plan.IsIdentityAggPostExprs(n.PostExprs, 0, len(specs))
 
 	return &compiledSimpleAgg{
 		input:          inNode,
@@ -1122,12 +1109,11 @@ func (o *simpleAggOp) Close() error {
 	return nil
 }
 
-func (o *simpleAggOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *simpleAggOp) Children() []Operator      { return []Operator{o.child} }
+func (o *simpleAggOp) Children() []Operator { return []Operator{o.child} }
 func (o *simpleAggOp) Explain() ExplainNode {
 	return o.buildExplain("SimpleAggregate", o.tmpl.explainStr, []Operator{o.child})
 }
-func (o *simpleAggOp) Stats() OperatorStats { return o.snapshotStats() }
+
 func (o *simpleAggOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)
@@ -2113,12 +2099,11 @@ func (o *hashAggOp) Close() error {
 	return nil
 }
 
-func (o *hashAggOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *hashAggOp) Children() []Operator      { return []Operator{o.child} }
+func (o *hashAggOp) Children() []Operator { return []Operator{o.child} }
 func (o *hashAggOp) Explain() ExplainNode {
 	return o.buildExplain("HashAggregate", o.tmpl.explainStr, []Operator{o.child})
 }
-func (o *hashAggOp) Stats() OperatorStats { return o.snapshotStats() }
+
 func (o *hashAggOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)

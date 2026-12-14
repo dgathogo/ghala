@@ -167,12 +167,13 @@ func lowerAggregate(
 	}, nil
 }
 
-func isIdentityAggPostExprs(agg *LogicalAggregate) bool {
-	total := len(agg.GroupKeys) + len(agg.Aggs)
-	if len(agg.PostExprs) != total {
+// IsIdentityAggPostExprs reports whether postExprs are identity references to columns 0..numGroupKeys+numAggs-1.
+func IsIdentityAggPostExprs(postExprs []ir.Expr, numGroupKeys, numAggs int) bool {
+	total := numGroupKeys + numAggs
+	if len(postExprs) != total {
 		return false
 	}
-	for i, e := range agg.PostExprs {
+	for i, e := range postExprs {
 		ref, ok := e.(*ir.ColumnRef)
 		if !ok || len(ref.Path) > 0 || ref.Index != i {
 			return false
@@ -182,7 +183,7 @@ func isIdentityAggPostExprs(agg *LogicalAggregate) bool {
 }
 
 func fuseSelectIntoAggregate(agg *LogicalAggregate, sel *ir.Select) (*LogicalAggregate, bool, error) {
-	if !isIdentityAggPostExprs(agg) {
+	if !IsIdentityAggPostExprs(agg.PostExprs, len(agg.GroupKeys), len(agg.Aggs)) {
 		return nil, false, nil
 	}
 	if slices.ContainsFunc(sel.Fields, exprHasRowRef) {
@@ -193,7 +194,7 @@ func fuseSelectIntoAggregate(agg *LogicalAggregate, sel *ir.Select) (*LogicalAgg
 	outCols := make([]ir.Column, len(sel.Fields))
 	for i, f := range sel.Fields {
 		var validErr error
-		walkExpr(f, func(node ir.Expr) bool {
+		ir.WalkExpr(f, func(node ir.Expr) bool {
 			if ref, ok := node.(*ir.ColumnRef); ok {
 				if ref.Index < 0 || ref.Index >= numInterm {
 					validErr = fmt.Errorf("%w: aggregate post-expression column index %d out of bounds [0..%d)",
@@ -370,7 +371,7 @@ func rewriteFilterForAggregate(c ir.Expr, agg *LogicalAggregate) (ir.Expr, bool)
 	// Step 2: ensure mid references at least one group key and zero aggregate slots.
 	usesGroupKey := false
 	valid := true
-	walkExpr(mid, func(node ir.Expr) bool {
+	ir.WalkExpr(mid, func(node ir.Expr) bool {
 		switch ex := node.(type) {
 		case *ir.ColumnRef:
 			if ex.Index < 0 || ex.Index >= numKeys {

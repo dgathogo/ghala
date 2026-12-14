@@ -258,7 +258,7 @@ func TestProjectOp_OwnershipSafePassThroughAndMemoryAccount(t *testing.T) {
 	}
 }
 
-func prqlColsToTypes(cols []ir.Column) []eval.ColumnType { return columnTypesFromPRQL(cols) }
+func prqlColsToTypes(cols []ir.Column) []eval.ColumnType { return eval.ColumnTypesFromPRQL(cols, nil) }
 
 type fixedChunkOp struct {
 	chunk   *eval.Chunk

@@ -864,25 +864,10 @@ func evalCompiledRegex(lv, rv record.Value, re *regexp.Regexp, reErr error) (rec
 	return record.BoolValue(re.MatchString(lv.Text())), nil
 }
 
-func exprEnumID(e ir.Expr) int {
-	switch ex := e.(type) {
-	case *ir.ColumnRef:
-		return ex.EnumID
-	case *ir.ExcludedRef:
-		return ex.EnumID
-	case *ir.Param:
-		return ex.EnumID
-	case *ir.EnumRef:
-		return ex.EnumID
-	default:
-		return 0
-	}
-}
-
 func compareOptionsForExprs(l, r ir.Expr) valcmp.CompareOptions {
 	return valcmp.CompareOptions{
-		LeftEnumID:  exprEnumID(l),
-		RightEnumID: exprEnumID(r),
+		LeftEnumID:  ir.ExprEnumID(l),
+		RightEnumID: ir.ExprEnumID(r),
 	}
 }
 
@@ -947,7 +932,7 @@ func evalCallScalar(
 	ectx *EvalContext,
 	rc *regexCache,
 ) (record.Value, error) {
-	if op, ok := stdBinaryOps[ex.Func]; ok {
+	if op, ok := ir.StdBinaryOp(ex.Func); ok {
 		if len(node.children) != 2 {
 			return record.Value{}, fmt.Errorf(
 				"%w: %s expects 2 arguments, got %d",
@@ -1071,7 +1056,7 @@ func evalInCall(node *evalNode, ectx *EvalContext, rc *regexCache) (record.Value
 	switch coll := collNode.expr.(type) {
 	case *ir.Array:
 		if node.inSet != nil {
-			return node.inSet.evalScalar(exprEnumID(node.children[1].expr), needle)
+			return node.inSet.evalScalar(ir.ExprEnumID(node.children[1].expr), needle)
 		}
 		if len(collNode.children) == 0 {
 			return record.BoolValue(false), nil
@@ -2196,50 +2181,121 @@ func evalCoalesceBatch(
 	ectx *EvalContext,
 	rc *regexCache,
 ) (*Vector, error) {
-	if left.hasConst && left.constVal.IsNull() {
-		return evalBatchNode(ctx, right, chunk, sel, mem, ectx, rc)
-	}
-	lv, err := evalBatchNode(ctx, left, chunk, sel, mem, ectx, rc)
-	if err != nil {
-		return nil, err
-	}
-	n := lv.Len()
-	needRightSel := make([]uint32, 0)
-	needRightIdx := make([]int, 0)
-	for i := range n {
-		if lv.IsNull(i) {
-			needRightSel = append(needRightSel, uint32(physAt(sel, i)))
-			needRightIdx = append(needRightIdx, i)
-		}
-	}
-	if len(needRightSel) == 0 {
-		return lv, nil
-	}
-	defer lv.Close()
+	nodes := [2]*evalNode{left, right}
+	return evalCoalesceNodesBatch(ctx, nodes[:], ColumnType{}, false, chunk, sel, mem, ectx, rc)
+}
 
-	rv, err := evalBatchNode(ctx, right, chunk, needRightSel, mem, ectx, rc)
-	if err != nil {
-		return nil, err
+func evalCoalesceNodesBatch(
+	ctx context.Context,
+	nodes []*evalNode,
+	outHint ColumnType,
+	hasOutHint bool,
+	chunk *Chunk,
+	sel []uint32,
+	mem *MemoryAccount,
+	ectx *EvalContext,
+	rc *regexCache,
+) (*Vector, error) {
+	if !hasOutHint && len(nodes) == 2 && nodes[0].hasConst && nodes[0].constVal.IsNull() {
+		return evalBatchNode(ctx, nodes[1], chunk, sel, mem, ectx, rc)
 	}
-	defer rv.Close()
-
-	vals := make([]record.Value, n)
-	rCursor := 0
-	for i := range n {
-		if rCursor < len(needRightIdx) && needRightIdx[rCursor] == i {
-			vals[i] = rv.GetValue(rCursor)
-			rCursor++
-		} else {
-			vals[i] = lv.GetValue(i)
+	n := logicalCount(chunk, sel)
+	var (
+		results []record.Value
+		remSel  []uint32
+		remIdx  []int
+		init    bool
+		firstLV *Vector
+	)
+	for nodeIdx, ch := range nodes {
+		if init && len(remSel) == 0 {
+			break
 		}
+		if ch.hasConst && ch.constVal.IsNull() {
+			continue
+		}
+		evalSel := remSel
+		if !init {
+			evalSel = sel
+		}
+		cv, err := evalBatchNode(ctx, ch, chunk, evalSel, mem, ectx, rc)
+		if err != nil {
+			return nil, err
+		}
+		if !init {
+			if !hasOutHint && nodeIdx == 0 {
+				hasNull := false
+				for i := range cv.Len() {
+					if cv.IsNull(i) {
+						hasNull = true
+						break
+					}
+				}
+				if !hasNull {
+					return cv, nil
+				}
+				firstLV = cv
+				outHint = ch.outType
+			}
+			cn := cv.Len()
+			results = make([]record.Value, cn)
+			remSel = make([]uint32, 0)
+			remIdx = make([]int, 0)
+			for i := range cn {
+				if cv.IsNull(i) {
+					remSel = append(remSel, uint32(physAt(sel, i)))
+					remIdx = append(remIdx, i)
+				} else {
+					results[i] = cv.GetValue(i)
+				}
+			}
+			if hasOutHint && ch.outType.Type != record.TypeNull {
+				outHint = combineColumnTypes(outHint, cv.ColumnType())
+			} else if firstLV != nil && outHint.Type == record.TypeNull {
+				outHint = firstLV.ColumnType()
+			}
+			cv.Close()
+			init = true
+			continue
+		}
+		if !hasOutHint && firstLV != nil {
+			if nodes[0].outType.Type == record.TypeNull {
+				outHint = cv.ColumnType()
+			} else {
+				outHint = combineColumnTypes(firstLV.ColumnType(), cv.ColumnType())
+			}
+			firstLV = nil
+		} else if ch.outType.Type != record.TypeNull {
+			outHint = combineColumnTypes(outHint, cv.ColumnType())
+		}
+		nextSel := make([]uint32, 0)
+		nextIdx := make([]int, 0)
+		for i := range remSel {
+			if cv.IsNull(i) {
+				nextSel = append(nextSel, remSel[i])
+				nextIdx = append(nextIdx, remIdx[i])
+			} else {
+				results[remIdx[i]] = cv.GetValue(i)
+			}
+		}
+		cv.Close()
+		remSel = nextSel
+		remIdx = nextIdx
 	}
-	leftHint := left.outType
-	if leftHint.Type == record.TypeNull {
-		leftHint = rv.ColumnType()
-	} else {
-		leftHint = combineColumnTypes(lv.ColumnType(), rv.ColumnType())
+	if !init {
+		results = make([]record.Value, n)
+		for i := range results {
+			results[i] = record.NullValue()
+		}
+		if !hasOutHint && len(nodes) > 0 {
+			outHint = nodes[len(nodes)-1].outType
+		}
+		return buildVectorFromValues(results, outHint, mem)
 	}
-	return buildVectorFromValues(vals, leftHint, mem)
+	for _, pos := range remIdx {
+		results[pos] = record.NullValue()
+	}
+	return buildVectorFromValues(results, outHint, mem)
 }
 
 func evalArithBatchVectors(
@@ -2804,7 +2860,7 @@ func evalCallBatch(
 	ectx *EvalContext,
 	rc *regexCache,
 ) (*Vector, error) {
-	if op, ok := stdBinaryOps[ex.Func]; ok {
+	if op, ok := ir.StdBinaryOp(ex.Func); ok {
 		if len(node.children) != 2 {
 			return nil, fmt.Errorf(
 				"%w: %s expects 2 arguments, got %d",
@@ -2906,19 +2962,19 @@ func directColVector(n *evalNode, chunk *Chunk) (*Vector, int, bool) {
 	if !ok || len(ref.Path) != 0 || ref.Index < 0 || ref.Index >= len(chunk.Cols) {
 		return nil, 0, false
 	}
-	return chunk.Cols[ref.Index], exprEnumID(ref), true
+	return chunk.Cols[ref.Index], ir.ExprEnumID(ref), true
 }
 
 func resolveConstOrParam(n *evalNode, ectx *EvalContext) (record.Value, int, bool) {
 	if n.hasConst {
-		return n.constVal, exprEnumID(n.expr), true
+		return n.constVal, ir.ExprEnumID(n.expr), true
 	}
 	if p, ok := n.expr.(*ir.Param); ok && ectx != nil {
 		v, err := coerceParamValue(p, ectx.Params)
 		if err != nil {
 			return record.Value{}, 0, false
 		}
-		return v, exprEnumID(n.expr), true
+		return v, ir.ExprEnumID(n.expr), true
 	}
 	return record.Value{}, 0, false
 }
@@ -3026,7 +3082,7 @@ func extractDirectColScalarCompare(
 		if colVec, colEnumID, ok := directColVector(node.children[1], chunk); ok {
 			if rhs, rhsEnumID, rok := resolveConstOrParam(node.children[0], ectx); rok {
 				if isScalarComparableForFastPath(colVec, colEnumID, rhs, rhsEnumID) {
-					return colVec, flipCompareToken(op), rhs, true
+					return colVec, token.FlipCompare(op), rhs, true
 				}
 			}
 		}
@@ -3226,7 +3282,7 @@ func isFusibleFilterNode(node *evalNode, chunk *Chunk, ectx *EvalContext) bool {
 				isFusibleFilterNode(node.children[1], chunk, ectx) &&
 				(!fusibleFilterCanError(node.children[1]) || isNonNullFilterNode(node.children[0]))
 		}
-		if op, ok := stdBinaryOps[ex.Func]; ok && len(node.children) == 2 {
+		if op, ok := ir.StdBinaryOp(ex.Func); ok && len(node.children) == 2 {
 			_, _, _, cmpOK := extractDirectColScalarCompare(node, op, chunk, ectx)
 			return cmpOK
 		}
@@ -3365,7 +3421,7 @@ func tryEvalFilterNode(
 			}
 			return tryEvalFilterNode(ctx, node.children[1], chunk, leftOut, leftOut[:0], ectx)
 		}
-		if op, ok := stdBinaryOps[ex.Func]; ok {
+		if op, ok := ir.StdBinaryOp(ex.Func); ok {
 			return filterColScalarCompare(ctx, node, op, chunk, sel, out, ectx)
 		}
 		if _, ok := textPredFuncs[ex.Func]; ok {
@@ -3731,7 +3787,7 @@ func tryEvalJSONGetCompareBatch(
 		docVec, cp, other = v, c, node.children[1]
 	} else if v, c, ok := compiledJSONGetCol(node.children[1], chunk); ok {
 		docVec, cp, other = v, c, node.children[0]
-		op = flipCompareToken(op)
+		op = token.FlipCompare(op)
 	} else {
 		return nil, false, nil
 	}
@@ -3797,21 +3853,6 @@ func tryEvalJSONGetCompareBatch(
 	return out, true, nil
 }
 
-func flipCompareToken(op token.Type) token.Type {
-	switch op {
-	case token.TokenLt:
-		return token.TokenGt
-	case token.TokenLte:
-		return token.TokenGte
-	case token.TokenGt:
-		return token.TokenLt
-	case token.TokenGte:
-		return token.TokenLte
-	default:
-		return op
-	}
-}
-
 func boolToTriBool(b bool) valcmp.TriBool {
 	if b {
 		return valcmp.TriTrue
@@ -3821,18 +3862,8 @@ func boolToTriBool(b bool) valcmp.TriBool {
 
 func cmpResultToTriBool(op token.Type, c int) valcmp.TriBool {
 	switch op {
-	case token.TokenEq:
-		return boolToTriBool(c == 0)
-	case token.TokenNeq:
-		return boolToTriBool(c != 0)
-	case token.TokenLt:
-		return boolToTriBool(c < 0)
-	case token.TokenLte:
-		return boolToTriBool(c <= 0)
-	case token.TokenGt:
-		return boolToTriBool(c > 0)
-	case token.TokenGte:
-		return boolToTriBool(c >= 0)
+	case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
+		return boolToTriBool(cmpResultToBool(op, c))
 	default:
 		return valcmp.TriUnknown
 	}
@@ -3996,7 +4027,7 @@ func compileInSet(collNode *evalNode) *compiledInSet {
 
 		if !hasNonNull {
 			kind = itemKind
-			enumID = exprEnumID(itemNode.expr)
+			enumID = ir.ExprEnumID(itemNode.expr)
 			hasNonNull = true
 			set.kind = kind
 			set.enumID = enumID
@@ -4004,7 +4035,7 @@ func compileInSet(collNode *evalNode) *compiledInSet {
 			if itemKind != kind {
 				return nil
 			}
-			if kind == inSetEnum && exprEnumID(itemNode.expr) != enumID {
+			if kind == inSetEnum && ir.ExprEnumID(itemNode.expr) != enumID {
 				return nil
 			}
 		}
@@ -4301,7 +4332,7 @@ func evalInCallBatch(
 	}
 
 	nt := nv.Type()
-	needleEnumID := exprEnumID(needleNode.expr)
+	needleEnumID := ir.ExprEnumID(needleNode.expr)
 	if typeErr := set.checkCompatibleType(nt, needleEnumID); typeErr != nil {
 		for i := range n {
 			rowIdx := i
@@ -4365,47 +4396,7 @@ func evalCoalesceCallBatch(
 	if len(node.children) < 2 {
 		return nil, fmt.Errorf("%w: coalesce requires at least 2 arguments", ErrInvalidArgument)
 	}
-	n := logicalCount(chunk, sel)
-	results := make([]record.Value, n)
-	remSel := make([]uint32, n)
-	remIdx := make([]int, n)
-	for i := range n {
-		remSel[i] = uint32(physAt(sel, i))
-		remIdx[i] = i
-	}
-	outHint := node.outType
-	for _, ch := range node.children {
-		if len(remSel) == 0 {
-			break
-		}
-		if ch.hasConst && ch.constVal.IsNull() {
-			continue
-		}
-		cv, err := evalBatchNode(ctx, ch, chunk, remSel, mem, ectx, rc)
-		if err != nil {
-			return nil, err
-		}
-		if ch.outType.Type != record.TypeNull {
-			outHint = combineColumnTypes(outHint, cv.ColumnType())
-		}
-		nextSel := make([]uint32, 0)
-		nextIdx := make([]int, 0)
-		for i := range remSel {
-			if cv.IsNull(i) {
-				nextSel = append(nextSel, remSel[i])
-				nextIdx = append(nextIdx, remIdx[i])
-			} else {
-				results[remIdx[i]] = cv.GetValue(i)
-			}
-		}
-		cv.Close()
-		remSel = nextSel
-		remIdx = nextIdx
-	}
-	for _, pos := range remIdx {
-		results[pos] = record.NullValue()
-	}
-	return buildVectorFromValues(results, outHint, mem)
+	return evalCoalesceNodesBatch(ctx, node.children, node.outType, true, chunk, sel, mem, ectx, rc)
 }
 
 func evalMathUnaryBatch(

@@ -1047,12 +1047,11 @@ func (o *hashJoinOp) Close() error {
 	return firstErr
 }
 
-func (o *hashJoinOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *hashJoinOp) Children() []Operator      { return []Operator{o.left, o.right} }
+func (o *hashJoinOp) Children() []Operator { return []Operator{o.left, o.right} }
 func (o *hashJoinOp) Explain() ExplainNode {
 	return o.buildExplain("HashJoin", o.tmpl.explainStr, []Operator{o.left, o.right})
 }
-func (o *hashJoinOp) Stats() OperatorStats { return o.snapshotStats() }
+
 func (o *hashJoinOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)
@@ -1526,12 +1525,11 @@ func (o *indexNestedLoopJoinOp) Close() error {
 	return firstErr
 }
 
-func (o *indexNestedLoopJoinOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *indexNestedLoopJoinOp) Children() []Operator      { return []Operator{o.left, o.right} }
+func (o *indexNestedLoopJoinOp) Children() []Operator { return []Operator{o.left, o.right} }
 func (o *indexNestedLoopJoinOp) Explain() ExplainNode {
 	return o.buildExplain("IndexNestedLoopJoin", o.tmpl.explainStr, []Operator{o.left, o.right})
 }
-func (o *indexNestedLoopJoinOp) Stats() OperatorStats { return o.snapshotStats() }
+
 func (o *indexNestedLoopJoinOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	_ = o.closeRight()
@@ -1986,12 +1984,11 @@ func (o *nestedLoopJoinOp) Close() error {
 	return firstErr
 }
 
-func (o *nestedLoopJoinOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *nestedLoopJoinOp) Children() []Operator      { return []Operator{o.left, o.right} }
+func (o *nestedLoopJoinOp) Children() []Operator { return []Operator{o.left, o.right} }
 func (o *nestedLoopJoinOp) Explain() ExplainNode {
 	return o.buildExplain("NestedLoopJoin", o.tmpl.explainStr, []Operator{o.left, o.right})
 }
-func (o *nestedLoopJoinOp) Stats() OperatorStats { return o.snapshotStats() }
+
 func (o *nestedLoopJoinOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)

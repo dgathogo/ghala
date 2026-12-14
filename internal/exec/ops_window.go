@@ -270,7 +270,7 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 			ct := ev.OutputType()
 			isDyn := exprIsDynamic(o.ScalarExpr, inPRQL) || ct.Type == record.TypeNull
 			if !eval.IsStorableColumnType(ct) {
-				ct = prqlColumnToColumnType(o.Column)
+				ct = eval.ColumnTypeFromPRQL(o.Column, nil)
 			}
 			outputs[i] = compiledWinOutput{
 				inputCol:   -1,
@@ -1567,12 +1567,11 @@ func (o *windowOp) Close() error {
 	return o.child.Close()
 }
 
-func (o *windowOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *windowOp) Children() []Operator      { return []Operator{o.child} }
+func (o *windowOp) Children() []Operator { return []Operator{o.child} }
 func (o *windowOp) Explain() ExplainNode {
 	return o.buildExplain("Window", o.tmpl.explainStr, []Operator{o.child})
 }
-func (o *windowOp) Stats() OperatorStats { return o.snapshotStats() }
+
 func (o *windowOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)
