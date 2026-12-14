@@ -492,30 +492,20 @@ func (st *walScanState) validateAndApplyCommit(fh page.WALFrameHeader, frameEndO
 		hasPage0 = true
 	}
 
-	var postTxMeta page.SuperblockMeta
-	if fh.LSN <= st.sb.Meta.CheckpointLSN {
-		postTxMeta = st.sb.Meta
-		if fh.LSN == st.sb.Meta.CheckpointLSN {
-			if fh.DBTotalPages != st.sb.Meta.TotalPages {
-				return false
-			}
-			st.sawCheckpointAnchor = true
-		}
-	} else {
-		postTxMeta = st.priorMeta
-		if hasPage0 {
-			postTxMeta.SchemaRootPageID = page0Meta.SchemaRootPageID
-			postTxMeta.SchemaEpoch = page0Meta.SchemaEpoch
-			postTxMeta.FreeListHead = page0Meta.FreeListHead
-			postTxMeta.FreeListTotalPages = page0Meta.FreeListTotalPages
-			postTxMeta.DynamicReadCompatFlags = page0Meta.DynamicReadCompatFlags
-			postTxMeta.DynamicWriteCompatFlags = page0Meta.DynamicWriteCompatFlags
-		}
-		postTxMeta.TotalPages = fh.DBTotalPages
-		postTxMeta.EncryptedPageWrites = max(st.priorMeta.EncryptedPageWrites, fh.Aux64)
-		if !validCommittedMetaBounds(postTxMeta) {
-			return false
-		}
+	postTxMeta, isAnchor, ok := applyCommittedMeta(
+		st.sb.Meta,
+		st.priorMeta,
+		page0Meta,
+		hasPage0,
+		fh.LSN,
+		fh.DBTotalPages,
+		fh.Aux64,
+	)
+	if !ok {
+		return false
+	}
+	if isAnchor {
+		st.sawCheckpointAnchor = true
 	}
 
 	st.prevWALCommitEncWrites = fh.Aux64
@@ -537,6 +527,43 @@ func (st *walScanState) validateAndApplyCommit(fh page.WALFrameHeader, frameEndO
 	st.activeTxID = 0
 	st.activeFrames = st.activeFrames[:0]
 	return true
+}
+
+func applyCommittedMeta(
+	baseMeta page.SuperblockMeta,
+	priorMeta page.SuperblockMeta,
+	page0Meta page.SuperblockMeta,
+	hasPage0 bool,
+	commitLSN uint64,
+	dbTotalPages uint32,
+	encWrites uint64,
+) (postMeta page.SuperblockMeta, isCheckpointAnchor, ok bool) {
+	if commitLSN <= baseMeta.CheckpointLSN {
+		postMeta = baseMeta
+		if commitLSN == baseMeta.CheckpointLSN {
+			if dbTotalPages != baseMeta.TotalPages {
+				return page.SuperblockMeta{}, false, false
+			}
+			isCheckpointAnchor = true
+		}
+		return postMeta, isCheckpointAnchor, true
+	}
+
+	postMeta = priorMeta
+	if hasPage0 {
+		postMeta.SchemaRootPageID = page0Meta.SchemaRootPageID
+		postMeta.SchemaEpoch = page0Meta.SchemaEpoch
+		postMeta.FreeListHead = page0Meta.FreeListHead
+		postMeta.FreeListTotalPages = page0Meta.FreeListTotalPages
+		postMeta.DynamicReadCompatFlags = page0Meta.DynamicReadCompatFlags
+		postMeta.DynamicWriteCompatFlags = page0Meta.DynamicWriteCompatFlags
+	}
+	postMeta.TotalPages = dbTotalPages
+	postMeta.EncryptedPageWrites = max(priorMeta.EncryptedPageWrites, encWrites)
+	if !validCommittedMetaBounds(postMeta) {
+		return page.SuperblockMeta{}, false, false
+	}
+	return postMeta, false, true
 }
 
 func validCommittedMetaBounds(m page.SuperblockMeta) bool {

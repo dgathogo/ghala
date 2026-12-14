@@ -200,6 +200,8 @@ type walInspectScan struct {
 	hasLatestPage0  bool
 	latestTotalPgs  uint32
 	latestEncWrites uint64
+	priorMeta       page.SuperblockMeta
+	hasPriorMeta    bool
 }
 
 func (w *walInspectScan) close() {
@@ -247,6 +249,10 @@ func scanWALForInspect(sess *inspectSession) (*walInspectScan, error) {
 		report:         rep,
 		walFile:        walFile,
 		committedPages: make(map[page.ID]committedWALPage),
+	}
+	if sess.sb.Decrypted && sess.sb.ActiveMeta != nil {
+		scan.priorMeta = *sess.sb.ActiveMeta
+		scan.hasPriorMeta = true
 	}
 
 	hdrBytes, err := readPrefixUpTo(walFile, min(walSize, int64(WALHeaderSize)))
@@ -504,26 +510,49 @@ func applyInspectCommit(
 	} else if fh.Aux64 == 0 || fh.Aux64 > page.MaxEncryptedPageWrites || fh.Aux64 < scan.latestEncWrites {
 		return false
 	}
+	var page0Meta page.SuperblockMeta
+	hasPage0 := false
 	if lastPage0 != nil {
 		if !bytes.Equal(lastPage0[:page.SuperblockPrefixLen], sb.RawPrefix[:]) {
 			return false
 		}
 		if sb.Decrypted {
-			if _, err := page.InspectWALPage0(lastPage0, sb.RawPrefix, sb.WriteCompatFlags, cipher); err != nil {
+			m, err := page.InspectWALPage0(lastPage0, sb.RawPrefix, sb.WriteCompatFlags, cipher)
+			if err != nil {
 				return false
 			}
+			page0Meta = m
+			hasPage0 = true
 		}
 	}
+	if scan.hasPriorMeta && sb.ActiveMeta != nil {
+		postMeta, _, ok := applyCommittedMeta(
+			*sb.ActiveMeta,
+			scan.priorMeta,
+			page0Meta,
+			hasPage0,
+			fh.LSN,
+			fh.DBTotalPages,
+			fh.Aux64,
+		)
+		if !ok {
+			return false
+		}
+		scan.priorMeta = postMeta
+	}
 
+	recordPages := !scan.hasPriorMeta || sb.ActiveMeta == nil || fh.LSN > sb.ActiveMeta.CheckpointLSN
 	for i := range activeFrames {
 		f := &activeFrames[i]
-		if f.pageID == page.SuperblockPageID && f.page0Buf != nil {
-			scan.latestPage0Buf = f.page0Buf
-			scan.hasLatestPage0 = true
-		} else {
-			scan.committedPages[f.pageID] = committedWALPage{
-				walOffset: f.walOffset,
-				lsn:       f.lsn,
+		if recordPages {
+			if f.pageID == page.SuperblockPageID && f.page0Buf != nil {
+				scan.latestPage0Buf = f.page0Buf
+				scan.hasLatestPage0 = true
+			} else {
+				scan.committedPages[f.pageID] = committedWALPage{
+					walOffset: f.walOffset,
+					lsn:       f.lsn,
+				}
 			}
 		}
 		scan.report.CommittedPageFrames++

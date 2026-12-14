@@ -491,4 +491,130 @@ func TestInspect_WALValidationAndEOFMapping(t *testing.T) {
 			t.Fatalf("truncated base InspectPage err = %v, want page.ErrCorruptPage (not io.EOF)", perr)
 		}
 	})
+
+	t.Run("commit_meta_bounds_and_anchor_match_recovery", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			mutate func(sb *page.Superblock, meta *page.SuperblockMeta, commitLSN *uint64, dbTotalPages *uint32)
+		}{
+			{
+				name: "schema_root_out_of_bounds",
+				mutate: func(_ *page.Superblock, meta *page.SuperblockMeta, _ *uint64, dbTotalPages *uint32) {
+					meta.TotalPages = *dbTotalPages + 5
+					meta.SchemaRootPageID = page.ID(*dbTotalPages)
+				},
+			},
+			{
+				name: "freelist_head_exceeds_committed_total_pages",
+				mutate: func(_ *page.Superblock, meta *page.SuperblockMeta, _ *uint64, dbTotalPages *uint32) {
+					meta.TotalPages = *dbTotalPages + 5
+					meta.FreeListHead = page.ID(*dbTotalPages)
+					meta.FreeListTotalPages = 1
+				},
+			},
+			{
+				name: "checkpoint_anchor_total_pages_mismatch",
+				mutate: func(sb *page.Superblock, _ *page.SuperblockMeta, commitLSN *uint64, dbTotalPages *uint32) {
+					sb.Meta.CheckpointLSN = *commitLSN
+					*dbTotalPages = sb.Meta.TotalPages + 1
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				fsys := vfs.NewMemFS()
+				dbPath := "bounds.db"
+				p, err := Open(ctx, dbPath, Options{FS: fsys, DisableAutoCheckpoint: true})
+				if err != nil {
+					t.Fatalf("Open: %v", err)
+				}
+				if err := p.Update(ctx, func(rw PageReadWriter) error {
+					w, aerr := rw.AllocPage(ctx, page.KindTableLeaf)
+					if aerr != nil {
+						return aerr
+					}
+					w.Release()
+					return nil
+				}); err != nil {
+					_ = p.Close()
+					t.Fatalf("Update: %v", err)
+				}
+				sb := p.sb
+				_ = p.Close()
+
+				wf, err := fsys.Open(dbPath+"-wal", vfs.OpenOptions{ReadOnly: false})
+				if err != nil {
+					t.Fatalf("open wal: %v", err)
+				}
+				wsz, _ := wf.Size()
+				var lastHdrBuf [WALFrameHeaderSize]byte
+				_, _ = wf.ReadAt(lastHdrBuf[:], wsz-WALFrameHeaderSize)
+				prevCommit, _ := page.DecodeWALFrameHeader(lastHdrBuf[:], sb.DBSalt, sb.Meta.WALGeneration)
+
+				nextLSN := prevCommit.LSN + 1
+				nextTxID := prevCommit.TxID + 1
+				dbTotal := sb.Meta.TotalPages
+				walMeta := sb.Meta
+				commitLSN := nextLSN + 1
+
+				tc.mutate(sb, &walMeta, &commitLSN, &dbTotal)
+
+				// Update base Page 0 if Base CheckpointLSN was bumped by the test case.
+				bf, err := fsys.Open(dbPath, vfs.OpenOptions{ReadOnly: false})
+				if err != nil {
+					_ = wf.Close()
+					t.Fatalf("open base: %v", err)
+				}
+				var baseP0 page.Buffer
+				_ = sb.EncodeFull(&baseP0, nil)
+				_, _ = bf.WriteAt(baseP0[:], 0)
+				_ = bf.Close()
+
+				var p0Buf page.Buffer
+				if err := sb.EncodeWALPage0(&p0Buf, walMeta, nil); err != nil {
+					_ = wf.Close()
+					t.Fatalf("EncodeWALPage0: %v", err)
+				}
+				p0Off := wsz
+				p0CRC := page.WALPayloadCRC32C(sb.DBSalt, sb.Meta.WALGeneration, &p0Buf)
+				p0FH := page.WALFrameHeader{
+					Type:          page.FramePage,
+					PageID:        page.SuperblockPageID,
+					LSN:           nextLSN,
+					TxID:          nextTxID,
+					PayloadCRC32C: p0CRC,
+				}
+				var p0HdrBuf [WALFrameHeaderSize]byte
+				_ = page.EncodeWALFrameHeader(&p0HdrBuf, p0FH, sb.DBSalt, sb.Meta.WALGeneration)
+				p0Decoded, _ := page.DecodeWALFrameHeader(p0HdrBuf[:], sb.DBSalt, sb.Meta.WALGeneration)
+				_, _ = wf.WriteAt(p0HdrBuf[:], p0Off)
+				_, _ = wf.WriteAt(p0Buf[:], p0Off+WALFrameHeaderSize)
+
+				commitOff := p0Off + WALFrameHeaderSize + page.PageSize
+				var digest page.TxDigest
+				digest.WriteFrame(p0Off, p0Decoded.HeaderCRC32C, p0CRC)
+				commitFH := page.WALFrameHeader{
+					Type:         page.FrameCommit,
+					PageID:       page.ControlPageID,
+					LSN:          commitLSN,
+					TxID:         nextTxID,
+					DBTotalPages: dbTotal,
+					TxDigest:     digest.Sum32(),
+				}
+				var cHdrBuf [WALFrameHeaderSize]byte
+				_ = page.EncodeWALFrameHeader(&cHdrBuf, commitFH, sb.DBSalt, sb.Meta.WALGeneration)
+				_, _ = wf.WriteAt(cHdrBuf[:], commitOff)
+				_ = wf.Close()
+
+				wrep, err := InspectWAL(fsys, dbPath, InspectOptions{FS: fsys})
+				if err != nil {
+					t.Fatalf("InspectWAL: %v", err)
+				}
+				if wrep.TornTailOffset != commitOff || wrep.CommittedTxCount != 1 || len(wrep.Errors) == 0 {
+					t.Fatalf("expected invalid commit rejected at offset %d, got %+v", commitOff, wrep)
+				}
+			})
+		}
+	})
 }
