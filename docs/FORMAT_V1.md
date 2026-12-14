@@ -10,7 +10,7 @@
 Given a base database path `<db>`:
 
 - **Base database file:** `<db>`
-- **MVCC Write-Ahead Log:** `<db>-wal` — reused in place across checkpoints via dual 4 KiB-isolated ping-pong WAL headers (no `.tmp` sidecar or `Rename` churn on checkpoint reset; shrunk/truncated during `VACUUM`).
+- **MVCC Write-Ahead Log:** `<db>-wal`, reused in place across checkpoints via dual 4 KiB-isolated ping-pong WAL headers (no `.tmp` sidecar or `Rename` churn on checkpoint reset; shrunk/truncated during `VACUUM`).
 - **Online `VACUUM` staging & commit sidecars (transient):**
   - `<db>.vacuum-build` holds an uncommitted compaction build (`rw` open removes any leftover `<db>.vacuum-build` and `<db>.vacuum-build-wal`; zero-write `ro` open ignores them).
   - `<db>.vacuum-tmp` is produced only by `SyncFull` followed by atomic rename from `<db>.vacuum-build` and `SyncDir`, marking a durable committed compacted image. To preserve advisory file locks held directly on `<db>`, live replacement and `rw` crash recovery copy `<db>.vacuum-tmp` into `<db>` in place, truncate, sync `<db>`, reset `<db>-wal`, and unlink `<db>.vacuum-tmp` (`SyncDir`). If `<db>.vacuum-tmp` is present during a zero-write `ro` open, the `ro` reader holds `LockShared` on `<db>` and reads `<db>.vacuum-tmp` directly without replaying pre-vacuum `<db>-wal`.
@@ -53,7 +53,7 @@ Given a base database path `<db>`:
 - **MVCC WAL invariants:**
   - WAL `LSN` is globally monotonic across WAL resets (`firstFrameLSN = BaseCheckpointLSN + 1`).
   - Frame types cover `Page` (including `PageID == 0` metadata updates), `Commit` (carrying authoritative `DBTotalPages` and cumulative `TxDigest` over all live `FramePage`s of `TxID`), `RollbackTo`, and `Abort`.
-  - **Savepoint-guarded in-place uncommitted WAL slot reuse:** Re-spilling a `PageID` that already has an uncommitted WAL frame in the current `WriteTx` at an LSN strictly after the latest active savepoint overwrites that uncommitted WAL frame offset in place—bounding `<db>-wal` growth per transaction to `O(unique dirty pages)`.
+  - **Savepoint-guarded in-place uncommitted WAL slot reuse:** Re-spilling a `PageID` that already has an uncommitted WAL frame in the current `WriteTx` at an LSN strictly after the latest active savepoint overwrites that uncommitted WAL frame offset in place, bounding `<db>-wal` growth per transaction to `O(unique dirty pages)`.
   - Recovery replays ONLY committed `TxID`s whose `Commit.LSN > basePage0.CheckpointLSN`. `Commit.DBTotalPages` is authoritative for `TotalPages`, and `PageID == 0` WAL replay never modifies `base.CheckpointLSN` or `base.WALGeneration`.
   - **Power-loss-safe incremental checkpoint & in-place WAL reset:** Checkpointing (1) issues `wal.Sync(SyncFull)` unconditionally, writes committed dirty pages up to `safeCommitLSN <= minActiveReaderSnapshotLSN` to `<db>`, and issues `db.Sync(SyncFull)`, (2) writes the alternate 512 B Page 0 ping-pong slot (`CheckpointLSN = safeCommitLSN`, incrementing `WALGeneration` iff resetting `<db>-wal`) and issues `db.Sync(SyncFull)`, and (3) when resetting `<db>-wal` (`activeReaders == 0`), writes the new `WALGeneration` and `BaseCheckpointLSN` into the alternate 4 KiB-isolated WAL header slot and issues `wal.Sync(SyncFull)`.
 
@@ -66,7 +66,7 @@ Given a base database path `<db>`:
   - `NullBitmap` tracks NULLs, `EndOffsets` gives `O(1)` column slicing (`len = EndOffsets[i] - start(i)`), compact `0/1/2/4/8`-byte integer/boolean widths are inferred from `len` and schema column types, and `ToastBitmap` marks variable-length columns carrying a 20-byte TOAST pointer (`uint32` byte length + head overflow `PageID` + integrity fields).
   - Iteratively TOASTs variable-length columns `> 20 B` whenever total inline payload exceeds `65535 B` or leaf cell size exceeds `MaxInlineCellSize` (`1900 B`), before falling back to whole-row external overflow. Nested `Struct` columns use Row Format v1 recursively without inner TOAST pointers (`MaxStructBytes = 65535`).
   - Trailing columns (`colIdx >= ColCount`) added via `ALTER TABLE ADD COLUMN` resolve to catalog `initialDefault` in `O(1)`.
-- **Clustered & secondary B+Trees (`internal/btree`):** Single-column `int primary_key` tables cluster directly on the primary key; all other tables cluster on a monotonic signed `int64` `RowKey` with a secondary unique B+Tree for the declared primary key. Unique indexes append big-endian `RowKey` whenever any indexed column is `NULL` so multiple `NULL` tuples coexist cleanly. Secondary B+Trees enforce `MaxIndexKeyBytes = 1900` (guaranteeing interior fanout `>= 4` across all `ReservedBytesPerPage`), support optional `INCLUDE` covering payloads, and merge/rebalance freed pages into the persistent freelist.
+- **Clustered & secondary B+Trees (`internal/btree`):** Single-column `int primary_key` tables cluster directly on the primary key; all other tables cluster on a monotonic signed `int64` `RowKey` with a secondary unique B+Tree for the declared primary key. Unique indexes append big-endian `RowKey` whenever any indexed column is `NULL` so multiple `NULL` tuples can coexist. Secondary B+Trees enforce `MaxIndexKeyBytes = 1900` (guaranteeing interior fanout `>= 4` across all `ReservedBytesPerPage`), support optional `INCLUDE` covering payloads, and merge/rebalance freed pages into the persistent freelist.
 - **Catalog (`sys_schema`):** Stored as a normal B+Tree rooted at `Page0.SchemaRootPageID`, storing canonical DDL text plus minimal metadata so schema changes participate directly in MVCC WAL transactions.
 
 ---
@@ -280,7 +280,7 @@ Secondary, unique, and covering (`INCLUDE`) index B+Tree pages (`Flags = 0`, `Re
   - `0x07`: `Timestamp` (8-byte `sec` sign-flipped + 4-byte `nsec`, 12 B)
   - `0x08`: `UUID` (16 B)
   - `0x09`: `Enum` (`int16` sign-flipped, 2 B)
-- **Unique vs. non-unique & `NULL` disambiguation:** Non-unique indexes order and store entries by `(Key, RowKey)`. Unique indexes set `HasNullKey` (`CellFlags` bit `1`) whenever any indexed column is `NULL` so multiple `NULL`-containing tuples coexist cleanly ordered by `(Key, RowKey)`, whereas entries without `HasNullKey` enforce uniqueness on `Key` alone.
+- **Unique vs. non-unique & `NULL` disambiguation:** Non-unique indexes order and store entries by `(Key, RowKey)`. Unique indexes set `HasNullKey` (`CellFlags` bit `1`) whenever any indexed column is `NULL` so multiple `NULL`-containing tuples coexist, ordered by `(Key, RowKey)`, whereas entries without `HasNullKey` enforce uniqueness on `Key` alone.
 
 #### A. Index Leaf Page (`KindIndexLeaf = 3`)
 

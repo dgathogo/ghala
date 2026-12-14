@@ -31,7 +31,7 @@ The path/DSN is a filesystem path, or `:memory:` for an isolated transient in-me
 
 Because Ghala enforces single-writer / multi-reader advisory OS locks (`ghala.ErrLocked` on conflicting `rw` opens), use `(*ghala.DB).SQLDB()` when sharing one open database instance with `database/sql`.
 
-Additional query parameters are appended cleanly with standard URL syntax:
+Additional query parameters are appended with standard URL syntax:
 
 ```text
 ./data.ghala?busy_timeout=2s&durability=power-loss
@@ -83,7 +83,7 @@ sqlTx, _ := sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 
 | Mode | Commit barrier | A committed transaction survives |
 |:---|:---|:---|
-| `process-crash` (default) | none — durability deferred to the next checkpoint | a crash of this process |
+| `process-crash` (default) | none (durability deferred to the next checkpoint) | a crash of this process |
 | `os-crash` | `fsync` to the OS write cache | an OS crash |
 | `power-loss` | flush to physical media (`F_FULLFSYNC` on macOS) | power loss |
 
@@ -95,7 +95,7 @@ Under `process-crash`, a committed transaction becomes durable once a checkpoint
 
 * **Single writer.** Within an open process, DDL and DML mutations serialize behind the pager write lock with configurable `busy_timeout`.
 * **Concurrent MVCC readers.** Reads and read-only transactions (`db.BeginRead(ctx)` or `sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})`) capture non-blocking MVCC snapshots without waiting on writers.
-* **Cross-process advisory locking.** Opening a database read-write acquires an exclusive OS advisory file lock, while `WithReadOnly(true)` / `?read_only=true` acquires a shared OS advisory lock (`1 rw` process OR `N` concurrent `ro` processes; contended opens fail cleanly with `ghala.ErrLocked`).
+* **Cross-process advisory locking.** Opening a database read-write acquires an exclusive OS advisory file lock, while `WithReadOnly(true)` / `?read_only=true` acquires a shared OS advisory lock (`1 rw` process OR `N` concurrent `ro` processes; contended opens fail with `ghala.ErrLocked`).
 
 ---
 
@@ -118,7 +118,7 @@ Ghala exposes zero-dependency local-only telemetry, tracing hooks, structured lo
 
 * **Unified counters & gauges (`db.Stats()` & `information_schema.telemetry`):** Both Go `(*DB).Stats()` and SQL/PRQL `information_schema.telemetry` read live pager counters (`pool_hits_total`, `pool_misses_total`, `pages_evicted_total`, `pages_flushed_total`, `wal_frames_written_total`, `wal_frames_replayed_total`, `wal_size_bytes`, `active_readers`, `oldest_reader_lsn`, `oldest_reader_age_ms`, `checkpoints_completed_total`, `encrypted_page_writes_total`), plan-cache stats, query counters (`queries_total`, `query_errors_total`), transaction accounting (`tx_active`, `tx_committed_total`, `tx_aborted_total`, `tx_group_commit_batches_total`, `tx_update_calls_committed_total`, `tx_savepoint_rollbacks_total`), and background engine errors (`errors_total`).
 * **Per-object storage utilization (`(*DB).StorageStats` & `information_schema.storage`):** Walks B+Tree, overflow/TOAST, and FTS page headers in an MVCC snapshot (`ghala.WithIncludeToast(true|false)`) to report per-table, index, TOAST, and FTS page counts, heights, and fill factors without decoding row payloads.
-* **Active readers (`(*DB).ActiveReaders` & `information_schema.active_readers`):** Lists open `ReadTx` handles pinning snapshots or blocking WAL checkpoints/resets; opt into `ghala.WithTrackReaderStacks(true)` to capture caller stacks cleanly on leak triage (`0` allocation overhead when disabled).
+* **Active readers (`(*DB).ActiveReaders` & `information_schema.active_readers`):** Lists open `ReadTx` handles pinning snapshots or blocking WAL checkpoints/resets; opt into `ghala.WithTrackReaderStacks(true)` to capture caller stacks for leak triage (`0` allocation overhead when disabled).
 * **Slow-query & recent-error ring buffer (`ghala.WithSlowQueryLog(threshold, capacity)` & `information_schema.slow_queries`):** Bounds up to 4,096 slow or errored statements by execution active time (excluding caller think-time), automatically replacing inline literals with `?`.
 * **Structured `EXPLAIN` (`(*DB).Explain`):** Returns `ghala.ExplainReport` (`Plan`, `Text`, `Analyze`, `PlanCacheHit`, `CompileDuration`, `WorkMemLimitBytes`, `WorkMemPeakBytes`) via `WithExplainAnalyze`, `WithExplainArgs`, and `WithExplainAllowAnalyze`.
 
@@ -130,15 +130,15 @@ select { metric, value }
 
 ### Tracing Hooks, `runtime/trace`, & Structured Logging
 
-* **Zero-overhead trace callbacks (`ghala.WithTraceHooks(TraceHooks)`):** Emits `context.Context`-propagating hooks across `OnQueryStart`/`OnQueryDone` (two-phase streaming `*Rows` timing separating active work from caller think-time), `OnWriteTxStart`/`OnWriteTxDone`, `OnCommit` (invoked under the write lock — do not block or re-enter writes), `OnReadTxStart`/`OnReadTxDone`, and `OnLifecycleStart`/`OnLifecycleDone` (`Open`, `Checkpoint`, `Vacuum`, `Backup`), plus guarded `runtime/trace` regions (`trace.IsEnabled()`).
+* **Zero-overhead trace callbacks (`ghala.WithTraceHooks(TraceHooks)`):** Emits `context.Context`-propagating hooks across `OnQueryStart`/`OnQueryDone` (two-phase streaming `*Rows` timing separating active work from caller think-time), `OnWriteTxStart`/`OnWriteTxDone`, `OnCommit` (invoked under the write lock; do not block or re-enter writes), `OnReadTxStart`/`OnReadTxDone`, and `OnLifecycleStart`/`OnLifecycleDone` (`Open`, `Checkpoint`, `Vacuum`, `Backup`), plus guarded `runtime/trace` regions (`trace.IsEnabled()`).
 * **Structured logging (`ghala.WithLogger(*slog.Logger)`):** Emits redacted `Info` (recovery, vacuum), `Warn` (WAL backpressure, stalled readers, latched 80%/95% encryption nonce warnings, background checkpoint errors), and `Debug` (slow queries with inline literals redacted to `?`, redacted statement error categories). Never logs bound parameters, encryption keys, `KDFSalt`, or row payloads.
 
 ### Integrity Verification, Offline Inspection, Live Socket Server & `doctor`
 
-* **Structural verification (`VerifyFile`, `DB.Verify`, `ReadTx.Verify`, `WriteTx.Verify`):** Validates Page 0, freelist chains, `sys_schema`, B+Tree structure, TOAST chains, FTS manifests/segments, and 100% page accounting — preserving any partial `VerifyReport` counts collected before an error.
+* **Structural verification (`VerifyFile`, `DB.Verify`, `ReadTx.Verify`, `WriteTx.Verify`):** Validates Page 0, freelist chains, `sys_schema`, B+Tree structure, TOAST chains, FTS manifests/segments, and 100% page accounting, preserving any partial `VerifyReport` counts collected before an error.
 * **Offline read-only forensic inspector (`InspectHeader`, `InspectWAL`, `InspectPage`, `InspectFreelist`):** Acquires shared locks read-only without WAL replay or file mutation, supporting `.vacuum-tmp` precedence (`WithInspectRawBase`), WAL-aware vs base-only reads (`WithInspectBaseOnly`), and keyless vs keyed (`WithInspectKey`) inspection.
 * **Live Unix-socket diagnostics (`ghala.dev/diag`):** Embed `diag.NewHandler(db, opts...)`, `diag.StartUnix(ctx, db, sockPath, opts...)`, or `diag.ListenUnix(...)` to serve strictly read-only endpoints (`GET /stats`, `/telemetry`, `/readers`, `/slow-queries`, `/storage`, and `POST /explain`) over a `0600` Unix domain socket when an owning process holds `LockExclusive`. Restrict analyze execution with `diag.WithAllowExplainAnalyze(false)`.
-* **Support bundle (`ghala doctor`):** Generates a JSON/JSONL triage report combining offline Page 0/WAL/freelist/verify/storage probes with optional live `--socket` capture. Forces read-only mode, degrades gracefully across locked/corrupt/keyless errors, redacts file/socket paths, reader stack directory prefixes, and `DBSalt` by default (`--no-redact` opts out), and never exposes keys, `KDFSalt`, or row data.
+* **Support bundle (`ghala doctor`):** Generates a JSON/JSONL triage report combining offline Page 0/WAL/freelist/verify/storage probes with optional live `--socket` capture. Forces read-only mode, records locked/corrupt/keyless errors without aborting, redacts file/socket paths, reader stack directory prefixes, and `DBSalt` by default (`--no-redact` opts out), and never exposes keys, `KDFSalt`, or row data.
 
 ---
 

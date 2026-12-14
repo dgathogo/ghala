@@ -3,40 +3,40 @@
 > **Updated:** 2026-12-07 · **Baseline:** `v0.3.0`  
 > **Scope:** Clean-sheet `v1-core` architecture and milestone roadmap from `v0.4.0` to `v1.0.0`. No backwards compatibility with `v0.2`/`v0.3` alpha internals, on-disk formats, or legacy syntax warts is preserved.
 
-Ghala is a pure-Go (`CGO_ENABLED=0`), zero-dependency, local-first embedded relational database engine powered by **PRQL**. Every milestone prioritizes data safety, predictable performance, clean composability, and operational maturity without overfitting to any single application.
+Ghala is a pure-Go (`CGO_ENABLED=0`), zero-dependency, embedded relational database engine powered by **PRQL**. Milestones focus on crash safety, bounded memory, predictable performance, and operational tooling.
 
 ---
 
-## What `v1.0` Means (The Four Commitments)
+## What `v1.0` Means
 
-1. **On-disk format stability & upgradeability:** A frozen Format v1 file format with feature-flag compatibility bits, `ReservedBytesPerPage`, explicit wire/structural limits, and logical dump/restore tooling.
-2. **Data safety, bounded resources & crash resilience:** Proven crash and power-loss durability verified by deterministic simulation testing (DST) and chaos suites, strict memory bounds (fixed `32 MiB` default buffer pool + configurable per-query `WorkMem` cap + optional `MaxWALSize` backpressure), automatic space reclamation, AES-GCM key-salt rotation on `VACUUM`, and transactional DDL.
-3. **Stable Go API & PRQL core:** Frozen native `*ghala.DB` API, `database/sql` compatibility adapter, and a formal, cohesive PRQL-native DDL/DML/query grammar and error semantics.
-4. **Operational completeness:** First-class CLI tooling for inspection and maintenance, built-in observability (including long-lived reader & WAL telemetry), and predictable end-to-end performance without pathological cliffs.
+1. **On-disk format stability:** Frozen Format v1 layout with feature-flag compatibility bits, `ReservedBytesPerPage`, explicit wire/structural limits, and logical dump/restore tooling.
+2. **Crash safety and bounded resources:** Crash and power-loss durability verified by deterministic simulation testing (DST) and chaos suites, fixed `32 MiB` default buffer pool, configurable per-query `WorkMem` cap, optional `MaxWALSize` backpressure, automatic space reclamation, AES-GCM key-salt rotation on `VACUUM`, and transactional DDL.
+3. **Stable Go API and PRQL core:** Frozen `*ghala.DB` API, `database/sql` adapter, PRQL-native DDL/DML/query grammar, and canonical error semantics.
+4. **Operational tooling:** CLI inspection and maintenance (`cmd/ghala`), built-in telemetry (including long-lived reader and WAL gauges), and end-to-end performance benchmarks.
 
 ---
 
 ## Locked Architectural Decisions (`v1-core`)
 
-1. **Unified `VFS`, Format v1 `Page` Envelope & Single `Pager` / MVCC WAL:**
-   - **Composable `VFS` (`internal/vfs`):** Splits `ReadOnlyFile` (`ReadAt`, `Size`, `Close`) from `File` (`WriteAt`, `Sync(SyncOS|SyncFull)`, `Truncate`, advisory locks). Disk, `:memory:`, `fs.FS`/`io.ReaderAt` (`embed.FS`), and deterministic fault/crash simulation (`simvfs`) implement one contract. Cross-process coordination uses whole-file advisory locks (`1 rw process` OR `N concurrent ro processes`), while in-process MVCC supports unlimited non-blocking `ReadTx` snapshots alongside an active `WriteTx`.
-   - **Format v1 Page Envelope (`internal/page`):** Page 0 static and mutable-slot feature-flag bitmasks (`ReadCompatFlags`/`WriteCompatFlags` and `DynamicReadCompatFlags`/`DynamicWriteCompatFlags`), `CipherSuite`, dual 4 KiB-isolated 512 B ping-pong mutable superblock slots, `ReservedBytesPerPage`, `SchemaRootPageID`, `FreeListHead`, hardware-accelerated `CRC32C` (Castagnoli), AES-256-GCM page encryption (`EncryptedPageWrites` budget tracking), and a universal 32-byte envelope across every non-superblock page type.
-   - **Single `Pager` + Page-Level MVCC WAL (`internal/pager`):** One unified Clock buffer pool (32 MiB default) owns all page residency, pins, dirty state, allocation, and two-chain freelist reclamation. Writers append dirty pages to an append-only WAL headed by an **8192-byte dual 4 KiB-isolated ping-pong WAL header** (reused in place across checkpoints with zero `.tmp` rename churn) and indexed by an in-memory `WALIndex`. Unbounded transactions spill dirty pages cleanly under fixed RAM, **overwriting uncommitted WAL frame slots in place** when the active `WriteTx` re-spills a page after the latest active savepoint (`O(unique dirty pages)` WAL footprint). Checkpointing always issues `wal.Sync(SyncFull)` before writing dirty pages to `<db>` so even default `process-crash` durability is corruption-proof on power loss, and optional `MaxWALSizeBytes` backpressures writers when a long-lived `ReadTx` pins `<db>-wal`.
-2. **Clustered B+Tree Tables, Header-Lean Row Format v1 & Per-Column TOAST (`internal/record`, `internal/btree`):**
-   - Single-column `int primary_key` tables cluster directly on that column. All other tables cluster on an internal monotonic `int64` `RowKey` with a secondary unique B+Tree for the declared PK.
+1. **Unified `VFS`, Format v1 `Page` Envelope, and Single `Pager` / MVCC WAL**
+   - `internal/vfs` separates `ReadOnlyFile` (`ReadAt`, `Size`, `Close`) from `File` (`WriteAt`, `Sync(SyncOS|SyncFull)`, `Truncate`, advisory locks). Disk, `:memory:`, `fs.FS`/`io.ReaderAt` (`embed.FS`), and fault/crash simulation (`simvfs`) implement one contract. Cross-process coordination uses whole-file advisory locks (`1 rw process` or `N concurrent ro processes`), while in-process MVCC supports unlimited non-blocking `ReadTx` snapshots alongside an active `WriteTx`.
+   - `internal/page` defines Page 0 static and mutable-slot feature-flag bitmasks (`ReadCompatFlags`/`WriteCompatFlags` and `DynamicReadCompatFlags`/`DynamicWriteCompatFlags`), `CipherSuite`, dual 4 KiB-isolated 512 B ping-pong mutable superblock slots, `ReservedBytesPerPage`, `SchemaRootPageID`, `FreeListHead`, hardware-accelerated `CRC32C` (Castagnoli), AES-256-GCM page encryption (`EncryptedPageWrites` budget tracking), and a 32-byte envelope across every non-superblock page type.
+   - `internal/pager` uses one Clock buffer pool (32 MiB default) to own page residency, pins, dirty state, allocation, and two-chain freelist reclamation. Writers append dirty pages to an append-only WAL headed by an **8192-byte dual 4 KiB-isolated ping-pong WAL header** (reused in place across checkpoints with zero `.tmp` rename churn) and indexed by an in-memory `WALIndex`. Large transactions spill dirty pages under fixed RAM, **overwriting uncommitted WAL frame slots in place** when the active `WriteTx` re-spills a page after the latest active savepoint (`O(unique dirty pages)` WAL footprint). Checkpointing issues `wal.Sync(SyncFull)` before writing dirty pages to `<db>` so default `process-crash` durability resists corruption on power loss, and optional `MaxWALSizeBytes` backpressures writers when a long-lived `ReadTx` pins `<db>-wal`.
+2. **Clustered B+Tree Tables, Row Format v1, and Per-Column TOAST (`internal/record`, `internal/btree`)**
+   - Single-column `int primary_key` tables cluster directly on that column; all other tables cluster on an internal monotonic `int64` `RowKey` with a secondary unique B+Tree for the declared PK.
    - Secondary B+Trees live directly in the unified `Pager` (`MaxIndexKeyBytes = 1900`), supporting `INCLUDE` covering payloads and rebalancing/merging with transactional freelist reclamation.
-   - Row Format v1 (`internal/record`, `MaxColumns = 2048`) uses `NullBitmap + optional ToastBitmap (present iff FlagHasToast) + EndOffsets`—providing compact `0/1/2/4/8`-byte integers inferred from `end - start` and column types, `O(1)` column-offset random access, per-column TOAST overflow (`MaxValueBytes = 256 MiB` runtime allocation cap) plus whole-row overflow fallback, and `O(1)` `ALTER TABLE ADD COLUMN ... NOT NULL DEFAULT` via `colCount` + `initialDefault`.
-3. **Composite Types Without Storage Flattening:**
-   - Declared composite types (`create type Address = { ... }`) are stored as a **single schema-validated binary struct column** (1:1 logical-to-physical column mapping, nested Row Format v1 without inner TOAST pointers, `MaxStructBytes = 65535`), preserving PRQL dot notation (`location.zip`), `ScanStruct`, and scalar expression indexes (`create index on users { location.zip }`).
-4. **Cohesive PRQL Grammar & Canonical-DDL `sys_schema` B+Tree Catalog (`internal/prql`, `internal/catalog`):**
+   - Row Format v1 (`internal/record`, `MaxColumns = 2048`) uses `NullBitmap + optional ToastBitmap (present iff FlagHasToast) + EndOffsets`, storing compact `0/1/2/4/8`-byte integers inferred from `end - start` and column types. It supports `O(1)` column-offset random access, per-column TOAST overflow (`MaxValueBytes = 256 MiB` runtime allocation cap) plus whole-row overflow fallback, and `O(1)` `ALTER TABLE ADD COLUMN ... NOT NULL DEFAULT` via `colCount` + `initialDefault`.
+3. **Composite Types Without Storage Flattening**
+   - Declared composite types (`create type Address = { ... }`) are stored as a **single schema-validated binary struct column** (1:1 logical-to-physical column mapping, nested Row Format v1 without inner TOAST pointers, `MaxStructBytes = 65535`), supporting PRQL dot notation (`location.zip`), `ScanStruct`, and scalar expression indexes (`create index on users { location.zip }`).
+4. **Cohesive PRQL Grammar and Canonical-DDL `sys_schema` B+Tree Catalog (`internal/prql`, `internal/catalog`)**
    - PRQL-native grammar: `filter` everywhere (replacing SQL `where`), piped `| returning { ... }`, `=` strictly for assignments vs. `:` strictly for named options, `primary_key { ... }`, `join side:(inner|left|right|full|semi|anti)`, and removal of `flush` and unexecuted `module`/`import`/`internal`/`into`/`s"..."`.
-   - Stores canonical DDL in a single `sys_schema` B+Tree parsed into an immutable `*Catalog` snapshot via `atomic.Pointer[Catalog]` for transactional DDL and lock-free schema reads.
-5. **Logical Optimizer, Typed Vectorized Execution & Per-Query `WorkMem` (`internal/plan`, `internal/exec`):**
-   - `prql.Pipeline` lowers into a relational logical algebra (`internal/plan`) optimized via composable passes (view expansion, `side:semi`/`side:anti` & anti-join recognition, predicate pushdown, `OR`-union planning, column pruning, covering and scalar expression index selection, join ordering).
-   - Physical execution (`internal/exec`) uses typed columnar `Chunk` vectors, uniform operator traits (`Children()`, `Explain()`, `Stats()`, `Rebind()`), and a configurable per-query working-memory budget (`MemoryAccount` / `WithWorkMem`, failing cleanly with `ErrMemoryLimitExceeded` rather than OOMing on large unindexed sorts, joins, or aggregations).
-6. **Native `*ghala.DB` Go API + Thin `database/sql` Adapter (`ghala`, `internal/db`, `internal/driver`):**
-   - `*ghala.DB` (`ghala.Open(path, opts...)`) is the primary public Go API with typed functional `Option`s (`WithDurability`, `WithCacheSize`, `WithWorkMem`, `WithMaxWALSize`, `WithReadOnly`, `WithFS`, `WithEncryption`, `WithTraceHooks`), zero-allocation `rows.ScanStruct(&u)`, actionable lock diagnostics, and explicit instance ownership.
-   - `database/sql` interoperability sits cleanly on top via `ghala.OpenSQL` / `db.SQLDB()` / `driver.Connector`.
+   - Canonical DDL lives in a single `sys_schema` B+Tree parsed into an immutable `*Catalog` snapshot via `atomic.Pointer[Catalog]` for transactional DDL and lock-free schema reads.
+5. **Logical Optimizer, Vectorized Execution, and Per-Query `WorkMem` (`internal/plan`, `internal/exec`)**
+   - `prql.Pipeline` lowers into relational logical algebra (`internal/plan`) optimized via view expansion, `side:semi`/`side:anti` and anti-join recognition, predicate pushdown, `OR`-union planning, column pruning, covering and scalar expression index selection, and join ordering.
+   - Physical execution (`internal/exec`) uses typed columnar `Chunk` vectors, uniform operator traits (`Children()`, `Explain()`, `Stats()`, `Rebind()`), and a per-query working-memory budget (`MemoryAccount` / `WithWorkMem`), returning `ErrMemoryLimitExceeded` instead of OOMing on large unindexed sorts, joins, or aggregations.
+6. **Native `*ghala.DB` Go API and `database/sql` Adapter (`ghala`, `internal/db`, `internal/driver`)**
+   - `*ghala.DB` (`ghala.Open(path, opts...)`) is the primary public Go API with typed functional `Option`s (`WithDurability`, `WithCacheSize`, `WithWorkMem`, `WithMaxWALSize`, `WithReadOnly`, `WithFS`, `WithEncryption`, `WithTraceHooks`), zero-allocation `rows.ScanStruct(&u)`, lock diagnostics, and explicit instance ownership.
+   - `database/sql` support sits on top via `ghala.OpenSQL` / `db.SQLDB()` / `driver.Connector`.
 
 ---
 
@@ -112,17 +112,17 @@ Ghala is a pure-Go (`CGO_ENABLED=0`), zero-dependency, local-first embedded rela
 
 ## Testing & Benchmarking Strategy
 
-- **No low-value microbenchmarks or checked-in machine JSON bloat:** Legacy internal microbenchmarks, machine-specific JSON baselines, custom CGo `libsqlite3` bindings, and artificial `Rollback()` write loops are excluded.
-- **SQLite isolated in `benchmarks/e2e` in two narrow roles:** (1) an un-timed `go test` differential correctness oracle (and differential query fuzzer), and (2) a compact ~12-case external reality-check anchor table (including FTS5). Native `*ghala.DB` workloads serve as the primary performance and allocation gate.
-- **Correctness & durability verification:** Unit tests, property/state-machine tests, `simvfs` DST crash/power-loss/concurrency matrices, `-race`, `VerifyFile`, differential oracle tests, and end-to-end suites.
+- No legacy internal microbenchmarks, checked-in machine JSON baselines, custom CGo `libsqlite3` bindings, or artificial `Rollback()` write loops.
+- SQLite is isolated in `benchmarks/e2e` in two roles: (1) an un-timed `go test` differential correctness oracle and query fuzzer, and (2) a ~12-case external anchor table (including FTS5). Native `*ghala.DB` workloads act as the primary latency and allocation gate.
+- Correctness and durability checks combine unit tests, property/state-machine tests, `simvfs` crash/power-loss/concurrency matrices, `-race`, `VerifyFile`, differential oracle tests, and end-to-end suites.
 
 ---
 
 ## Format Stability Guarantees
 
 - **Feature-flag bitmasks in Page 0:** Major Version `1` paired with static creation-prefix compat flags (`ReadCompatFlags`, `WriteCompatFlags`) and mutable-slot dynamic compat flags (`DynamicReadCompatFlags`, `DynamicWriteCompatFlags`) for online `v1.x` feature activation.
-- **Dynamic `sys_schema` B+Tree:** Eliminates hardcoded system page slots and binary catalog fragility.
-- **`CipherSuite` & `ReservedBytesPerPage` in Page 0:** Identifies the active encryption suite and reserves trailing bytes per page (`0` plaintext, `40 B` default / `28..256 B` encrypted) cleanly inside `page`/`pager`.
+- **Dynamic `sys_schema` B+Tree:** Avoids hardcoded system page slots and binary catalog layouts.
+- **`CipherSuite` & `ReservedBytesPerPage` in Page 0:** Identifies the active encryption suite and reserves trailing bytes per page (`0` plaintext, `40 B` default / `28..256 B` encrypted) inside `page`/`pager`.
 - **Independent index & transient WAL versioning:** Indexes and the transient WAL are versioned independently from the base-file major version.
 - **Cross-version CI fixtures:** Golden `.ghala` fixtures verified on every CI run starting at the `v1.0` format freeze.
 

@@ -17,14 +17,14 @@ Ghala is a zero-dependency, embedded relational and full-text database engine wr
 
 ---
 
-## Key Features
+## Features
 
-* **Pure Go Execution:** Built strictly on the Go 1.27+ standard library (`CGO_ENABLED=0`) with zero external dependencies.
-* **Hardened Format v1 Storage:** 8 KiB B+Tree pages, 256 B ping-pong Page 0 superblock prefix with compatibility flags, Castagnoli CRC32C checksums, optional AES-256-GCM page encryption with online key-salt rotation (`VACUUM`), Row Format v1 with `O(1)` column projection, and per-column TOAST overflow chains.
-* **MVCC WAL & ACID Durability:** Snapshot readers run concurrently alongside a serialized writer with configurable commit durability (`process-crash`, `os-crash`, `power-loss`), savepoints, incremental checkpointing, online `Backup`, and `Dump`/`Restore`.
-* **PRQL Query & Schema Surface:** Linear pipelines (`from` → `filter` → `derive` → `select` → `take`), nested struct types, typed enums, foreign keys, `CHECK` constraints, secondary/covering (`INCLUDE`)/expression indexes, persisted views, JSONB (`json.get`), and CSV bulk ingestion.
-* **Native Full-Text & Trigram Search:** Pure-Go BM25F `words` (`search`) and `trigram` (`~`) indexes with Block-Max WAND Top-K pushdown.
-* **Native Struct Scanning, CLI & Local Telemetry:** Zero-alloc `ScanStruct`, `cmd/ghala` batch CLI + interactive REPL, offline `VerifyFile`, and `information_schema.telemetry` with zero outbound network calls.
+- Pure Go (`CGO_ENABLED=0`) on the Go 1.27+ standard library with zero external dependencies.
+- Format v1 storage with 8 KiB B+Tree pages, a 256 B ping-pong Page 0 superblock prefix with compatibility flags, Castagnoli CRC32C checksums, optional AES-256-GCM page encryption with online key-salt rotation (`VACUUM`), Row Format v1 with `O(1)` column projection, and per-column TOAST overflow chains.
+- MVCC WAL with concurrent snapshot readers and one serialized writer, configurable commit durability (`process-crash`, `os-crash`, `power-loss`), savepoints, incremental checkpointing, online `Backup`, and `Dump`/`Restore`.
+- PRQL pipelines (`from` → `filter` → `derive` → `select` → `take`), nested struct types, typed enums, foreign keys, `CHECK` constraints, secondary/covering (`INCLUDE`)/expression indexes, persisted views, JSONB (`json.get`), and CSV bulk loading.
+- Full-text `words` (`search`) and `trigram` (`~`) indexes using BM25F scoring and Block-Max WAND Top-K pushdown.
+- Zero-alloc `ScanStruct`, `cmd/ghala` batch CLI and interactive REPL, offline `VerifyFile`, and `information_schema.telemetry` with no outbound network calls.
 
 ---
 
@@ -144,7 +144,7 @@ ghala repl --db ./data.ghala
 | [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | DSN & `ghala.Option` configuration, durability modes, locks, limits, CLI/REPL, sentinel errors |
 | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) | Building, tests/coverage, fuzzing, `benchmarks/e2e` suites, profiling, releases |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Engine layering, MVCC concurrency model, storage invariants |
-| [`docs/FORMAT_V1.md`](docs/FORMAT_V1.md) | Hardened Format v1 Page 0, WAL, Row v1, TOAST, B+Tree, and FTS binary layouts |
+| [`docs/FORMAT_V1.md`](docs/FORMAT_V1.md) | Format v1 Page 0, WAL, Row v1, TOAST, B+Tree, and FTS binary layouts |
 | [`docs/PRQL_GRAMMAR.md`](docs/PRQL_GRAMMAR.md) | Formal lexical/syntactic grammar and DDL limits |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Milestone tracker (`v0.5.0`–`v1.0.0`) and stabilization scope |
 
@@ -154,7 +154,7 @@ ghala repl --db ./data.ghala
 
 Ghala is **not accepting external contributions as of now**. The project is developed using generative AI tooling and maintained in-house through the `v1.0` freeze.
 
-Bug reports, reproducible test cases, and feedback are welcome via GitHub issues — please open an issue rather than sending a pull request.
+Bug reports, reproducible test cases, and feedback are welcome via GitHub issues; please open an issue rather than sending a pull request.
 
 ---
 
