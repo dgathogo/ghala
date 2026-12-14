@@ -534,3 +534,57 @@ func TestProvider_ActiveReaders(t *testing.T) {
 		t.Fatalf("unexpected row[1]: %+v", rows[1])
 	}
 }
+
+func TestProvider_SlowQueries(t *testing.T) {
+	cat := buildRichCatalog(t)
+	tel := telemetry.NewCollector()
+	prov := informationschema.NewProvider(tel, nil)
+	prov.SlowQueryReader = func() []informationschema.SlowQueryEntry {
+		return []informationschema.SlowQueryEntry{
+			{
+				TimestampUTC:     "2026-06-01T12:00:00Z",
+				ActiveDurationMs: 120,
+				TotalLifetimeMs:  350,
+				StmtKind:         "query",
+				PlanCacheHit:     true,
+				Rows:             42,
+				PagesRead:        18,
+				PeakWorkMemBytes: 4096,
+				ErrorCode:        "",
+				Query:            "from items | filter id == ?",
+			},
+			{
+				TimestampUTC:     "2026-06-01T12:00:01Z",
+				ActiveDurationMs: 5,
+				TotalLifetimeMs:  5,
+				StmtKind:         "exec",
+				PlanCacheHit:     false,
+				Rows:             0,
+				PagesRead:        1,
+				PeakWorkMemBytes: 0,
+				ErrorCode:        "timeout",
+				Query:            "insert items [{ id = ? }]",
+			},
+		}
+	}
+
+	rows := runVirtualQuery(t, cat, prov, `from information_schema.slow_queries | sort { timestamp_utc }`)
+	if len(rows) != 2 {
+		t.Fatalf("slow_queries rows = %d, want 2: %+v", len(rows), rows)
+	}
+	if rows[0][0].Text() != "2026-06-01T12:00:00Z" ||
+		rows[0][1].Int64() != 120 ||
+		rows[0][2].Int64() != 350 ||
+		rows[0][3].Text() != "query" ||
+		!rows[0][4].Bool() ||
+		rows[0][5].Int64() != 42 ||
+		rows[0][6].Int64() != 18 ||
+		rows[0][7].Int64() != 4096 ||
+		rows[0][8].Text() != "" ||
+		rows[0][9].Text() != "from items | filter id == ?" {
+		t.Fatalf("unexpected row[0]: %+v", rows[0])
+	}
+	if rows[1][8].Text() != "timeout" || rows[1][4].Bool() {
+		t.Fatalf("unexpected row[1]: %+v", rows[1])
+	}
+}

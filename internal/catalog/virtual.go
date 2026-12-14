@@ -152,6 +152,21 @@ var virtualTables = []VirtualTableDef{
 			vColSpec{"stack", prql.TypeText},
 		),
 	},
+	{
+		Name: "information_schema.slow_queries",
+		Columns: makeVirtualCols(
+			vColSpec{"timestamp_utc", prql.TypeText},
+			vColSpec{"active_duration_ms", prql.TypeInt},
+			vColSpec{"total_lifetime_ms", prql.TypeInt},
+			vColSpec{"stmt_kind", prql.TypeText},
+			vColSpec{"plan_cache_hit", prql.TypeBool},
+			vColSpec{"rows", prql.TypeInt},
+			vColSpec{"pages_read", prql.TypeInt},
+			vColSpec{"peak_work_mem_bytes", prql.TypeInt},
+			vColSpec{"error_code", prql.TypeText},
+			vColSpec{"query", prql.TypeText},
+		),
+	},
 }
 
 var virtualTableByName = func() map[string]int {

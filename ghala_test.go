@@ -1960,3 +1960,64 @@ func TestDB_Explain(t *testing.T) {
 		t.Fatalf("expected ErrClosed after Close, got %v", err)
 	}
 }
+
+func TestDB_SlowQueryLog(t *testing.T) {
+	ctx := t.Context()
+	if _, err := ghala.Open(":memory:", ghala.WithSlowQueryLog(-time.Millisecond, 10)); !errors.Is(
+		err,
+		ghala.ErrInvalidArgument,
+	) {
+		t.Fatalf("negative threshold err = %v, want ErrInvalidArgument", err)
+	}
+	if _, err := ghala.Open(":memory:", ghala.WithSlowQueryLog(0, -1)); !errors.Is(
+		err,
+		ghala.ErrInvalidArgument,
+	) {
+		t.Fatalf("negative capacity err = %v, want ErrInvalidArgument", err)
+	}
+	if _, err := ghala.Open(":memory:", ghala.WithSlowQueryLog(0, 5000)); !errors.Is(
+		err,
+		ghala.ErrInvalidArgument,
+	) {
+		t.Fatalf("oversize capacity err = %v, want ErrInvalidArgument", err)
+	}
+
+	d, err := ghala.Open(":memory:", ghala.WithSlowQueryLog(0, 8))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, err := d.Exec(ctx, `create table items { id = int primary_key, secret = text not_null }`); err != nil {
+		_ = d.Close()
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := d.Exec(ctx, `insert items [{ id = 1, secret = "dont_leak_me" }]`); err != nil {
+		_ = d.Close()
+		t.Fatalf("insert: %v", err)
+	}
+
+	entries := d.SlowQueries()
+	if len(entries) != 2 || strings.Contains(entries[1].Query, "dont_leak_me") {
+		_ = d.Close()
+		t.Fatalf("unexpected DB.SlowQueries: %+v", entries)
+	}
+
+	rows, err := d.Query(ctx, `from information_schema.slow_queries`)
+	if err != nil {
+		_ = d.Close()
+		t.Fatalf("query slow_queries: %v", err)
+	}
+	count := 0
+	for rows.Next() {
+		count++
+	}
+	_ = rows.Close()
+	if count < 2 {
+		_ = d.Close()
+		t.Fatalf("expected >= 2 rows in information_schema.slow_queries, got %d", count)
+	}
+
+	_ = d.Close()
+	if got := d.SlowQueries(); got != nil {
+		t.Fatalf("expected nil SlowQueries on closed DB, got %+v", got)
+	}
+}

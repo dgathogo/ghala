@@ -397,6 +397,48 @@ func (d *DB) ActiveReaders() []ActiveReaderInfo {
 	return out
 }
 
+// SlowQueryEntry summarizes one captured slow or errored statement from the slow-query ring buffer.
+type SlowQueryEntry struct {
+	TimestampUTC     time.Time
+	ActiveDuration   time.Duration
+	TotalLifetime    time.Duration
+	StmtKind         string
+	PlanCacheHit     bool
+	Rows             int64
+	PagesRead        int64
+	PeakWorkMemBytes int64
+	ErrorCode        string
+	Query            string
+}
+
+// SlowQueries returns captured slow or errored statements in chronological order,
+// or nil if closed, disabled, or empty.
+func (d *DB) SlowQueries() []SlowQueryEntry {
+	if d == nil || d.eng == nil || d.closed.Load() {
+		return nil
+	}
+	raw := d.eng.SlowQueries()
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]SlowQueryEntry, len(raw))
+	for i, sq := range raw {
+		out[i] = SlowQueryEntry{
+			TimestampUTC:     sq.TimestampUTC,
+			ActiveDuration:   sq.ActiveDuration,
+			TotalLifetime:    sq.TotalLifetime,
+			StmtKind:         sq.StmtKind,
+			PlanCacheHit:     sq.PlanCacheHit,
+			Rows:             sq.Rows,
+			PagesRead:        sq.PagesRead,
+			PeakWorkMemBytes: sq.PeakWorkMemBytes,
+			ErrorCode:        sq.ErrorCode,
+			Query:            sq.Query,
+		}
+	}
+	return out
+}
+
 // StorageObjectStats describes per-object page and fill utilization returned by DB.StorageStats.
 type StorageObjectStats struct {
 	ObjectName     string

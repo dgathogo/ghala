@@ -55,6 +55,23 @@ type ActiveReaderInfo struct {
 // ActiveReadersGetter returns diagnostic metadata for all currently open snapshot readers.
 type ActiveReadersGetter func() []ActiveReaderInfo
 
+// SlowQueryEntry describes one captured slow or errored statement exposed via information_schema.slow_queries.
+type SlowQueryEntry struct {
+	TimestampUTC     string
+	ActiveDurationMs int64
+	TotalLifetimeMs  int64
+	StmtKind         string
+	PlanCacheHit     bool
+	Rows             int64
+	PagesRead        int64
+	PeakWorkMemBytes int64
+	ErrorCode        string
+	Query            string
+}
+
+// SlowQueryReader returns captured slow and errored queries in chronological order.
+type SlowQueryReader func() []SlowQueryEntry
+
 // Provider serves all information_schema.* virtual tables via exec.VirtualTableProvider.
 type Provider struct {
 	Telemetry           *telemetry.Collector
@@ -62,6 +79,7 @@ type Provider struct {
 	LiveMetricsReader   LiveMetricsReader
 	StorageStatsReader  StorageStatsReader
 	ActiveReadersReader ActiveReadersGetter
+	SlowQueryReader     SlowQueryReader
 }
 
 var _ exec.VirtualTableProvider = (*Provider)(nil)
@@ -185,6 +203,8 @@ func (p *Provider) materializeRows(
 		return p.buildStorageRows(ctx, cat, cols)
 	case "information_schema.active_readers":
 		return p.buildActiveReadersRows(cols), nil
+	case "information_schema.slow_queries":
+		return p.buildSlowQueriesRows(cols), nil
 	default:
 		return nil, fmt.Errorf("%w: unknown virtual table %q", catalog.ErrNotFound, tableName)
 	}
@@ -607,6 +627,32 @@ func (p *Provider) buildActiveReadersRows(cols []uint16) [][]record.Value {
 		full[4] = record.BoolValue(r.BlockingWALReset)
 		full[5] = record.BoolValue(r.IsSelf)
 		full[6] = record.TextValue(r.Stack)
+		out = append(out, projectValues(cols, full[:]))
+	}
+	return out
+}
+
+func (p *Provider) buildSlowQueriesRows(cols []uint16) [][]record.Value {
+	if p.SlowQueryReader == nil {
+		return nil
+	}
+	entries := p.SlowQueryReader()
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([][]record.Value, 0, len(entries))
+	var full [10]record.Value
+	for _, sq := range entries {
+		full[0] = record.TextValue(sq.TimestampUTC)
+		full[1] = record.IntValue(sq.ActiveDurationMs)
+		full[2] = record.IntValue(sq.TotalLifetimeMs)
+		full[3] = record.TextValue(sq.StmtKind)
+		full[4] = record.BoolValue(sq.PlanCacheHit)
+		full[5] = record.IntValue(sq.Rows)
+		full[6] = record.IntValue(sq.PagesRead)
+		full[7] = record.IntValue(sq.PeakWorkMemBytes)
+		full[8] = record.TextValue(sq.ErrorCode)
+		full[9] = record.TextValue(sq.Query)
 		out = append(out, projectValues(cols, full[:]))
 	}
 	return out

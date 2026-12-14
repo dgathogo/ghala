@@ -230,26 +230,26 @@ func (ps *PreparedStmt) ensureForCatalog(
 	ctx context.Context,
 	cat *catalog.Catalog,
 	r pager.PageReader,
-) (uint64, *exec.CompiledPlan, *stmt.CompiledDML, stmtParamSpec, bool, error) {
+) (uint64, bool, *exec.CompiledPlan, *stmt.CompiledDML, stmtParamSpec, bool, error) {
 	ps.mu.RLock()
 	if ps.rawFallback {
 		ps.mu.RUnlock()
-		return 0, nil, nil, stmtParamSpec{}, true, nil
+		return 0, false, nil, nil, stmtParamSpec{}, true, nil
 	}
 	if cat != nil && ps.epoch == cat.Epoch() && (ps.compiled != nil || ps.dml != nil) {
 		epoch, cp, cd, spec := ps.epoch, ps.compiled, ps.dml, ps.spec
 		ps.mu.RUnlock()
-		return epoch, cp, cd, spec, false, nil
+		return epoch, true, cp, cd, spec, false, nil
 	}
 	ps.mu.RUnlock()
 
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	if ps.rawFallback {
-		return 0, nil, nil, stmtParamSpec{}, true, nil
+		return 0, false, nil, nil, stmtParamSpec{}, true, nil
 	}
 	if cat != nil && ps.epoch == cat.Epoch() && (ps.compiled != nil || ps.dml != nil) {
-		return ps.epoch, ps.compiled, ps.dml, ps.spec, false, nil
+		return ps.epoch, true, ps.compiled, ps.dml, ps.spec, false, nil
 	}
 	if cat != nil && ps.eng.planCacheSize > 0 {
 		if cp, cd, spec, ok := ps.eng.planCache.getEntry(cat.Epoch(), ps.query); ok {
@@ -257,20 +257,20 @@ func (ps *PreparedStmt) ensureForCatalog(
 			ps.compiled = cp
 			ps.dml = cd
 			ps.spec = spec
-			return ps.epoch, cp, cd, spec, false, nil
+			return ps.epoch, true, cp, cd, spec, false, nil
 		}
 	}
 	if ps.parsed == nil {
 		parsed, err := prql.ParseStatements(ps.query)
 		if err != nil {
-			return 0, nil, nil, stmtParamSpec{}, false, NormalizeQueryError(err, ps.query)
+			return 0, false, nil, nil, stmtParamSpec{}, false, NormalizeQueryError(err, ps.query)
 		}
 		ps.parsed = parsed
 	}
 	if err := ps.compileLockedForCatalog(ctx, cat, ps.parsed, r); err != nil {
-		return 0, nil, nil, stmtParamSpec{}, false, err
+		return 0, false, nil, nil, stmtParamSpec{}, false, err
 	}
-	return ps.epoch, ps.compiled, ps.dml, ps.spec, ps.rawFallback, nil
+	return ps.epoch, false, ps.compiled, ps.dml, ps.spec, ps.rawFallback, nil
 }
 
 // Close releases the prepared statement handle idempotently.
@@ -290,9 +290,6 @@ func (ps *PreparedStmt) checkUsable(ctx context.Context) (context.Context, error
 	}
 	if ctx == nil {
 		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
 	}
 	return ctx, nil
 }
@@ -344,14 +341,18 @@ func (ps *PreparedStmt) execAutocommit(
 			}
 		}
 	}()
-	pa, err := parseArgs(args)
-	if err != nil {
-		_, qt = ps.eng.beginQueryTrace(ctx, ps.query, false, false, false)
+	if err := ctx.Err(); err != nil {
+		_, qt = ps.eng.beginQueryTrace(ctx, ps.query, wantRows, false, false)
 		return nil, ExecResult{}, err
 	}
-	cachedEpoch, cp, cd, spec, raw, err := ps.ensureForCatalog(ctx, ps.eng.catMgr.Latest(), nil)
+	pa, err := parseArgs(args)
 	if err != nil {
-		_, qt = ps.eng.beginQueryTrace(ctx, ps.query, false, false, false)
+		_, qt = ps.eng.beginQueryTrace(ctx, ps.query, wantRows, false, false)
+		return nil, ExecResult{}, err
+	}
+	cachedEpoch, cacheHit, cp, cd, spec, raw, err := ps.ensureForCatalog(ctx, ps.eng.catMgr.Latest(), nil)
+	if err != nil {
+		_, qt = ps.eng.beginQueryTrace(ctx, ps.query, wantRows, false, false)
 		return nil, ExecResult{}, err
 	}
 	if raw || (cp == nil && cd == nil) {
@@ -367,20 +368,20 @@ func (ps *PreparedStmt) execAutocommit(
 	if cp != nil {
 		rtx, err := ps.eng.pager.BeginRead()
 		if err != nil {
-			_, qt = ps.eng.beginQueryTrace(ctx, ps.query, true, true, false)
+			_, qt = ps.eng.beginQueryTrace(ctx, ps.query, wantRows, cacheHit, false)
 			return nil, ExecResult{}, NormalizeError(err)
 		}
 		cat, err := ps.eng.catMgr.CatalogForReadTx(ctx, rtx)
 		if err != nil {
 			_ = rtx.Close()
-			_, qt = ps.eng.beginQueryTrace(ctx, ps.query, true, true, false)
+			_, qt = ps.eng.beginQueryTrace(ctx, ps.query, wantRows, cacheHit, false)
 			return nil, ExecResult{}, NormalizeError(err)
 		}
 		if cat.Epoch() != cachedEpoch {
-			_, cp, _, spec, raw, err = ps.ensureForCatalog(ctx, cat, rtx)
+			_, cacheHit, cp, _, spec, raw, err = ps.ensureForCatalog(ctx, cat, rtx)
 			if err != nil {
 				_ = rtx.Close()
-				_, qt = ps.eng.beginQueryTrace(ctx, ps.query, true, false, false)
+				_, qt = ps.eng.beginQueryTrace(ctx, ps.query, wantRows, false, false)
 				return nil, ExecResult{}, err
 			}
 			if raw || cp == nil {
@@ -394,7 +395,7 @@ func (ps *PreparedStmt) execAutocommit(
 				return nil, res, xerr
 			}
 		}
-		ctx, qt = ps.eng.beginQueryTrace(ctx, ps.query, true, true, false)
+		ctx, qt = ps.eng.beginQueryTrace(ctx, ps.query, wantRows, cacheHit, false)
 		rows, err := ps.eng.executeCompiledPipeline(ctx, cp, spec, pa, rtx, cat, nil, rtx.Close, false)
 		if err != nil {
 			return nil, ExecResult{}, err
@@ -407,12 +408,11 @@ func (ps *PreparedStmt) execAutocommit(
 	}
 
 	if ps.eng.readOnly {
-		_, qt = ps.eng.beginQueryTrace(ctx, ps.query, false, true, false)
+		_, qt = ps.eng.beginQueryTrace(ctx, ps.query, false, cacheHit, false)
 		return nil, ExecResult{}, ErrReadOnly
 	}
 	var outRows *Rows
 	var outRes ExecResult
-	cacheHit := true
 	uerr := ps.eng.Update(ctx, func(wtx *WriteTx) error {
 		if wtx.wcat.HasUncommittedDDL() {
 			delegated = true
@@ -429,9 +429,16 @@ func (ps *PreparedStmt) execAutocommit(
 			return xerr
 		}
 		curCat := wtx.wcat.Current()
-		_, _, curDML, curSpec, curRaw, cerr := ps.ensureForCatalog(ctx, curCat, wtx.tx)
-		if cerr != nil {
-			return cerr
+		curDML, curSpec, curRaw := cd, spec, raw
+		if curCat.Epoch() != cachedEpoch {
+			var curHit bool
+			var cerr error
+			_, curHit, _, curDML, curSpec, curRaw, cerr = ps.ensureForCatalog(ctx, curCat, wtx.tx)
+			if cerr != nil {
+				cacheHit = false
+				return cerr
+			}
+			cacheHit = curHit
 		}
 		if curRaw || curDML == nil {
 			delegated = true
@@ -447,7 +454,6 @@ func (ps *PreparedStmt) execAutocommit(
 			outRes = res
 			return xerr
 		}
-		cacheHit = curCat.Epoch() == cachedEpoch
 		ctx, qt = ps.eng.beginQueryTrace(ctx, ps.query, false, cacheHit, false)
 		r, res, xerr := ps.eng.executeCompiledDMLInTx(
 			ctx, curDML, curSpec, pa, wtx.tx, wtx.wcat, wantRows, true,
@@ -522,18 +528,22 @@ func (ps *PreparedStmt) execReadTx(
 			}
 		}
 	}()
-	pa, err := parseArgs(args)
-	if err != nil {
-		_, qt = rtx.engine.beginQueryTrace(ctx, ps.query, true, false, true)
+	if err := ctx.Err(); err != nil {
+		_, qt = rtx.engine.beginQueryTrace(ctx, ps.query, wantRows, false, true)
 		return nil, err
 	}
-	cachedEpoch, cp, cd, spec, raw, err := ps.ensureForCatalog(ctx, rtx.cat, rtx.tx)
+	pa, err := parseArgs(args)
 	if err != nil {
-		_, qt = rtx.engine.beginQueryTrace(ctx, ps.query, true, false, true)
+		_, qt = rtx.engine.beginQueryTrace(ctx, ps.query, wantRows, false, true)
+		return nil, err
+	}
+	_, cacheHit, cp, cd, spec, raw, err := ps.ensureForCatalog(ctx, rtx.cat, rtx.tx)
+	if err != nil {
+		_, qt = rtx.engine.beginQueryTrace(ctx, ps.query, wantRows, false, true)
 		return nil, err
 	}
 	if cd != nil {
-		_, qt = rtx.engine.beginQueryTrace(ctx, ps.query, true, false, true)
+		_, qt = rtx.engine.beginQueryTrace(ctx, ps.query, wantRows, false, true)
 		return nil, ErrReadOnly
 	}
 	if raw || cp == nil {
@@ -544,7 +554,7 @@ func (ps *PreparedStmt) execReadTx(
 		_, xerr := rtx.Exec(ctx, ps.query, args...)
 		return nil, xerr
 	}
-	ctx, qt = rtx.engine.beginQueryTrace(ctx, ps.query, true, rtx.cat.Epoch() == cachedEpoch, true)
+	ctx, qt = rtx.engine.beginQueryTrace(ctx, ps.query, wantRows, cacheHit, true)
 	rows, err := rtx.engine.executeCompiledPipeline(ctx, cp, spec, pa, rtx.tx, rtx.cat, nil, nil, false)
 	if err != nil {
 		return nil, err
@@ -608,6 +618,10 @@ func (ps *PreparedStmt) execWriteTx(
 			}
 		}
 	}()
+	if err := ctx.Err(); err != nil {
+		_, qt = wtx.engine.beginQueryTrace(ctx, ps.query, false, false, true)
+		return nil, ExecResult{}, err
+	}
 	if wtx.wcat.HasUncommittedDDL() {
 		delegated = true
 		if wantRows {
@@ -622,7 +636,7 @@ func (ps *PreparedStmt) execWriteTx(
 		_, qt = wtx.engine.beginQueryTrace(ctx, ps.query, false, false, true)
 		return nil, ExecResult{}, err
 	}
-	cachedEpoch, cp, cd, spec, raw, err := ps.ensureForCatalog(ctx, wtx.wcat.Current(), wtx.tx)
+	_, cacheHit, cp, cd, spec, raw, err := ps.ensureForCatalog(ctx, wtx.wcat.Current(), wtx.tx)
 	if err != nil {
 		_, qt = wtx.engine.beginQueryTrace(ctx, ps.query, false, false, true)
 		return nil, ExecResult{}, err
@@ -636,7 +650,6 @@ func (ps *PreparedStmt) execWriteTx(
 		res, xerr := wtx.Exec(ctx, ps.query, args...)
 		return nil, res, xerr
 	}
-	cacheHit := wtx.wcat.Current().Epoch() == cachedEpoch
 	if cp != nil {
 		ctx, qt = wtx.engine.beginQueryTrace(ctx, ps.query, false, cacheHit, true)
 		rows, err := wtx.engine.executeCompiledPipeline(

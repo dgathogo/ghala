@@ -267,3 +267,24 @@ func WithTrackReaderStacks(enabled bool) Option {
 		return nil
 	})
 }
+
+// WithSlowQueryLog enables an opt-in bounded in-memory ring buffer capturing slow or errored
+// statements. A zero capacity disables capture with zero runtime overhead.
+func WithSlowQueryLog(threshold time.Duration, capacity int) Option {
+	return optionFunc(func(cfg *db.Options) error {
+		if threshold < 0 {
+			return fmt.Errorf("%w: negative slow query threshold %s", ErrInvalidArgument, threshold)
+		}
+		if capacity < 0 || capacity > db.MaxSlowQueryLogCapacity {
+			return fmt.Errorf(
+				"%w: slow query log capacity %d must be between 0 and %d",
+				ErrInvalidArgument,
+				capacity,
+				db.MaxSlowQueryLogCapacity,
+			)
+		}
+		cfg.SlowQueryThreshold = threshold
+		cfg.SlowQueryCapacity = capacity
+		return nil
+	})
+}

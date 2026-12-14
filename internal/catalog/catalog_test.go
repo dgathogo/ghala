@@ -192,6 +192,18 @@ func TestLookupVirtualTable_AllNineTablesAndSchemaProvider(t *testing.T) {
 			"is_self",
 			"stack",
 		},
+		"information_schema.slow_queries": {
+			"timestamp_utc",
+			"active_duration_ms",
+			"total_lifetime_ms",
+			"stmt_kind",
+			"plan_cache_hit",
+			"rows",
+			"pages_read",
+			"peak_work_mem_bytes",
+			"error_code",
+			"query",
+		},
 	}
 
 	all := VirtualTables()

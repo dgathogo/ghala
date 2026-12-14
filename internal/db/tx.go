@@ -1221,7 +1221,7 @@ func (e *Engine) executeCompiledPipeline(
 		}
 		return nil, err
 	}
-	collectTrace := e.traceHooks != nil && e.traceHooks.OnQueryDone != nil
+	collectTrace := e.collectQueryStats()
 	ectx := e.newExecContext(txReader, cat, wcat, params)
 	op, err := cp.NewExecution(ectx)
 	if err != nil {
@@ -1379,7 +1379,7 @@ func (e *Engine) execLoweredInWriteTx(
 		if err != nil {
 			return nil, ExecResult{}, NormalizeError(err)
 		}
-		return wrapDMLResult(ctx, op, res, s, needRows, materialize)
+		return e.wrapDMLResult(ctx, sctx, op, res, s, needRows, materialize)
 
 	case *prql.CreateTypeStmt, *prql.CreateEnumStmt, *prql.CreateTableStmt,
 		*prql.ImportTableStmt, *prql.CreateViewStmt, *prql.DropViewStmt,
@@ -1417,11 +1417,12 @@ func (e *Engine) executeCompiledDMLInTx(
 	if err != nil {
 		return nil, ExecResult{}, NormalizeError(err)
 	}
-	return wrapDMLResult(ctx, op, res, cd.Stmt(), needRows, materialize)
+	return e.wrapDMLResult(ctx, sctx, op, res, cd.Stmt(), needRows, materialize)
 }
 
-func wrapDMLResult(
+func (e *Engine) wrapDMLResult(
 	ctx context.Context,
+	sctx *stmt.StmtContext,
 	op exec.Operator,
 	res stmt.ExecResult,
 	s prql.Statement,
@@ -1439,14 +1440,53 @@ func wrapDMLResult(
 	assigns := returningAssignments(s)
 	colTypes := op.Schema()
 	colNames, prqlCols := columnNamesFromAssignments(assigns, len(colTypes))
+	collectTrace := e.collectQueryStats()
 	if materialize {
-		matRows, merr := materializeAndCloseOperator(ctx, op)
+		matRows, pagesRead, merr := materializeAndCloseOperatorWithStats(ctx, op, collectTrace)
 		if merr != nil {
 			return nil, ExecResult{}, NormalizeError(merr)
 		}
-		return newMaterializedRows(colNames, colTypes, prqlCols, matRows), outRes, nil
+		rows := newMaterializedRows(colNames, colTypes, prqlCols, matRows)
+		if collectTrace {
+			qt := queryTraceFromContext(ctx)
+			var activeDur time.Duration
+			if qt != nil {
+				activeDur = max(e.now().Sub(qt.start)-qt.activeDur, 0)
+			}
+			var peakMem int64
+			if sctx != nil && sctx.Mem != nil {
+				peakMem = sctx.Mem.Peak()
+			}
+			rows.trace = &rowsTraceState{
+				execSink:     qt,
+				nowFn:        e.now,
+				pagesRead:    pagesRead,
+				peakMem:      peakMem,
+				activeDur:    activeDur,
+				hasActiveDur: true,
+			}
+		}
+		return rows, outRes, nil
 	}
 	rows, rerr := newStreamingRows(ctx, op, colNames, colTypes, prqlCols, nil)
+	if rerr == nil && collectTrace {
+		qt := queryTraceFromContext(ctx)
+		var activeDur time.Duration
+		if qt != nil {
+			activeDur = max(e.now().Sub(qt.start)-qt.activeDur, 0)
+		}
+		var mem *exec.MemoryAccount
+		if sctx != nil {
+			mem = sctx.Mem
+		}
+		rows.trace = &rowsTraceState{
+			execSink:     qt,
+			nowFn:        e.now,
+			mem:          mem,
+			activeDur:    activeDur,
+			hasActiveDur: true,
+		}
+	}
 	return rows, outRes, rerr
 }
 

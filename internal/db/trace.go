@@ -117,17 +117,21 @@ func (h *TraceHooks) isZero() bool {
 type queryTraceCtxKey struct{}
 
 type queryTrace struct {
-	engine       *Engine
-	hooks        *TraceHooks
-	ctx          context.Context
-	query        string
-	start        time.Time
-	cacheHit     bool
-	rowsCount    int64
-	pagesRead    int64
-	peakMem      int64
-	activeDur    time.Duration
-	hasActiveDur bool
+	engine          *Engine
+	hooks           *TraceHooks
+	slowLog         *slowQueryLog
+	ctx             context.Context
+	query           string
+	rawQuery        string
+	stmtKind        string
+	start           time.Time
+	cacheHit        bool
+	hasDoneObserver bool
+	rowsCount       int64
+	pagesRead       int64
+	peakMem         int64
+	activeDur       time.Duration
+	hasActiveDur    bool
 }
 
 func queryTraceFromContext(ctx context.Context) *queryTrace {
@@ -145,22 +149,36 @@ func (e *Engine) beginQueryTrace(
 	cacheHit bool,
 	inTx bool,
 ) (context.Context, *queryTrace) {
-	if e == nil || e.traceHooks == nil {
+	if e == nil {
 		return ctx, nil
 	}
-	if e.traceHooks.OnQueryStart == nil && e.traceHooks.OnQueryDone == nil {
+	hasStartHook := e.traceHooks != nil && e.traceHooks.OnQueryStart != nil
+	hasDoneHook := e.traceHooks != nil && e.traceHooks.OnQueryDone != nil
+	hasSlowLog := e.slowLog != nil
+	if !hasStartHook && !hasDoneHook && !hasSlowLog {
 		return ctx, nil
 	}
-	normQ := prql.NormalizeQuery(query)
+	stmtKind := "exec"
+	if readOnly {
+		stmtKind = "query"
+	}
+	var normQ string
+	if hasStartHook || hasDoneHook {
+		normQ = prql.NormalizeQuery(query)
+	}
 	qt := &queryTrace{
-		engine:   e,
-		hooks:    e.traceHooks,
-		ctx:      ctx,
-		query:    normQ,
-		start:    e.now(),
-		cacheHit: cacheHit,
+		engine:          e,
+		hooks:           e.traceHooks,
+		slowLog:         e.slowLog,
+		ctx:             ctx,
+		query:           normQ,
+		rawQuery:        query,
+		stmtKind:        stmtKind,
+		start:           e.now(),
+		cacheHit:        cacheHit,
+		hasDoneObserver: hasDoneHook || hasSlowLog,
 	}
-	if e.traceHooks.OnQueryStart != nil {
+	if hasStartHook {
 		if next := e.traceHooks.OnQueryStart(ctx, QueryStartInfo{
 			Query:        normQ,
 			ReadOnly:     readOnly,
@@ -170,7 +188,7 @@ func (e *Engine) beginQueryTrace(
 			qt.ctx = next
 		}
 	}
-	if e.traceHooks.OnQueryDone != nil {
+	if qt.hasDoneObserver {
 		qt.ctx = context.WithValue(qt.ctx, queryTraceCtxKey{}, qt)
 	}
 	return qt.ctx, qt
@@ -196,15 +214,90 @@ func (qt *queryTrace) absorbRowsTrace(tr *rowsTraceState) {
 }
 
 func (qt *queryTrace) finishQuery(rows *Rows, err error) {
-	if qt == nil || qt.hooks.OnQueryDone == nil {
+	if qt == nil || !qt.hasDoneObserver {
 		return
 	}
 	if err != nil || rows == nil {
-		dur := qt.engine.now().Sub(qt.start)
+		now := qt.engine.now()
+		dur := max(now.Sub(qt.start), 0)
 		activeDur := qt.activeDur
-		if !qt.hasActiveDur && err != nil {
+		if !qt.hasActiveDur {
 			activeDur = dur
 		}
+		if qt.hooks != nil && qt.hooks.OnQueryDone != nil {
+			qt.hooks.OnQueryDone(qt.ctx, QueryDoneInfo{
+				Query:                 qt.query,
+				OpenDuration:          dur,
+				ExecActiveDuration:    activeDur,
+				TotalLifetimeDuration: dur,
+				Rows:                  qt.rowsCount,
+				PagesRead:             qt.pagesRead,
+				PeakWorkMemBytes:      qt.peakMem,
+				PlanCacheHit:          qt.cacheHit,
+				Err:                   err,
+			})
+		}
+		if qt.slowLog != nil {
+			qt.slowLog.maybeRecord(
+				now,
+				activeDur,
+				dur,
+				qt.stmtKind,
+				qt.cacheHit,
+				qt.rowsCount,
+				qt.pagesRead,
+				qt.peakMem,
+				err,
+				qt.query,
+				qt.rawQuery,
+			)
+		}
+		return
+	}
+	now := qt.engine.now()
+	openDur := max(now.Sub(qt.start), 0)
+	hadTrace := rows.trace != nil
+	tr := rows.trace
+	if tr == nil {
+		tr = &rowsTraceState{nowFn: qt.engine.now}
+		rows.trace = tr
+	}
+	tr.hooks = qt.hooks
+	tr.slowLog = qt.slowLog
+	tr.ctx = qt.ctx
+	tr.query = qt.query
+	tr.rawQuery = qt.rawQuery
+	tr.stmtKind = qt.stmtKind
+	tr.openStart = qt.start
+	tr.openDur = openDur
+	if qt.hasActiveDur {
+		tr.activeDur += qt.activeDur
+		tr.hasActiveDur = true
+	} else if !hadTrace {
+		tr.activeDur = openDur
+		tr.hasActiveDur = true
+	}
+	tr.rowsCount += qt.rowsCount
+	tr.pagesRead += qt.pagesRead
+	tr.peakMem = max(tr.peakMem, qt.peakMem)
+	tr.cacheHit = qt.cacheHit
+}
+
+func (qt *queryTrace) finishExec(rows *Rows, err error) {
+	if qt == nil || !qt.hasDoneObserver {
+		return
+	}
+	now := qt.engine.now()
+	dur := max(now.Sub(qt.start), 0)
+	if rows != nil && rows.trace != nil {
+		// absorbRowsTrace runs in Rows.Close; only copy if Close wasn't called yet.
+		if !rows.closed.Load() {
+			qt.absorbRowsTrace(rows.trace)
+		}
+	}
+	// Exec and non-streaming Run/Execute run synchronously without caller think-time.
+	activeDur := dur
+	if qt.hooks != nil && qt.hooks.OnQueryDone != nil {
 		qt.hooks.OnQueryDone(qt.ctx, QueryDoneInfo{
 			Query:                 qt.query,
 			OpenDuration:          dur,
@@ -216,56 +309,22 @@ func (qt *queryTrace) finishQuery(rows *Rows, err error) {
 			PlanCacheHit:          qt.cacheHit,
 			Err:                   err,
 		})
-		return
 	}
-	now := qt.engine.now()
-	openDur := now.Sub(qt.start)
-	tr := rows.trace
-	if tr == nil {
-		tr = &rowsTraceState{nowFn: qt.engine.now}
-		rows.trace = tr
+	if qt.slowLog != nil {
+		qt.slowLog.maybeRecord(
+			now,
+			activeDur,
+			dur,
+			qt.stmtKind,
+			qt.cacheHit,
+			qt.rowsCount,
+			qt.pagesRead,
+			qt.peakMem,
+			err,
+			qt.query,
+			qt.rawQuery,
+		)
 	}
-	tr.hooks = qt.hooks
-	tr.ctx = qt.ctx
-	tr.query = qt.query
-	tr.openStart = qt.start
-	tr.openDur = openDur
-	if qt.hasActiveDur {
-		tr.activeDur += qt.activeDur
-		tr.hasActiveDur = true
-	}
-	tr.rowsCount += qt.rowsCount
-	tr.pagesRead += qt.pagesRead
-	tr.peakMem = max(tr.peakMem, qt.peakMem)
-	tr.cacheHit = qt.cacheHit
-}
-
-func (qt *queryTrace) finishExec(rows *Rows, err error) {
-	if qt == nil || qt.hooks.OnQueryDone == nil {
-		return
-	}
-	dur := qt.engine.now().Sub(qt.start)
-	if rows != nil && rows.trace != nil {
-		// absorbRowsTrace runs in Rows.Close; only copy if Close wasn't called yet.
-		if !rows.closed.Load() {
-			qt.absorbRowsTrace(rows.trace)
-		}
-	}
-	activeDur := qt.activeDur
-	if !qt.hasActiveDur {
-		activeDur = dur
-	}
-	qt.hooks.OnQueryDone(qt.ctx, QueryDoneInfo{
-		Query:                 qt.query,
-		OpenDuration:          dur,
-		ExecActiveDuration:    activeDur,
-		TotalLifetimeDuration: dur,
-		Rows:                  qt.rowsCount,
-		PagesRead:             qt.pagesRead,
-		PeakWorkMemBytes:      qt.peakMem,
-		PlanCacheHit:          qt.cacheHit,
-		Err:                   err,
-	})
 }
 
 type lifecycleTrace struct {

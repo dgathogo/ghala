@@ -83,6 +83,8 @@ type Options struct {
 	Logger                *slog.Logger
 	Now                   func() time.Time
 	TrackReaderStacks     bool
+	SlowQueryThreshold    time.Duration
+	SlowQueryCapacity     int
 	FTSHooks              stmt.FTSHooks
 	TextIndexVerifier     IndexVerifierFunc
 }
@@ -115,6 +117,7 @@ type Engine struct {
 	planCacheSize           int
 	commitHook              func(CommitInfo)
 	traceHooks              *TraceHooks
+	slowLog                 *slowQueryLog
 	lastCommitSchemaChanged atomic.Bool
 	logger                  *slog.Logger
 	nowFn                   func() time.Time
@@ -224,6 +227,17 @@ func validateAndNormalizeOptions(path string, opts Options, isReaderAt bool) (Op
 	}
 	if opts.TraceHooks.isZero() {
 		opts.TraceHooks = nil
+	}
+	if opts.SlowQueryThreshold < 0 {
+		return opts, fmt.Errorf("%w: negative SlowQueryThreshold %s", ErrInvalidArgument, opts.SlowQueryThreshold)
+	}
+	if opts.SlowQueryCapacity < 0 || opts.SlowQueryCapacity > MaxSlowQueryLogCapacity {
+		return opts, fmt.Errorf(
+			"%w: SlowQueryCapacity %d must be between 0 and %d",
+			ErrInvalidArgument,
+			opts.SlowQueryCapacity,
+			MaxSlowQueryLogCapacity,
+		)
 	}
 	return opts, nil
 }
@@ -387,6 +401,7 @@ func initEngineFromPager(ctx context.Context, p *pager.Pager, extFS vfs.FS, opts
 		planCacheSize:     opts.PlanCacheSize,
 		commitHook:        opts.CommitHook,
 		traceHooks:        opts.TraceHooks,
+		slowLog:           newSlowQueryLog(opts.SlowQueryThreshold, opts.SlowQueryCapacity),
 		logger:            opts.Logger,
 		nowFn:             opts.Now,
 		ftsHooks:          opts.FTSHooks,
@@ -568,6 +583,19 @@ func (e *Engine) ActiveReaders() []pager.ActiveReaderInfo {
 		return nil
 	}
 	return e.pager.ActiveReadersSnapshot()
+}
+
+// SlowQueries returns captured slow or errored statements in chronological order,
+// or nil when the slow-query ring buffer is disabled or empty or the engine is closed.
+func (e *Engine) SlowQueries() []SlowQueryEntry {
+	if e == nil || e.checkOpen() != nil || e.slowLog == nil {
+		return nil
+	}
+	return e.slowLog.snapshot()
+}
+
+func (e *Engine) collectQueryStats() bool {
+	return e != nil && ((e.traceHooks != nil && e.traceHooks.OnQueryDone != nil) || e.slowLog != nil)
 }
 
 func (e *Engine) liveTelemetryMetrics() []telemetry.Metric {
@@ -798,6 +826,7 @@ func (e *Engine) newExecContext(
 	vt.LiveMetricsReader = e.liveTelemetryMetrics
 	vt.StorageStatsReader = e.newStorageStatsReader(txReader)
 	vt.ActiveReadersReader = e.newActiveReadersReader(selfReaderID)
+	vt.SlowQueryReader = e.slowQueryReader
 	return &exec.ExecContext{
 		PageReader:    txReader,
 		Catalog:       cat,
@@ -807,7 +836,7 @@ func (e *Engine) newExecContext(
 		Now:           e.now(),
 		MaxValueBytes: e.maxValueBytes,
 		FTSCache:      ftsCache,
-		CollectStats:  e.traceHooks != nil && e.traceHooks.OnQueryDone != nil,
+		CollectStats:  e.collectQueryStats(),
 	}
 }
 
@@ -820,6 +849,7 @@ func (e *Engine) newStmtContext(
 	vt.LiveMetricsReader = e.liveTelemetryMetrics
 	vt.StorageStatsReader = e.newStorageStatsReader(rw)
 	vt.ActiveReadersReader = e.newActiveReadersReader(0)
+	vt.SlowQueryReader = e.slowQueryReader
 	return &stmt.StmtContext{
 		RW:            rw,
 		WCat:          wcat,
@@ -883,4 +913,27 @@ func (e *Engine) newActiveReadersReader(selfReaderID uint64) informationschema.A
 		}
 		return out
 	}
+}
+
+func (e *Engine) slowQueryReader() []informationschema.SlowQueryEntry {
+	raw := e.SlowQueries()
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]informationschema.SlowQueryEntry, len(raw))
+	for i, sq := range raw {
+		out[i] = informationschema.SlowQueryEntry{
+			TimestampUTC:     sq.TimestampUTC.UTC().Format(time.RFC3339Nano),
+			ActiveDurationMs: sq.ActiveDuration.Milliseconds(),
+			TotalLifetimeMs:  sq.TotalLifetime.Milliseconds(),
+			StmtKind:         sq.StmtKind,
+			PlanCacheHit:     sq.PlanCacheHit,
+			Rows:             sq.Rows,
+			PagesRead:        sq.PagesRead,
+			PeakWorkMemBytes: sq.PeakWorkMemBytes,
+			ErrorCode:        sq.ErrorCode,
+			Query:            sq.Query,
+		}
+	}
+	return out
 }

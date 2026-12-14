@@ -52,10 +52,13 @@ type Rows struct {
 
 type rowsTraceState struct {
 	hooks        *TraceHooks
+	slowLog      *slowQueryLog
 	execSink     *queryTrace
 	nowFn        func() time.Time
 	ctx          context.Context
 	query        string
+	rawQuery     string
+	stmtKind     string
 	openStart    time.Time
 	openDur      time.Duration
 	activeDur    time.Duration
@@ -131,11 +134,6 @@ func newExplainRows(planText string) *Rows {
 
 func newEmptyRows() *Rows {
 	return newMaterializedRows(nil, nil, nil, nil)
-}
-
-func materializeAndCloseOperator(ctx context.Context, op exec.Operator) ([][]record.Value, error) {
-	rows, _, err := materializeAndCloseOperatorWithStats(ctx, op, false)
-	return rows, err
 }
 
 func materializeAndCloseOperatorWithStats(
@@ -783,22 +781,42 @@ func (r *Rows) Close() error {
 	}
 	normErr := NormalizeError(errors.Join(opErr, closeErr))
 	if tr != nil && tr.doneOnce.CompareAndSwap(false, true) {
-		if tr.hooks != nil && tr.hooks.OnQueryDone != nil {
+		hasDoneHook := tr.hooks != nil && tr.hooks.OnQueryDone != nil
+		if hasDoneHook || tr.slowLog != nil {
+			now := tr.nowFn()
+			totalDur := max(now.Sub(tr.openStart), 0)
 			doneErr := r.err
 			if doneErr == nil {
 				doneErr = normErr
 			}
-			tr.hooks.OnQueryDone(tr.ctx, QueryDoneInfo{
-				Query:                 tr.query,
-				OpenDuration:          tr.openDur,
-				ExecActiveDuration:    tr.activeDur,
-				TotalLifetimeDuration: tr.nowFn().Sub(tr.openStart),
-				Rows:                  tr.rowsCount,
-				PagesRead:             tr.pagesRead,
-				PeakWorkMemBytes:      tr.peakMem,
-				PlanCacheHit:          tr.cacheHit,
-				Err:                   doneErr,
-			})
+			if hasDoneHook {
+				tr.hooks.OnQueryDone(tr.ctx, QueryDoneInfo{
+					Query:                 tr.query,
+					OpenDuration:          tr.openDur,
+					ExecActiveDuration:    tr.activeDur,
+					TotalLifetimeDuration: totalDur,
+					Rows:                  tr.rowsCount,
+					PagesRead:             tr.pagesRead,
+					PeakWorkMemBytes:      tr.peakMem,
+					PlanCacheHit:          tr.cacheHit,
+					Err:                   doneErr,
+				})
+			}
+			if tr.slowLog != nil {
+				tr.slowLog.maybeRecord(
+					now,
+					tr.activeDur,
+					totalDur,
+					tr.stmtKind,
+					tr.cacheHit,
+					tr.rowsCount,
+					tr.pagesRead,
+					tr.peakMem,
+					doneErr,
+					tr.query,
+					tr.rawQuery,
+				)
+			}
 		} else if tr.execSink != nil {
 			tr.execSink.absorbRowsTrace(tr)
 		}
