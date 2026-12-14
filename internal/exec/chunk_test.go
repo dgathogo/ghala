@@ -93,52 +93,6 @@ func TestChunkVector_All12TypesAndNestedStruct(t *testing.T) {
 		}
 	}
 
-	// Verify SetValue updates fixed, variable-length, and struct columns.
-	if err := chunk.Cols[0].SetValue(0, record.BoolValue(false)); err != nil {
-		t.Fatalf("SetValue bool err: %v", err)
-	}
-	if err := chunk.Cols[1].SetValue(0, record.IntValue(777)); err != nil {
-		t.Fatalf("SetValue int err: %v", err)
-	}
-	if err := chunk.Cols[2].SetValue(0, record.FloatValue(3.5)); err != nil {
-		t.Fatalf("SetValue float err: %v", err)
-	}
-	if err := chunk.Cols[3].SetValue(0, record.TextValue("updated text")); err != nil {
-		t.Fatalf("SetValue text err: %v", err)
-	}
-	if err := chunk.Cols[3].SetValue(0, record.TextValue("short")); err != nil {
-		t.Fatalf("SetValue text shrink err: %v", err)
-	}
-	if v := chunk.Cols[3].GetValue(0); v.Text() != "short" {
-		t.Fatalf("SetValue text = %q, want %q", v.Text(), "short")
-	}
-	if err := chunk.Cols[5].SetValue(0, record.DateValue(100)); err != nil {
-		t.Fatalf("SetValue date err: %v", err)
-	}
-	if err := chunk.Cols[6].SetValue(0, tm); err != nil {
-		t.Fatalf("SetValue time err: %v", err)
-	}
-	if err := chunk.Cols[7].SetValue(0, ts); err != nil {
-		t.Fatalf("SetValue ts err: %v", err)
-	}
-	if err := chunk.Cols[8].SetValue(0, record.UUIDValue(u)); err != nil {
-		t.Fatalf("SetValue uuid err: %v", err)
-	}
-	if err := chunk.Cols[9].SetValue(0, record.EnumValue(9)); err != nil {
-		t.Fatalf("SetValue enum err: %v", err)
-	}
-	if err := chunk.Cols[11].SetValue(
-		0,
-		record.StructValue([]record.Value{record.IntValue(12), record.TextValue("s2")}),
-	); err != nil {
-		t.Fatalf("SetValue struct err: %v", err)
-	}
-	if err := chunk.Cols[11].SetValue(1, record.NullValue()); err != nil {
-		t.Fatalf("SetValue struct null err: %v", err)
-	}
-	if err := chunk.Cols[4].SetValue(0, record.BlobValue([]byte{0xAB, 0xCD})); err != nil {
-		t.Fatalf("SetValue blob err: %v", err)
-	}
 	vStandalone, err := exec.NewVector(exec.ColumnType{Type: record.TypeInt, Nullable: true}, 4, nil)
 	if err != nil {
 		t.Fatalf("NewVector err: %v", err)
@@ -162,19 +116,16 @@ func TestChunkVector_All12TypesAndNestedStruct(t *testing.T) {
 	}
 
 	// Fast typed accessors and error paths.
-	if chunk.Cols[0].Bools()[0] != false || chunk.Cols[1].Ints()[0] != 777 || chunk.Cols[2].Floats()[0] != 3.5 ||
+	if chunk.Cols[0].Bools()[0] != true || chunk.Cols[1].Ints()[0] != 1<<53+1 || chunk.Cols[2].Floats()[0] != 0 ||
 		chunk.Cols[7].Nanos()[0] != 987654321 {
 		t.Fatalf("typed slice accessor mismatch")
 	}
-	if string(chunk.Cols[3].BytesAt(0)) != "short" || len(chunk.Cols[8].BytesAt(0)) != 16 {
+	if string(chunk.Cols[3].BytesAt(0)) != "hello ghala" || len(chunk.Cols[8].BytesAt(0)) != 16 {
 		t.Fatalf("BytesAt mismatch")
 	}
-	if chunk.Cols[1].Type() != record.TypeInt || chunk.Cols[1].Cap() < 3 ||
+	if chunk.Cols[1].Type() != record.TypeInt || chunk.Cols[1].Len() != 3 ||
 		chunk.Cols[1].ColumnType().Type != record.TypeInt {
 		t.Fatalf("Vector metadata mismatch")
-	}
-	if err := chunk.Cols[1].SetValue(99, record.IntValue(1)); !errors.Is(err, exec.ErrRowOutOfBounds) {
-		t.Fatalf("SetValue OOB = %v, want ErrRowOutOfBounds", err)
 	}
 	if err := chunk.Cols[1].AppendValue(record.TextValue("bad")); !errors.Is(err, record.ErrTypeMismatch) {
 		t.Fatalf("AppendValue type mismatch = %v, want ErrTypeMismatch", err)
@@ -461,7 +412,7 @@ func TestChunk_NestedStructRollbackAndLifecycle(t *testing.T) {
 		t.Fatalf("mem.Used() = %d after double Close, want 0", mem.Used())
 	}
 
-	// Atomic setStructValue rollback on child memory failure.
+	// Atomic appendStructValue rollback on child memory failure.
 	memS := exec.NewMemoryAccount(260, nil)
 	sv, err := exec.NewVector(innerType, 2, memS)
 	if err != nil {
@@ -473,11 +424,14 @@ func TestChunk_NestedStructRollbackAndLifecycle(t *testing.T) {
 		t.Fatalf("AppendValue err: %v", err)
 	}
 	tooBig := record.StructValue([]record.Value{record.IntValue(99), record.TextValue(string(make([]byte, 512)))})
-	if err := sv.SetValue(0, tooBig); !errors.Is(err, exec.ErrMemoryLimitExceeded) {
-		t.Fatalf("SetValue OOM = %v, want ErrMemoryLimitExceeded", err)
+	if err := sv.AppendValue(tooBig); !errors.Is(err, exec.ErrMemoryLimitExceeded) {
+		t.Fatalf("AppendValue OOM = %v, want ErrMemoryLimitExceeded", err)
+	}
+	if sv.Len() != 1 {
+		t.Fatalf("appendStructValue mutated Len = %d, want 1", sv.Len())
 	}
 	if got0 := sv.GetValue(0); got0.StructFields()[0].Int64() != 7 || got0.StructFields()[1].Text() != "ok" {
-		t.Fatalf("setStructValue partially mutated row 0 on error: %+v", got0)
+		t.Fatalf("appendStructValue partially mutated row 0 on error: %+v", got0)
 	}
 }
 
