@@ -17,6 +17,46 @@ type nativeGeo struct {
 	Lon float64 `ghala:"lon"`
 }
 
+type nativeCase struct {
+	name   string
+	kind   kind
+	before func() error
+	fn     func(i int) error
+	after  func() error
+}
+
+func runNativeCase(nc nativeCase, warmup, iters int) stats {
+	if nc.before != nil {
+		if err := nc.before(); err != nil {
+			return stats{
+				name:   nc.name,
+				kind:   nc.kind,
+				engine: "ghala-native",
+				err:    err,
+			}
+		}
+	}
+	var st stats
+	var fnErr, afterErr error
+	func() {
+		if nc.after != nil {
+			defer func() {
+				afterErr = nc.after()
+			}()
+		}
+		st, fnErr = measureLoop(warmup, iters, nc.fn)
+	}()
+	st.name = nc.name
+	st.kind = nc.kind
+	st.engine = "ghala-native"
+	if fnErr != nil {
+		st.err = fnErr
+	} else {
+		st.err = afterErr
+	}
+	return st
+}
+
 type nativeStationRow struct {
 	ID   int64     `ghala:"id"`
 	Tier int64     `ghala:"tier"`
@@ -78,12 +118,6 @@ func runNativeSuite(ctx context.Context, cfg suiteConfig) error {
 		return err
 	}
 
-	type nativeCase struct {
-		name string
-		kind kind
-		fn   func(i int) error
-	}
-
 	n := max(cfg.n, 1)
 	allCases := []nativeCase{
 		{
@@ -135,56 +169,61 @@ func runNativeSuite(ctx context.Context, cfg suiteConfig) error {
 		},
 	}
 
-	// Concurrently commit writes while measuring MVCC snapshot reader latency.
-	stopWriter := make(chan struct{})
-	var writerWG sync.WaitGroup
-	var writerMu sync.Mutex
-	var writerErr error
-	hasMVCC := matchesFilter("native_mvcc_reader_under_writer", kFeature.String(), cfg.filter)
-	if hasMVCC {
-		writerWG.Go(func() {
-			step := 0
-			for {
-				select {
-				case <-stopWriter:
-					return
-				default:
-					step++
-					if uErr := mvccDB.Update(ctx, func(tx *ghala.WriteTx) error {
-						id := 1 + (step % n)
-						_, e := tx.Exec(ctx, `from stations | filter id == $1 | update { votes = $2 }`, id, step)
-						return e
-					}); uErr != nil {
-						if ctx.Err() == nil {
-							writerMu.Lock()
-							if writerErr == nil {
-								writerErr = uErr
-							}
-							writerMu.Unlock()
-						}
-						return
-					}
-				}
-			}
-		})
-	}
-	stopAndWaitWriter := func() error {
-		select {
-		case <-stopWriter:
-		default:
-			close(stopWriter)
-		}
-		writerWG.Wait()
-		writerMu.Lock()
-		defer writerMu.Unlock()
-		return writerErr
-	}
-	defer func() { _ = stopAndWaitWriter() }()
-
+	var (
+		stopWriter     chan struct{}
+		stopWriterOnce sync.Once
+		writerWG       sync.WaitGroup
+		writerMu       sync.Mutex
+		writerErr      error
+	)
 	allCases = append(allCases,
 		nativeCase{
 			name: "native_mvcc_reader_under_writer",
 			kind: kFeature,
+			before: func() error {
+				stopWriter = make(chan struct{})
+				stopWriterOnce = sync.Once{}
+				writerMu.Lock()
+				writerErr = nil
+				writerMu.Unlock()
+				ready := make(chan struct{})
+				var readyOnce sync.Once
+				signalReady := func() { readyOnce.Do(func() { close(ready) }) }
+				writerWG.Go(func() {
+					defer signalReady()
+					step := 0
+					for {
+						select {
+						case <-stopWriter:
+							return
+						default:
+							step++
+							if uErr := mvccDB.Update(ctx, func(tx *ghala.WriteTx) error {
+								id := 1 + (step % n)
+								_, e := tx.Exec(
+									ctx,
+									`from stations | filter id == $1 | update { votes = $2 }`,
+									id,
+									step,
+								)
+								return e
+							}); uErr != nil {
+								if ctx.Err() == nil {
+									writerMu.Lock()
+									if writerErr == nil {
+										writerErr = uErr
+									}
+									writerMu.Unlock()
+								}
+								return
+							}
+							signalReady()
+						}
+					}
+				})
+				<-ready
+				return nil
+			},
 			fn: func(i int) error {
 				writerMu.Lock()
 				wErr := writerErr
@@ -197,6 +236,19 @@ func runNativeSuite(ctx context.Context, cfg suiteConfig) error {
 					var nm string
 					return tx.QueryRow(ctx, `from stations | filter id == $1 | select { name }`, key).Scan(&nm)
 				})
+			},
+			after: func() error {
+				if stopWriter != nil {
+					stopWriterOnce.Do(func() { close(stopWriter) })
+				}
+				writerWG.Wait()
+				writerMu.Lock()
+				wErr := writerErr
+				writerMu.Unlock()
+				if wErr != nil {
+					return fmt.Errorf("mvcc writer: %w", wErr)
+				}
+				return nil
 			},
 		},
 		nativeCase{
@@ -317,15 +369,7 @@ func runNativeSuite(ctx context.Context, cfg suiteConfig) error {
 
 	results := make([]stats, 0, len(selected))
 	for _, nc := range selected {
-		st, mErr := measureLoop(cfg.warmup, cfg.iters, nc.fn)
-		st.name = nc.name
-		st.kind = nc.kind
-		st.engine = "ghala-native"
-		st.err = mErr
-		results = append(results, st)
-	}
-	if wErr := stopAndWaitWriter(); wErr != nil {
-		return fmt.Errorf("mvcc writer: %w", wErr)
+		results = append(results, runNativeCase(nc, cfg.warmup, cfg.iters))
 	}
 	stopCPU()
 	profileStopped = true
