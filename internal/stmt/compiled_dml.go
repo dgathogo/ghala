@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql/ir"
@@ -12,13 +13,13 @@ import (
 
 type compiledInsert struct {
 	mappings                []insertTargetMapping
-	rowEvals                [][]*exec.ExprEvaluator
-	defaultEvals            []*exec.ExprEvaluator
+	rowEvals                [][]*eval.ExprEvaluator
+	defaultEvals            []*eval.ExprEvaluator
 	sourcePlan              *exec.CompiledPlan
 	conflict                *resolvedConflict
-	conflictFilterEval      *exec.ExprEvaluator
+	conflictFilterEval      *eval.ExprEvaluator
 	conflictTargets         []insertTargetMapping
-	conflictAssignEvals     []*exec.ExprEvaluator
+	conflictAssignEvals     []*eval.ExprEvaluator
 	conflictAffectedIndexes []bool
 }
 
@@ -30,7 +31,7 @@ type compiledUpdate struct {
 	pointLookup     *dmlPointLookup
 	assignTargets   []insertTargetMapping
 	assignExprs     []ir.Expr
-	assignEvals     []*exec.ExprEvaluator
+	assignEvals     []*eval.ExprEvaluator
 	affectedIndexes []bool
 }
 
@@ -71,7 +72,7 @@ func compileOptionalExprEval(
 	expr ir.Expr,
 	targetType ir.Type,
 	schema []ir.Column,
-) (*exec.ExprEvaluator, error) {
+) (*eval.ExprEvaluator, error) {
 	if expr == nil {
 		return nil, nil
 	}
@@ -84,7 +85,7 @@ func compileOptionalExprEval(
 	case *ir.Param, *ir.Literal:
 		return nil, nil
 	}
-	return exec.NewExprEvaluator(expr, nil, schema)
+	return eval.NewExprEvaluator(expr, nil, schema)
 }
 
 func compileSpoolPlan(
@@ -181,12 +182,12 @@ func compileInsertDML(cat *catalog.Catalog, s *ir.InsertStmt) (*compiledInsert, 
 		if err != nil {
 			return nil, err
 		}
-		ci.rowEvals = make([][]*exec.ExprEvaluator, len(s.Rows))
+		ci.rowEvals = make([][]*eval.ExprEvaluator, len(s.Rows))
 		for rIdx, exprRow := range s.Rows {
 			if len(exprRow) != len(ci.mappings) {
 				continue
 			}
-			rowE := make([]*exec.ExprEvaluator, len(exprRow))
+			rowE := make([]*eval.ExprEvaluator, len(exprRow))
 			for j, m := range ci.mappings {
 				targetType := tbl.Columns[m.colIdx].Type
 				if len(m.fieldPath) > 0 {
@@ -202,7 +203,7 @@ func compileInsertDML(cat *catalog.Catalog, s *ir.InsertStmt) (*compiledInsert, 
 		}
 	}
 
-	ci.defaultEvals = make([]*exec.ExprEvaluator, len(tbl.Columns))
+	ci.defaultEvals = make([]*eval.ExprEvaluator, len(tbl.Columns))
 	for i, col := range tbl.Columns {
 		if col.HasDefault && col.DefaultExpr != nil {
 			ev, err := compileOptionalExprEval(col.DefaultExpr, col.Type, tablePRQL)
@@ -219,7 +220,7 @@ func compileInsertDML(cat *catalog.Catalog, s *ir.InsertStmt) (*compiledInsert, 
 			return nil, err
 		}
 		if ci.conflict.clause.Filter != nil {
-			ev, err := exec.NewExprEvaluator(ci.conflict.clause.Filter, nil, tablePRQL)
+			ev, err := eval.NewExprEvaluator(ci.conflict.clause.Filter, nil, tablePRQL)
 			if err != nil {
 				return nil, err
 			}
@@ -228,7 +229,7 @@ func compileInsertDML(cat *catalog.Catalog, s *ir.InsertStmt) (*compiledInsert, 
 		nAssign := len(ci.conflict.clause.Assignments)
 		if nAssign > 0 {
 			ci.conflictTargets = make([]insertTargetMapping, nAssign)
-			ci.conflictAssignEvals = make([]*exec.ExprEvaluator, nAssign)
+			ci.conflictAssignEvals = make([]*eval.ExprEvaluator, nAssign)
 			for i, a := range ci.conflict.clause.Assignments {
 				colIdx, path, err := resolveColumnTarget(tbl, a.Segments, a.Name)
 				if err != nil {
@@ -285,7 +286,7 @@ func compileUpdateDML(cat *catalog.Catalog, s *ir.UpdateStmt) (*compiledUpdate, 
 		pointLookup:   pointLookup,
 		assignTargets: make([]insertTargetMapping, len(s.Assignments)),
 		assignExprs:   make([]ir.Expr, len(s.Assignments)),
-		assignEvals:   make([]*exec.ExprEvaluator, len(s.Assignments)),
+		assignEvals:   make([]*eval.ExprEvaluator, len(s.Assignments)),
 	}
 	for i, a := range s.Assignments {
 		colIdx, path, err := resolveColumnTarget(tbl, a.Segments, a.Name)

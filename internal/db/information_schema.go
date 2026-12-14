@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql/ir"
@@ -113,7 +114,7 @@ type sliceCursor struct {
 	closed bool
 }
 
-func (c *sliceCursor) Next(ctx context.Context, dst *exec.Chunk) (bool, error) {
+func (c *sliceCursor) Next(ctx context.Context, dst *eval.Chunk) (bool, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return false, err

@@ -9,6 +9,7 @@ import (
 	"time"
 	"unsafe"
 
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
@@ -39,34 +40,34 @@ const (
 type compiledWinCall struct {
 	kind           winCallKind
 	aggIdx         int // index into compiledWindow.aggSpecs when kind == winAgg
-	argEval        *ExprEvaluator
+	argEval        *eval.ExprEvaluator
 	hasConstOffset bool
 	constOffset    int64
-	offsetEval     *ExprEvaluator
-	defEval        *ExprEvaluator
+	offsetEval     *eval.ExprEvaluator
+	defEval        *eval.ExprEvaluator
 	enumID         int
-	outType        ColumnType
+	outType        eval.ColumnType
 	isDynamic      bool
 }
 
 type compiledWinOutput struct {
 	inputCol   int
 	callIdx    int
-	scalarEval *ExprEvaluator
-	outType    ColumnType
+	scalarEval *eval.ExprEvaluator
+	outType    eval.ColumnType
 	isDynamic  bool
 }
 
 type compiledWindow struct {
 	input        compiledNode
-	partKeyEvals []*ExprEvaluator
+	partKeyEvals []*eval.ExprEvaluator
 	partKeyEnums []int
 	orderKeys    []compiledSortKey
 	frame        *ir.WindowFrame
 	calls        []compiledWinCall
 	aggSpecs     []compiledAggSpec
 	outputs      []compiledWinOutput
-	outSchema    []ColumnType
+	outSchema    []eval.ColumnType
 	prqlCols     []ir.Column
 	inPRQLCols   []ir.Column
 	explainStr   string
@@ -83,10 +84,10 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 	inTypes := inNode.schema()
 	inPRQL := inNode.prqlSchema()
 
-	partKeyEvals := make([]*ExprEvaluator, len(n.PartitionKeys))
+	partKeyEvals := make([]*eval.ExprEvaluator, len(n.PartitionKeys))
 	partKeyEnums := make([]int, len(n.PartitionKeys))
 	for i, k := range n.PartitionKeys {
-		ev, err := NewExprEvaluator(k.Value, inTypes, inPRQL)
+		ev, err := eval.NewExprEvaluator(k.Value, inTypes, inPRQL)
 		if err != nil {
 			return nil, err
 		}
@@ -126,23 +127,23 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 		case "std.row_number":
 			calls[i] = compiledWinCall{
 				kind:    winRowNumber,
-				outType: ColumnType{Type: record.TypeInt, Nullable: false},
+				outType: eval.ColumnType{Type: record.TypeInt, Nullable: false},
 			}
 		case "std.rank":
 			calls[i] = compiledWinCall{
 				kind:    winRank,
-				outType: ColumnType{Type: record.TypeInt, Nullable: false},
+				outType: eval.ColumnType{Type: record.TypeInt, Nullable: false},
 			}
 		case "std.rank_dense":
 			calls[i] = compiledWinCall{
 				kind:    winRankDense,
-				outType: ColumnType{Type: record.TypeInt, Nullable: false},
+				outType: eval.ColumnType{Type: record.TypeInt, Nullable: false},
 			}
 		case "std.first", "std.last":
 			if len(c.Args) != 1 || c.Args[0].Value == nil {
 				return nil, fmt.Errorf("%w: %s requires 1 argument", ErrInvalidArgument, c.Func)
 			}
-			ev, err := NewExprEvaluator(c.Args[0].Value, inTypes, inPRQL)
+			ev, err := eval.NewExprEvaluator(c.Args[0].Value, inTypes, inPRQL)
 			if err != nil {
 				return nil, err
 			}
@@ -154,7 +155,7 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 			outT.Nullable = true
 			isDyn := exprIsDynamic(c.Args[0].Value, inPRQL) || outT.Type == record.TypeNull
 			if isDyn {
-				outT = ColumnType{Type: record.TypeNull, Nullable: true, EnumID: outT.EnumID}
+				outT = eval.ColumnType{Type: record.TypeNull, Nullable: true, EnumID: outT.EnumID}
 			}
 			calls[i] = compiledWinCall{
 				kind:      kind,
@@ -167,7 +168,7 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 			if len(c.Args) < 1 || len(c.Args) > 3 || c.Args[0].Value == nil {
 				return nil, fmt.Errorf("%w: %s expects 1..3 arguments", ErrInvalidArgument, c.Func)
 			}
-			argEv, err := NewExprEvaluator(c.Args[0].Value, inTypes, inPRQL)
+			argEv, err := eval.NewExprEvaluator(c.Args[0].Value, inTypes, inPRQL)
 			if err != nil {
 				return nil, err
 			}
@@ -186,7 +187,7 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 			wc.outType.Nullable = true
 			wc.enumID = wc.outType.EnumID
 			if len(c.Args) >= 2 && c.Args[1].Value != nil {
-				if val, ok, err := FoldConstant(c.Args[1].Value); err == nil && ok {
+				if val, ok, err := eval.FoldConstant(c.Args[1].Value); err == nil && ok {
 					if val.IsNull() || val.Type() != record.TypeInt || val.Int64() < 0 {
 						return nil, fmt.Errorf(
 							"%w: %s offset must be a non-negative integer",
@@ -196,7 +197,7 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 					}
 					wc.constOffset = val.Int64()
 				} else {
-					offEv, err := NewExprEvaluator(c.Args[1].Value, inTypes, inPRQL)
+					offEv, err := eval.NewExprEvaluator(c.Args[1].Value, inTypes, inPRQL)
 					if err != nil {
 						return nil, err
 					}
@@ -205,7 +206,7 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 				}
 			}
 			if len(c.Args) == 3 && c.Args[2].Value != nil {
-				defEv, err := NewExprEvaluator(c.Args[2].Value, inTypes, inPRQL)
+				defEv, err := eval.NewExprEvaluator(c.Args[2].Value, inTypes, inPRQL)
 				if err != nil {
 					return nil, err
 				}
@@ -218,7 +219,7 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 						wc.isDynamic = false
 					} else if (wc.outType.Type == record.TypeInt && dt.Type == record.TypeFloat) ||
 						(wc.outType.Type == record.TypeFloat && dt.Type == record.TypeInt) {
-						wc.outType = ColumnType{Type: record.TypeFloat, Nullable: true}
+						wc.outType = eval.ColumnType{Type: record.TypeFloat, Nullable: true}
 					}
 				}
 			}
@@ -238,11 +239,11 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 	}
 
 	outputs := make([]compiledWinOutput, len(n.Outputs))
-	outSchema := make([]ColumnType, len(n.Outputs))
+	outSchema := make([]eval.ColumnType, len(n.Outputs))
 	for i, o := range n.Outputs {
 		switch {
 		case o.InputCol >= 0:
-			ct := inTypes[o.InputCol].clone()
+			ct := inTypes[o.InputCol].Clone()
 			isDyn := o.InputCol < len(inPRQL) &&
 				(inPRQL[o.InputCol].Type == ir.TypeNull || inPRQL[o.InputCol].Type == ir.TypeUnknown)
 			outputs[i] = compiledWinOutput{
@@ -253,7 +254,7 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 			}
 			outSchema[i] = ct
 		case o.CallIdx >= 0:
-			ct := calls[o.CallIdx].outType.clone()
+			ct := calls[o.CallIdx].outType.Clone()
 			outputs[i] = compiledWinOutput{
 				inputCol:  -1,
 				callIdx:   o.CallIdx,
@@ -262,13 +263,13 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 			}
 			outSchema[i] = ct
 		default:
-			ev, err := NewExprEvaluator(o.ScalarExpr, inTypes, inPRQL)
+			ev, err := eval.NewExprEvaluator(o.ScalarExpr, inTypes, inPRQL)
 			if err != nil {
 				return nil, err
 			}
 			ct := ev.OutputType()
 			isDyn := exprIsDynamic(o.ScalarExpr, inPRQL) || ct.Type == record.TypeNull
-			if !isStorableColumnType(ct) {
+			if !eval.IsStorableColumnType(ct) {
 				ct = prqlColumnToColumnType(o.Column)
 			}
 			outputs[i] = compiledWinOutput{
@@ -312,9 +313,9 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 	}, nil
 }
 
-func (c *compiledWindow) schema() []ColumnType    { return c.outSchema }
-func (c *compiledWindow) prqlSchema() []ir.Column { return c.prqlCols }
-func (c *compiledWindow) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledWindow) schema() []eval.ColumnType { return c.outSchema }
+func (c *compiledWindow) prqlSchema() []ir.Column   { return c.prqlCols }
+func (c *compiledWindow) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	child, err := c.input.instantiate(env, params)
 	if err != nil {
 		return nil, err
@@ -346,15 +347,15 @@ type windowOp struct {
 	opBase
 	tmpl            *compiledWindow
 	child           Operator
-	dataChunks      []*Chunk
-	inColTypes      []ColumnType
+	dataChunks      []*eval.Chunk
+	inColTypes      []eval.ColumnType
 	inColAllNull    []bool
-	partKeyVecs     [][]*Vector
-	orderKeyVecs    [][]*Vector
-	callArgVecs     [][]*Vector
-	callOffsetVecs  [][]*Vector
-	callDefVecs     [][]*Vector
-	scalarOutVecs   [][]*Vector
+	partKeyVecs     [][]*eval.Vector
+	orderKeyVecs    [][]*eval.Vector
+	callArgVecs     [][]*eval.Vector
+	callOffsetVecs  [][]*eval.Vector
+	callDefVecs     [][]*eval.Vector
+	scalarOutVecs   [][]*eval.Vector
 	partKeyBuf      []record.Value
 	parts           []winPartition
 	partBuckets     []int32
@@ -363,9 +364,9 @@ type windowOp struct {
 	bucketsReserved int64
 	refsReserved    int64
 
-	callDynTypes []ColumnType
-	outDynTypes  []ColumnType
-	outChunk     *Chunk
+	callDynTypes []eval.ColumnType
+	outDynTypes  []eval.ColumnType
+	outChunk     *eval.Chunk
 
 	materialized bool
 	childClosed  bool
@@ -507,7 +508,7 @@ func (o *windowOp) growPartBuckets() error {
 	return nil
 }
 
-func (o *windowOp) findOrCreatePartition(keyVecs []*Vector, row int) (int32, error) {
+func (o *windowOp) findOrCreatePartition(keyVecs []*eval.Vector, row int) (int32, error) {
 	if len(o.tmpl.partKeyEvals) == 0 {
 		if len(o.parts) == 0 {
 			if err := o.mem.Reserve(winPartBaseBytes); err != nil {
@@ -632,7 +633,7 @@ func (o *windowOp) compareOrderRows(a, b winRowRef) (int, error) {
 
 func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 	o.materialized = true
-	o.callDynTypes = make([]ColumnType, len(o.tmpl.calls))
+	o.callDynTypes = make([]eval.ColumnType, len(o.tmpl.calls))
 	for i, c := range o.tmpl.calls {
 		o.callDynTypes[i] = c.outType
 	}
@@ -657,7 +658,7 @@ func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 			inChunk,
 			&o.inColTypes,
 			&o.inColAllNull,
-			func(col int, from, to ColumnType) error {
+			func(col int, from, to eval.ColumnType) error {
 				delta, mErr := migrateSortChunkColumn(o.dataChunks, col, from, to, o.mem)
 				o.stats.AllocBytes += delta
 				return mErr
@@ -666,7 +667,7 @@ func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 			return err
 		}
 
-		matChunk, err := NewChunk(o.inColTypes, n, o.mem)
+		matChunk, err := eval.NewChunk(o.inColTypes, n, o.mem)
 		if err != nil {
 			return err
 		}
@@ -676,7 +677,7 @@ func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 		}
 		o.stats.AllocBytes += matChunk.EstimatedBytes()
 
-		var pVecs []*Vector
+		var pVecs []*eval.Vector
 		if len(o.tmpl.partKeyEvals) > 0 {
 			var pAlloc int64
 			pVecs, pAlloc, err = evalKeyVectors(ctx, o.tmpl.partKeyEvals, matChunk, o.mem, inEvalCtx)
@@ -687,7 +688,7 @@ func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 			o.stats.AllocBytes += pAlloc
 		}
 
-		var oVecs []*Vector
+		var oVecs []*eval.Vector
 		if len(o.tmpl.orderKeys) > 0 {
 			var oAlloc int64
 			oVecs, oAlloc, err = evalSortKeyVectors(ctx, o.tmpl.orderKeys, matChunk, o.mem, inEvalCtx)
@@ -699,9 +700,9 @@ func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 			o.stats.AllocBytes += oAlloc
 		}
 
-		cArgVecs := make([]*Vector, len(o.tmpl.calls))
-		cOffVecs := make([]*Vector, len(o.tmpl.calls))
-		cDefVecs := make([]*Vector, len(o.tmpl.calls))
+		cArgVecs := make([]*eval.Vector, len(o.tmpl.calls))
+		cOffVecs := make([]*eval.Vector, len(o.tmpl.calls))
+		cDefVecs := make([]*eval.Vector, len(o.tmpl.calls))
 		cleanupCallVecs := func() {
 			closeVectorSlice(cArgVecs)
 			closeVectorSlice(cOffVecs)
@@ -712,7 +713,7 @@ func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 		}
 
 		for ci, call := range o.tmpl.calls {
-			var argEv *ExprEvaluator
+			var argEv *eval.ExprEvaluator
 			if call.kind == winAgg {
 				argEv = o.tmpl.aggSpecs[call.aggIdx].argEval
 			} else {
@@ -770,7 +771,7 @@ func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 			}
 		}
 
-		sVecs := make([]*Vector, len(o.tmpl.outputs))
+		sVecs := make([]*eval.Vector, len(o.tmpl.outputs))
 		for oi, out := range o.tmpl.outputs {
 			if out.scalarEval == nil {
 				continue
@@ -852,7 +853,7 @@ func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 	}
 
 	// Finalize concrete output ColumnTypes and allocate output Chunk.
-	o.outDynTypes = make([]ColumnType, len(o.tmpl.outputs))
+	o.outDynTypes = make([]eval.ColumnType, len(o.tmpl.outputs))
 	for i, out := range o.tmpl.outputs {
 		switch {
 		case out.inputCol >= 0:
@@ -862,7 +863,7 @@ func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 		default:
 			o.outDynTypes[i] = out.outType
 			if out.isDynamic {
-				ct := ColumnType{Type: record.TypeNull, Nullable: true, EnumID: out.outType.EnumID}
+				ct := eval.ColumnType{Type: record.TypeNull, Nullable: true, EnumID: out.outType.EnumID}
 				for bIdx := range o.scalarOutVecs {
 					sv := o.scalarOutVecs[bIdx][i]
 					if sv == nil {
@@ -884,7 +885,7 @@ func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 	for pi := range o.parts {
 		totalRows += len(o.parts[pi].rows)
 	}
-	outCh, err := NewChunk(o.outDynTypes, min(totalRows, DefaultBatchSize), o.mem)
+	outCh, err := eval.NewChunk(o.outDynTypes, min(totalRows, eval.DefaultBatchSize), o.mem)
 	if err != nil {
 		return err
 	}
@@ -1274,7 +1275,7 @@ func compareOrderWithTarget(val, target record.Value, desc bool, enumID int) (in
 
 func searchRangeLower(
 	rows []winRowRef,
-	orderVecs [][]*Vector,
+	orderVecs [][]*eval.Vector,
 	lo, hi int,
 	target record.Value,
 	desc bool,
@@ -1300,7 +1301,7 @@ func searchRangeLower(
 
 func searchRangeUpper(
 	rows []winRowRef,
-	orderVecs [][]*Vector,
+	orderVecs [][]*eval.Vector,
 	lo, hi int,
 	target record.Value,
 	desc bool,
@@ -1456,7 +1457,7 @@ func (o *windowOp) evalWinCallAtRow(p *winPartition, r, ci int) (record.Value, e
 	}
 }
 
-func (o *windowOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *windowOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -1484,7 +1485,7 @@ func (o *windowOp) Next(ctx context.Context) (*Chunk, error) {
 	}
 
 	o.outChunk.Reset()
-	for o.outChunk.Len < DefaultBatchSize && o.partPos < len(o.parts) {
+	for o.outChunk.Len < eval.DefaultBatchSize && o.partPos < len(o.parts) {
 		p := &o.parts[o.partPos]
 		if o.rowPos >= len(p.rows) {
 			o.partPos++
@@ -1566,13 +1567,13 @@ func (o *windowOp) Close() error {
 	return o.child.Close()
 }
 
-func (o *windowOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *windowOp) Children() []Operator { return []Operator{o.child} }
+func (o *windowOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *windowOp) Children() []Operator      { return []Operator{o.child} }
 func (o *windowOp) Explain() ExplainNode {
 	return o.buildExplain("Window", o.tmpl.explainStr, []Operator{o.child})
 }
 func (o *windowOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *windowOp) Rebind(params Params) error {
+func (o *windowOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)
 	o.materialized = false

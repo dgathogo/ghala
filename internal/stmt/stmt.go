@@ -13,6 +13,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql/ir"
@@ -52,8 +53,8 @@ type ExecResult struct {
 type StmtContext struct {
 	RW            pager.PageReadWriter
 	WCat          *catalog.WriteCatalog
-	Mem           *exec.MemoryAccount
-	Params        exec.Params
+	Mem           *eval.MemoryAccount
+	Params        eval.Params
 	VirtualTables exec.VirtualTableProvider
 	FS            vfs.FS
 	Now           time.Time
@@ -73,7 +74,7 @@ func retainScratch(cur, next []byte) []byte {
 type execState struct {
 	ctx           context.Context
 	sctx          *StmtContext
-	mem           *exec.MemoryAccount
+	mem           *eval.MemoryAccount
 	now           time.Time
 	maxValueBytes uint32
 	checkCache    map[string]cachedTableChecks
@@ -110,7 +111,7 @@ func validateAndInitState(ctx context.Context, sctx *StmtContext) (*execState, e
 	}
 	mem := sctx.Mem
 	if mem == nil {
-		mem = exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
+		mem = eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 	}
 	now := sctx.Now
 	if now.IsZero() {

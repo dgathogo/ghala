@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
@@ -18,7 +19,7 @@ import (
 type constantFolder struct{}
 
 func (constantFolder) FoldConst(expr ir.Expr) (record.Value, bool, error) {
-	return exec.FoldConstant(expr)
+	return eval.FoldConstant(expr)
 }
 
 type planCacheKey struct {
@@ -355,7 +356,7 @@ func collectExprParams(e ir.Expr, spec *stmtParamSpec) {
 
 type parsedArgs struct {
 	isNamed    bool
-	positional exec.Params
+	positional eval.Params
 	named      map[string]record.Value
 }
 
@@ -395,7 +396,7 @@ func parseArgs(args []any) (parsedArgs, error) {
 		return parsedArgs{isNamed: true, named: named}, nil
 	}
 
-	pos := make(exec.Params, len(args))
+	pos := make(eval.Params, len(args))
 	for i, arg := range args {
 		val, err := toRecordValue(arg)
 		if err != nil {
@@ -406,7 +407,7 @@ func parseArgs(args []any) (parsedArgs, error) {
 	return parsedArgs{positional: pos}, nil
 }
 
-func bindStmtParams(spec stmtParamSpec, pa parsedArgs, allowUnusedNamed bool) (exec.Params, error) {
+func bindStmtParams(spec stmtParamSpec, pa parsedArgs, allowUnusedNamed bool) (eval.Params, error) {
 	if !pa.isNamed {
 		if spec.maxIndex > len(pa.positional) {
 			return nil, fmt.Errorf(
@@ -428,7 +429,7 @@ func bindStmtParams(spec stmtParamSpec, pa parsedArgs, allowUnusedNamed bool) (e
 		return nil, nil
 	}
 
-	params := make(exec.Params, spec.maxIndex)
+	params := make(eval.Params, spec.maxIndex)
 	used := make(map[string]bool, len(pa.named))
 	for idx := 1; idx <= spec.maxIndex; idx++ {
 		var name string

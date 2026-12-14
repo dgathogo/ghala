@@ -1,4 +1,4 @@
-package exec
+package eval
 
 import (
 	"bytes"
@@ -107,6 +107,8 @@ func (c ConflictRowView) ExcludedCol(idx int) (record.Value, error) {
 }
 
 // EvalContext configures scalar or vectorized expression evaluation.
+//
+//nolint:revive // canonical eval entry type name
 type EvalContext struct {
 	Row              RowView
 	Excluded         RowView
@@ -197,7 +199,7 @@ func NewExprEvaluator(
 	if len(inputTypes) > 0 {
 		clonedTypes = make([]ColumnType, len(inputTypes))
 		for i := range inputTypes {
-			clonedTypes[i] = inputTypes[i].clone()
+			clonedTypes[i] = inputTypes[i].Clone()
 		}
 	}
 	ev := &ExprEvaluator{
@@ -398,7 +400,7 @@ func (e *ExprEvaluator) OutputType() ColumnType {
 	if e == nil || e.root == nil {
 		return ColumnType{}
 	}
-	return e.root.outType.clone()
+	return e.root.outType.Clone()
 }
 
 var emptySelection = []uint32{}
@@ -510,10 +512,6 @@ func (e *ExprEvaluator) EvalFilter(
 
 // EvalRow evaluates the compiled expression against a single row context.
 func (e *ExprEvaluator) EvalRow(ectx *EvalContext) (record.Value, error) {
-	return e.evalRow(ectx)
-}
-
-func (e *ExprEvaluator) evalRow(ectx *EvalContext) (record.Value, error) {
 	if e == nil || e.root == nil {
 		return record.Value{}, fmt.Errorf("%w: nil evaluator", ErrInvalidArgument)
 	}
@@ -544,6 +542,8 @@ func normalizeBatchContext(ectx *EvalContext, schema []ir.Column) EvalContext {
 }
 
 // EvalScalar evaluates expr with optional EvalContext.
+//
+//nolint:revive // canonical eval entry point name
 func EvalScalar(expr ir.Expr, ectx *EvalContext) (record.Value, error) {
 	if expr == nil {
 		return record.Value{}, fmt.Errorf("%w: nil expression", ErrInvalidArgument)
@@ -645,7 +645,7 @@ func evalScalarCompiled(node *evalNode, ectx *EvalContext, rc *regexCache) (reco
 			if err != nil {
 				return record.Value{}, err
 			}
-			tri, err := valToTriBool(cv)
+			tri, err := ValToTriBool(cv)
 			if err != nil {
 				return record.Value{}, err
 			}
@@ -769,7 +769,7 @@ func evalBinaryScalar(
 		if err != nil {
 			return record.Value{}, err
 		}
-		lt, err := valToTriBool(lv)
+		lt, err := ValToTriBool(lv)
 		if err != nil {
 			return record.Value{}, err
 		}
@@ -780,7 +780,7 @@ func evalBinaryScalar(
 		if err != nil {
 			return record.Value{}, err
 		}
-		rt, err := valToTriBool(rv)
+		rt, err := ValToTriBool(rv)
 		if err != nil {
 			return record.Value{}, err
 		}
@@ -790,7 +790,7 @@ func evalBinaryScalar(
 		if err != nil {
 			return record.Value{}, err
 		}
-		lt, err := valToTriBool(lv)
+		lt, err := ValToTriBool(lv)
 		if err != nil {
 			return record.Value{}, err
 		}
@@ -801,7 +801,7 @@ func evalBinaryScalar(
 		if err != nil {
 			return record.Value{}, err
 		}
-		rt, err := valToTriBool(rv)
+		rt, err := ValToTriBool(rv)
 		if err != nil {
 			return record.Value{}, err
 		}
@@ -1683,7 +1683,7 @@ func physAt(sel []uint32, i int) int {
 
 func newSafeVector(colType ColumnType, capRows int, mem *MemoryAccount) (*Vector, error) {
 	ct := colType
-	if !isStorableColumnType(ct) {
+	if !IsStorableColumnType(ct) {
 		ct = ColumnType{Type: record.TypeBool, Nullable: true}
 	}
 	return NewVector(ct, capRows, mem)
@@ -1746,7 +1746,7 @@ func evalBatchNode(
 func fillConstantVector(val record.Value, hint ColumnType, n int, mem *MemoryAccount) (*Vector, error) {
 	ct := hint
 	if !val.IsNull() {
-		ct = columnTypeFromValue(val)
+		ct = ColumnTypeFromValue(val)
 	}
 	vec, err := newSafeVector(ct, n, mem)
 	if err != nil {
@@ -1761,7 +1761,7 @@ func fillConstantVector(val record.Value, hint ColumnType, n int, mem *MemoryAcc
 	return vec, nil
 }
 
-func columnTypeFromValue(v record.Value) ColumnType {
+func ColumnTypeFromValue(v record.Value) ColumnType {
 	if v.IsNull() {
 		return ColumnType{Type: record.TypeBool, Nullable: true}
 	}
@@ -1769,7 +1769,7 @@ func columnTypeFromValue(v record.Value) ColumnType {
 		fields := v.StructFields()
 		sf := make([]ColumnType, len(fields))
 		for i, f := range fields {
-			sf[i] = columnTypeFromValue(f)
+			sf[i] = ColumnTypeFromValue(f)
 		}
 		return ColumnType{Type: record.TypeStruct, Nullable: true, StructFields: sf}
 	}
@@ -2262,7 +2262,7 @@ func evalArithBatchVectors(
 				var res int64
 				switch op {
 				case token.TokenPlus:
-					res, err = addInt64(li[i], ri[i])
+					res, err = AddInt64(li[i], ri[i])
 				case token.TokenMinus:
 					res, err = subInt64(li[i], ri[i])
 				case token.TokenStar:
@@ -4605,7 +4605,7 @@ func (u *unifiedTypeNode) mergeValue(v record.Value) (hetero bool) {
 
 func (u *unifiedTypeNode) toColumnType(hint ColumnType) (ColumnType, bool) {
 	if !u.known {
-		if isStorableColumnType(hint) {
+		if IsStorableColumnType(hint) {
 			hint.Nullable = true
 			return hint, true
 		}
@@ -4684,7 +4684,7 @@ func buildVectorFromValues(vals []record.Value, hint ColumnType, mem *MemoryAcco
 				}
 				continue
 			}
-			raw, err := valueToJSONBBytes(v)
+			raw, err := ValueToJSONBBytes(v)
 			if err != nil {
 				out.Close()
 				return nil, err

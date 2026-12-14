@@ -7,6 +7,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/fts"
 	"ghala.dev/internal/ftsindex"
@@ -152,8 +153,8 @@ func runExecFTSQuery(
 	t *testing.T,
 	tdb *testDB,
 	prqlSrc string,
-	mem *exec.MemoryAccount,
-	params exec.Params,
+	mem *eval.MemoryAccount,
+	params eval.Params,
 ) (*exec.CompiledPlan, [][]record.Value) {
 	t.Helper()
 	pipe, err := prql.CompileQuery(prqlSrc, tdb.cat)
@@ -223,7 +224,7 @@ func TestExecFTSSearchOnWeightsFilterSafeTopKAndRebind(t *testing.T) {
 	// 1. Filter-safe TopK: top 6 scores are unpublished; filter published==true | take 3 MUST still return 3 rows (7,8,9)!
 	_, rows1 := runExecFTSQuery(t, tdb,
 		`from docs | search "jazz" score:score | filter published == true | sort {-score} | take 3 | select { id }`,
-		exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil), nil)
+		eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil), nil)
 	if len(rows1) != 3 {
 		t.Fatalf("post-filter take 3 returned %d rows, want 3 (got %v)", len(rows1), rows1)
 	}
@@ -237,7 +238,7 @@ func TestExecFTSSearchOnWeightsFilterSafeTopKAndRebind(t *testing.T) {
 	// 2. Column restriction `on:title` must exclude row 11 (body-only "jazz").
 	_, rows2 := runExecFTSQuery(t, tdb,
 		`from docs | search "jazz" on:title score:score | select { id }`,
-		exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil), nil)
+		eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil), nil)
 	for _, r := range rows2 {
 		if r[0].Int64() == 11 {
 			t.Fatal("on:title returned body-only match row 11")
@@ -247,7 +248,7 @@ func TestExecFTSSearchOnWeightsFilterSafeTopKAndRebind(t *testing.T) {
 	// 2b. Overwriting a non-last column (`score:title`, before `body`) must align Columns and ProjectedCols end-to-end!
 	_, rowsOverwrite := runExecFTSQuery(t, tdb,
 		`from docs | search "jazz" score:title | sort {-title} | take 2 | select { id, title, body }`,
-		exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil), nil)
+		eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil), nil)
 	if len(rowsOverwrite) != 2 {
 		t.Fatalf("score:title overwrite rows = %d, want 2", len(rowsOverwrite))
 	}
@@ -272,7 +273,7 @@ func TestExecFTSSearchOnWeightsFilterSafeTopKAndRebind(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Build param search: %v", err)
 	}
-	mem := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
+	mem := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 	rtx, err := tdb.pager.BeginRead()
 	if err != nil {
 		t.Fatalf("BeginRead: %v", err)
@@ -322,21 +323,21 @@ func TestExecFTSSearchOnWeightsFilterSafeTopKAndRebind(t *testing.T) {
 	// Dynamic parameterized trigram `body ~ $1` across long ("gorout") and short fallback ("go")!
 	_, triParamLong := runExecFTSQuery(t, tdb,
 		`from docs | filter body ~ $1 | select { id }`,
-		exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil),
+		eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil),
 		[]record.Value{record.TextValue("gorout")})
 	if len(triParamLong) != 1 || triParamLong[0][0].Int64() != 13 {
 		t.Fatalf("param trigram long = %v, want [13]", triParamLong)
 	}
 	_, triParamShort := runExecFTSQuery(t, tdb,
 		`from docs | filter body ~ $1 | select { id }`,
-		exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil),
+		eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil),
 		[]record.Value{record.TextValue("Gor")})
 	if len(triParamShort) != 1 || triParamShort[0][0].Int64() != 12 {
 		t.Fatalf("param trigram case-sensitive = %v, want [12]", triParamShort)
 	}
 	_, triParam2 := runExecFTSQuery(t, tdb,
 		`from docs | filter body ~ $1 | select { id }`,
-		exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil),
+		eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil),
 		[]record.Value{record.TextValue("go")})
 	if len(triParam2) != 1 || triParam2[0][0].Int64() != 13 {
 		t.Fatalf("param trigram short fallback = %v, want [13]", triParam2)
@@ -345,7 +346,7 @@ func TestExecFTSSearchOnWeightsFilterSafeTopKAndRebind(t *testing.T) {
 	// 4. Trigram `~` (case-sensitive!) and `~=` + parameterized `~ $1` short/NULL fallback + OR IndexUnion!
 	cpTri, rowsTri := runExecFTSQuery(t, tdb,
 		`from docs | filter body ~ "gorout" | select { id }`,
-		exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil), nil)
+		eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil), nil)
 	if !strings.Contains(cpTri.Explain(), "TrigramScan") {
 		t.Fatalf("expected TrigramScan in explain:\n%s", cpTri.Explain())
 	}
@@ -355,7 +356,7 @@ func TestExecFTSSearchOnWeightsFilterSafeTopKAndRebind(t *testing.T) {
 
 	_, rowsOr := runExecFTSQuery(t, tdb,
 		`from docs | filter (title ~ "jazz" || body ~ "gorout") | sort {id} | select { id }`,
-		exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil), nil)
+		eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil), nil)
 	if len(rowsOr) < 10 {
 		t.Fatalf("OR trigram expected >= 10 rows, got %d", len(rowsOr))
 	}
@@ -364,9 +365,9 @@ func TestExecFTSSearchOnWeightsFilterSafeTopKAndRebind(t *testing.T) {
 	pipeFull, _ := prql.CompileQuery(`from docs | search "jazz" | select { id }`, tdb.cat)
 	physFull, _ := plan.OptimizeQuery(pipeFull, plan.OptimizeOptions{Catalog: tdb.cat})
 	cpFull, _ := exec.Build(physFull)
-	tight := exec.NewMemoryAccount(16, nil)
+	tight := eval.NewMemoryAccount(16, nil)
 	opTight, _ := cpFull.NewExecution(&exec.ExecContext{PageReader: rtx, Catalog: tdb.cat, Mem: tight})
-	if err := opTight.Open(t.Context()); !errors.Is(err, exec.ErrMemoryLimitExceeded) {
+	if err := opTight.Open(t.Context()); !errors.Is(err, eval.ErrMemoryLimitExceeded) {
 		t.Fatalf("tight WorkMem FTSSearch err = %v, want ErrMemoryLimitExceeded", err)
 	}
 	_ = opTight.Close()

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
@@ -365,7 +366,7 @@ func TestUpdateAffectedIndexSkip_EndToEndAndPageReads(t *testing.T) {
 		op, res, err := ExecuteCompiledDML(ctx, &StmtContext{
 			RW:     crw,
 			WCat:   wcat,
-			Params: exec.Params{record.IntValue(42), record.TextValue("updated-notes")},
+			Params: eval.Params{record.IntValue(42), record.TextValue("updated-notes")},
 			Now:    time.Unix(0, 0).UTC(),
 		}, cdml)
 		if err != nil {
@@ -429,7 +430,7 @@ func TestUpdateAffectedIndexSkip_EndToEndAndPageReads(t *testing.T) {
 		if _, _, cerr := ExecuteCompiledDML(ctx, &StmtContext{
 			RW:   rw,
 			WCat: wcat,
-			Params: exec.Params{
+			Params: eval.Params{
 				record.IntValue(942),
 				record.TextValue("CODE-0042-OTHER2"),
 				record.TextValue("compiled-upserted-942"),
@@ -468,7 +469,7 @@ func TestUpdateAffectedIndexSkip_EndToEndAndPageReads(t *testing.T) {
 			t.Fatal(err)
 		}
 		op, err := cp.NewExecution(&exec.ExecContext{
-			PageReader: rtx, Catalog: cat, Mem: exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil),
+			PageReader: rtx, Catalog: cat, Mem: eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -537,7 +538,7 @@ func TestDirectPointDML_ClusteredAndUniqueFastPath(t *testing.T) {
 			op, res, err := ExecuteCompiledDML(ctx, &StmtContext{
 				RW:     rw,
 				WCat:   wcat,
-				Params: exec.Params{record.IntValue(5), record.TextValue("new-notes")},
+				Params: eval.Params{record.IntValue(5), record.TextValue("new-notes")},
 				Now:    time.Unix(0, 0).UTC(),
 			}, compiledUpd)
 			if err != nil || res.RowsAffected != 1 {
@@ -623,7 +624,7 @@ func TestDirectPointDML_ClusteredAndUniqueFastPath(t *testing.T) {
 			op, res, uerr := ExecuteCompiledDML(ctx, &StmtContext{
 				RW:     rw,
 				WCat:   wcat,
-				Params: exec.Params{tc.param, record.TextValue("rebound")},
+				Params: eval.Params{tc.param, record.TextValue("rebound")},
 				Now:    time.Unix(0, 0).UTC(),
 			}, compiledUpd)
 			if !errors.Is(uerr, tc.wantErr) {
@@ -753,7 +754,7 @@ func TestDirectPointDML_ClusteredAndUniqueFastPath(t *testing.T) {
 			t.Fatal(cerr)
 		}
 		opCas, resCas, err := ExecuteCompiledDML(ctx, &StmtContext{
-			RW: rw, WCat: wcat, Params: exec.Params{record.IntValue(10)}, Now: time.Unix(0, 0).UTC(),
+			RW: rw, WCat: wcat, Params: eval.Params{record.IntValue(10)}, Now: time.Unix(0, 0).UTC(),
 		}, cdDelPK)
 		if err != nil || resCas.RowsAffected != 1 {
 			t.Fatalf("compiled cascade point delete = (%+v, %v)", resCas, err)
@@ -771,7 +772,7 @@ func TestDirectPointDML_ClusteredAndUniqueFastPath(t *testing.T) {
 			t.Fatal(cerr)
 		}
 		opU, resCU, err := ExecuteCompiledDML(ctx, &StmtContext{
-			RW: rw, WCat: wcat, Params: exec.Params{record.TextValue("u-0011")}, Now: time.Unix(0, 0).UTC(),
+			RW: rw, WCat: wcat, Params: eval.Params{record.TextValue("u-0011")}, Now: time.Unix(0, 0).UTC(),
 		}, cdDelU)
 		if err != nil || resCU.RowsAffected != 1 {
 			t.Fatalf("compiled unique point delete = (%+v, %v)", resCU, err)
@@ -796,7 +797,7 @@ func TestDirectPointDML_ClusteredAndUniqueFastPath(t *testing.T) {
 			t.Fatal(cerr)
 		}
 		opSN, cerr := cpSN.NewExecution(&exec.ExecContext{
-			PageReader: rw, Catalog: wcat.Current(), Mem: exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil),
+			PageReader: rw, Catalog: wcat.Current(), Mem: eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil),
 		})
 		if cerr != nil {
 			t.Fatal(cerr)

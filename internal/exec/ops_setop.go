@@ -8,6 +8,7 @@ import (
 	"time"
 	"unsafe"
 
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
@@ -28,7 +29,7 @@ type compiledSetOp struct {
 	right      compiledNode
 	leftMap    []int
 	rightMap   []int
-	outSchema  []ColumnType
+	outSchema  []eval.ColumnType
 	isDynamic  []bool
 	enumIDs    []int
 	prqlCols   []ir.Column
@@ -78,10 +79,10 @@ func compileSetOpNode(n *plan.PhysicalSetOp) (*compiledSetOp, error) {
 	}, nil
 }
 
-func (c *compiledSetOp) schema() []ColumnType    { return c.outSchema }
-func (c *compiledSetOp) prqlSchema() []ir.Column { return c.prqlCols }
+func (c *compiledSetOp) schema() []eval.ColumnType { return c.outSchema }
+func (c *compiledSetOp) prqlSchema() []ir.Column   { return c.prqlCols }
 
-func (c *compiledSetOp) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledSetOp) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	leftOp, err := c.left.instantiate(env, params)
 	if err != nil {
 		return nil, err
@@ -108,13 +109,13 @@ func (c *compiledSetOp) instantiate(env *execEnv, params Params) (Operator, erro
 }
 
 func reconcileSetOpOutChunk(
-	inChunk *Chunk,
+	inChunk *eval.Chunk,
 	colMap []int,
 	tmpl *compiledSetOp,
-	outTypes []ColumnType,
+	outTypes []eval.ColumnType,
 	colResolved []bool,
-	outChunk **Chunk,
-	mem *MemoryAccount,
+	outChunk **eval.Chunk,
+	mem *eval.MemoryAccount,
 	allocBytes *int64,
 ) error {
 	needRebuild := *outChunk == nil
@@ -142,7 +143,7 @@ func reconcileSetOpOutChunk(
 				}
 			}
 		} else if !tmpl.isDynamic[i] && outTypes[i].Type == record.TypeInt && inc.Type == record.TypeFloat && hasNonNull {
-			outTypes[i] = ColumnType{Type: record.TypeFloat, Nullable: true}
+			outTypes[i] = eval.ColumnType{Type: record.TypeFloat, Nullable: true}
 		}
 
 		if *outChunk != nil && !(*outChunk).Cols[i].ColumnType().Equal(outTypes[i]) {
@@ -161,7 +162,7 @@ func reconcileSetOpOutChunk(
 			if curType.Equal(target) {
 				continue
 			}
-			newVec, err := NewVector(target, max(cur.Len, DefaultBatchSize), mem)
+			newVec, err := eval.NewVector(target, max(cur.Len, eval.DefaultBatchSize), mem)
 			if err != nil {
 				return err
 			}
@@ -185,7 +186,7 @@ func reconcileSetOpOutChunk(
 		(*outChunk).Close()
 		*outChunk = nil
 	}
-	ch, err := NewChunk(outTypes, DefaultBatchSize, mem)
+	ch, err := eval.NewChunk(outTypes, eval.DefaultBatchSize, mem)
 	if err != nil {
 		return err
 	}
@@ -216,9 +217,9 @@ type appendOp struct {
 	leftClosed  bool
 	rightOpened bool
 	rightClosed bool
-	outTypes    []ColumnType
+	outTypes    []eval.ColumnType
 	colResolved []bool
-	outChunk    *Chunk
+	outChunk    *eval.Chunk
 }
 
 func (o *appendOp) releaseStorage() {
@@ -254,7 +255,7 @@ func (o *appendOp) Open(ctx context.Context) error {
 	return o.left.Open(ctx)
 }
 
-func (o *appendOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *appendOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -269,7 +270,7 @@ func (o *appendOp) Next(ctx context.Context) (*Chunk, error) {
 
 	for {
 		var (
-			inChunk *Chunk
+			inChunk *eval.Chunk
 			colMap  []int
 			err     error
 		)
@@ -375,13 +376,13 @@ func (o *appendOp) Close() error {
 	return firstErr
 }
 
-func (o *appendOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *appendOp) Children() []Operator { return []Operator{o.left, o.right} }
+func (o *appendOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *appendOp) Children() []Operator      { return []Operator{o.left, o.right} }
 func (o *appendOp) Explain() ExplainNode {
 	return o.buildExplain("Append", o.tmpl.explainStr, []Operator{o.left, o.right})
 }
 func (o *appendOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *appendOp) Rebind(params Params) error {
+func (o *appendOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)
 	o.phase = appendLeft
@@ -422,9 +423,9 @@ type multisetSetOp struct {
 	entriesReserved int64
 	bucketsReserved int64
 	probeBuf        []record.Value
-	outTypes        []ColumnType
+	outTypes        []eval.ColumnType
 	colResolved     []bool
-	outChunk        *Chunk
+	outChunk        *eval.Chunk
 
 	built       bool
 	leftOpened  bool
@@ -432,7 +433,7 @@ type multisetSetOp struct {
 	rightOpened bool
 	rightClosed bool
 	leftEOF     bool
-	inChunk     *Chunk
+	inChunk     *eval.Chunk
 	inPos       int
 }
 
@@ -636,7 +637,7 @@ func (o *multisetSetOp) buildRightMultiset(ctx context.Context) error {
 	return o.left.Open(ctx)
 }
 
-func (o *multisetSetOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *multisetSetOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -699,7 +700,7 @@ func (o *multisetSetOp) Next(ctx context.Context) (*Chunk, error) {
 
 		n := o.inChunk.LogicalLen()
 		prevBytes := o.outChunk.EstimatedBytes()
-		for o.inPos < n && o.outChunk.Len < DefaultBatchSize {
+		for o.inPos < n && o.outChunk.Len < eval.DefaultBatchSize {
 			phys := o.inChunk.RowIndex(o.inPos)
 			o.inPos++
 			for c := range o.probeBuf {
@@ -739,7 +740,7 @@ func (o *multisetSetOp) Next(ctx context.Context) (*Chunk, error) {
 		if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
 			o.stats.AllocBytes += curBytes - prevBytes
 		}
-		if o.outChunk.Len >= DefaultBatchSize {
+		if o.outChunk.Len >= eval.DefaultBatchSize {
 			o.stats.RowsOut += int64(o.outChunk.Len)
 			o.stats.ChunksOut++
 			return o.outChunk, nil
@@ -766,8 +767,8 @@ func (o *multisetSetOp) Close() error {
 	return firstErr
 }
 
-func (o *multisetSetOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *multisetSetOp) Children() []Operator { return []Operator{o.left, o.right} }
+func (o *multisetSetOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *multisetSetOp) Children() []Operator      { return []Operator{o.left, o.right} }
 func (o *multisetSetOp) Explain() ExplainNode {
 	name := "Remove"
 	if o.tmpl.kind == "intersect" {
@@ -776,7 +777,7 @@ func (o *multisetSetOp) Explain() ExplainNode {
 	return o.buildExplain(name, o.tmpl.explainStr, []Operator{o.left, o.right})
 }
 func (o *multisetSetOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *multisetSetOp) Rebind(params Params) error {
+func (o *multisetSetOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)
 	o.built = false

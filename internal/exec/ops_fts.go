@@ -8,6 +8,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/fts"
 	"ghala.dev/internal/ftsindex"
 	"ghala.dev/internal/plan"
@@ -60,7 +61,7 @@ func splitFTSProjectedCols(
 	return slots, recInts, nil
 }
 
-func ftsColumnTypes(tbl *catalog.TableDef, prqlCols []ir.Column, proj []uint16) []ColumnType {
+func ftsColumnTypes(tbl *catalog.TableDef, prqlCols []ir.Column, proj []uint16) []eval.ColumnType {
 	out := columnTypesFromPRQL(prqlCols)
 	if len(out) != len(proj) {
 		return out
@@ -88,14 +89,14 @@ type compiledFTSSearch struct {
 	table         *catalog.TableDef
 	textIndex     *catalog.TextIndexDef
 	recSchema     *record.Schema
-	queryEval     *ExprEvaluator
+	queryEval     *eval.ExprEvaluator
 	allowedFields []bool
 	weights       []float64
 	mode          fts.QueryMode
 	topK          int
 	slots         []ftsProjSlot
 	recProjInts   []int
-	outSchema     []ColumnType
+	outSchema     []eval.ColumnType
 	prqlCols      []ir.Column
 	explainStr    string
 }
@@ -107,7 +108,7 @@ func compileFTSSearchNode(n *plan.PhysicalFTSSearch) (*compiledFTSSearch, error)
 	if n.Query == nil {
 		return nil, fmt.Errorf("%w: FTSSearch missing query expression", ErrInvalidArgument)
 	}
-	qEval, err := NewExprEvaluator(n.Query, nil, nil)
+	qEval, err := eval.NewExprEvaluator(n.Query, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -137,9 +138,9 @@ func compileFTSSearchNode(n *plan.PhysicalFTSSearch) (*compiledFTSSearch, error)
 	}, nil
 }
 
-func (c *compiledFTSSearch) schema() []ColumnType    { return c.outSchema }
-func (c *compiledFTSSearch) prqlSchema() []ir.Column { return c.prqlCols }
-func (c *compiledFTSSearch) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledFTSSearch) schema() []eval.ColumnType { return c.outSchema }
+func (c *compiledFTSSearch) prqlSchema() []ir.Column   { return c.prqlCols }
+func (c *compiledFTSSearch) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	return &ftsSearchOp{
 		opBase:    newOpBase(env, c.outSchema, params),
 		tmpl:      c,
@@ -156,7 +157,7 @@ type ftsSearchOp struct {
 	hits          []ftsindex.SearchHit
 	cursor        int
 	reservedBytes int64
-	outChunk      *Chunk
+	outChunk      *eval.Chunk
 	recValBuf     []record.Value
 	outRowBuf     []record.Value
 	rowScratch    []byte
@@ -187,7 +188,7 @@ func (o *ftsSearchOp) Open(ctx context.Context) error {
 		MaxValueBytes: o.env.maxValueBytes,
 	}
 
-	qVal, err := o.tmpl.queryEval.evalRow(o.evalContext(nil))
+	qVal, err := o.tmpl.queryEval.EvalRow(o.evalContext(nil))
 	if err != nil {
 		return err
 	}
@@ -224,7 +225,7 @@ func (o *ftsSearchOp) Open(ctx context.Context) error {
 		o.stats.AllocBytes += needMem
 	}
 
-	ch, err := NewChunk(o.outSchema, DefaultBatchSize, o.mem)
+	ch, err := eval.NewChunk(o.outSchema, eval.DefaultBatchSize, o.mem)
 	if err != nil {
 		if o.mem != nil && o.reservedBytes > 0 {
 			o.mem.Release(o.reservedBytes)
@@ -238,7 +239,7 @@ func (o *ftsSearchOp) Open(ctx context.Context) error {
 	return nil
 }
 
-func (o *ftsSearchOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *ftsSearchOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -254,7 +255,7 @@ func (o *ftsSearchOp) Next(ctx context.Context) (*Chunk, error) {
 	o.outChunk.Reset()
 	prevReads := o.reader.reads
 	prevBytes := o.outChunk.EstimatedBytes()
-	end := min(o.cursor+DefaultBatchSize, len(o.hits))
+	end := min(o.cursor+eval.DefaultBatchSize, len(o.hits))
 	for _, hit := range o.hits[o.cursor:end] {
 		var recVals []record.Value
 		if len(o.tmpl.recProjInts) > 0 {
@@ -337,13 +338,13 @@ func (o *ftsSearchOp) Close() error {
 	return nil
 }
 
-func (o *ftsSearchOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *ftsSearchOp) Children() []Operator { return nil }
+func (o *ftsSearchOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *ftsSearchOp) Children() []Operator      { return nil }
 func (o *ftsSearchOp) Explain() ExplainNode {
 	return o.buildExplain("FTSSearch", o.tmpl.explainStr, nil)
 }
 func (o *ftsSearchOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *ftsSearchOp) Rebind(params Params) error {
+func (o *ftsSearchOp) Rebind(params eval.Params) error {
 	_ = o.Close()
 	o.params = slices.Clone(params)
 	return nil
@@ -358,12 +359,12 @@ type compiledTrigramScan struct {
 	textIndex   *catalog.TextIndexDef
 	recSchema   *record.Schema
 	trigrams    []string
-	patternEval *ExprEvaluator
+	patternEval *eval.ExprEvaluator
 	isRegex     bool
 	projInts    []int
 	recProjInts []int
 	rowKeyPos   int
-	outSchema   []ColumnType
+	outSchema   []eval.ColumnType
 	prqlCols    []ir.Column
 	explainStr  string
 }
@@ -377,9 +378,9 @@ func compileTrigramScanNode(n *plan.PhysicalTrigramScan) (*compiledTrigramScan, 
 	if err != nil {
 		return nil, err
 	}
-	var patEval *ExprEvaluator
+	var patEval *eval.ExprEvaluator
 	if n.PatternExpr != nil {
-		patEval, err = NewExprEvaluator(n.PatternExpr, nil, nil)
+		patEval, err = eval.NewExprEvaluator(n.PatternExpr, nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -407,9 +408,9 @@ func splitFTSProjectedColsToTableInts(
 	return splitProjectedCols(cols, totalCols)
 }
 
-func (c *compiledTrigramScan) schema() []ColumnType    { return c.outSchema }
-func (c *compiledTrigramScan) prqlSchema() []ir.Column { return c.prqlCols }
-func (c *compiledTrigramScan) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledTrigramScan) schema() []eval.ColumnType { return c.outSchema }
+func (c *compiledTrigramScan) prqlSchema() []ir.Column   { return c.prqlCols }
+func (c *compiledTrigramScan) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	return &trigramScanOp{
 		opBase: newOpBase(env, c.outSchema, params),
 		tmpl:   c,
@@ -428,7 +429,7 @@ type trigramScanOp struct {
 	fallbackCur   *btree.TableCursor
 	fallbackEOF   bool
 	reservedBytes int64
-	outChunk      *Chunk
+	outChunk      *eval.Chunk
 	valBuf        []record.Value
 	rowScratch    []byte
 }
@@ -462,7 +463,7 @@ func (o *trigramScanOp) Open(ctx context.Context) error {
 
 	tris := o.tmpl.trigrams
 	if len(tris) == 0 && o.tmpl.patternEval != nil {
-		patVal, err := o.tmpl.patternEval.evalRow(o.evalContext(nil))
+		patVal, err := o.tmpl.patternEval.EvalRow(o.evalContext(nil))
 		if err == nil && !patVal.IsNull() && patVal.Type() == record.TypeText {
 			extracted, accelerable, terr := fts.ExtractMandatoryTrigrams(patVal.Text(), o.tmpl.isRegex)
 			if terr == nil && accelerable && len(extracted) > 0 {
@@ -491,7 +492,7 @@ func (o *trigramScanOp) Open(ctx context.Context) error {
 			o.fallbackEOF = true
 			return nil
 		}
-		ch, err := NewChunk(o.outSchema, DefaultBatchSize, o.mem)
+		ch, err := eval.NewChunk(o.outSchema, eval.DefaultBatchSize, o.mem)
 		if err != nil {
 			_ = cur.Close()
 			return err
@@ -527,7 +528,7 @@ func (o *trigramScanOp) Open(ctx context.Context) error {
 		o.stats.AllocBytes += needMem
 	}
 
-	ch, err := NewChunk(o.outSchema, DefaultBatchSize, o.mem)
+	ch, err := eval.NewChunk(o.outSchema, eval.DefaultBatchSize, o.mem)
 	if err != nil {
 		if o.mem != nil && o.reservedBytes > 0 {
 			o.mem.Release(o.reservedBytes)
@@ -541,7 +542,7 @@ func (o *trigramScanOp) Open(ctx context.Context) error {
 	return nil
 }
 
-func (o *trigramScanOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *trigramScanOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -563,7 +564,7 @@ func (o *trigramScanOp) Next(ctx context.Context) (*Chunk, error) {
 	o.outChunk.Reset()
 	prevReads := o.reader.reads
 	prevBytes := o.outChunk.EstimatedBytes()
-	end := min(o.cursor+DefaultBatchSize, len(o.rowKeys))
+	end := min(o.cursor+eval.DefaultBatchSize, len(o.rowKeys))
 	for _, rk := range o.rowKeys[o.cursor:end] {
 		if len(o.tmpl.recProjInts) == 0 {
 			var vals []record.Value
@@ -614,14 +615,14 @@ func (o *trigramScanOp) Next(ctx context.Context) (*Chunk, error) {
 	return o.outChunk, nil
 }
 
-func (o *trigramScanOp) nextFallback(ctx context.Context) (*Chunk, error) {
+func (o *trigramScanOp) nextFallback(ctx context.Context) (*eval.Chunk, error) {
 	if o.fallbackEOF || o.fallbackCur == nil || !o.fallbackCur.Valid() {
 		return nil, nil
 	}
 	o.outChunk.Reset()
 	prevReads := o.reader.reads
 	prevBytes := o.outChunk.EstimatedBytes()
-	for o.outChunk.Len < DefaultBatchSize && o.fallbackCur != nil && o.fallbackCur.Valid() {
+	for o.outChunk.Len < eval.DefaultBatchSize && o.fallbackCur != nil && o.fallbackCur.Valid() {
 		k := o.fallbackCur.Key()
 		if len(o.tmpl.recProjInts) == 0 {
 			var vals []record.Value
@@ -702,13 +703,13 @@ func (o *trigramScanOp) Close() error {
 	return nil
 }
 
-func (o *trigramScanOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *trigramScanOp) Children() []Operator { return nil }
+func (o *trigramScanOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *trigramScanOp) Children() []Operator      { return nil }
 func (o *trigramScanOp) Explain() ExplainNode {
 	return o.buildExplain("TrigramScan", o.tmpl.explainStr, nil)
 }
 func (o *trigramScanOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *trigramScanOp) Rebind(params Params) error {
+func (o *trigramScanOp) Rebind(params eval.Params) error {
 	_ = o.Close()
 	o.params = slices.Clone(params)
 	return nil

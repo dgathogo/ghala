@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/fts"
 	"ghala.dev/internal/ftsindex"
@@ -377,12 +378,12 @@ func TestFTSBackfillWorkMemAndDeleteFKOrderingAndBatchFlush(t *testing.T) {
 			return err
 		}
 
-		tooTight := &stmt.StmtContext{RW: rw, WCat: wcat, Mem: exec.NewMemoryAccount(64, nil)}
+		tooTight := &stmt.StmtContext{RW: rw, WCat: wcat, Mem: eval.NewMemoryAccount(64, nil)}
 		if err := stmt.ExecuteDDL(ctx, tooTight, idxIR); !errors.Is(err, exec.ErrMemoryLimitExceeded) {
 			t.Fatalf("tiny WorkMem backfill err = %v, want ErrMemoryLimitExceeded", err)
 		}
 
-		smallBatch := &stmt.StmtContext{RW: rw, WCat: wcat, Mem: exec.NewMemoryAccount(1500, nil)}
+		smallBatch := &stmt.StmtContext{RW: rw, WCat: wcat, Mem: eval.NewMemoryAccount(1500, nil)}
 		if err := stmt.ExecuteDDL(ctx, smallBatch, idxIR); err != nil {
 			t.Fatalf("multi-batch WorkMem backfill err = %v", err)
 		}
@@ -408,7 +409,7 @@ func TestFTSBackfillWorkMemAndDeleteFKOrderingAndBatchFlush(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		dmlTight := &stmt.StmtContext{RW: rw, WCat: wcat, Mem: exec.NewMemoryAccount(200, nil)}
+		dmlTight := &stmt.StmtContext{RW: rw, WCat: wcat, Mem: eval.NewMemoryAccount(200, nil)}
 		if _, _, err := stmt.ExecuteDML(ctx, dmlTight, updIR); !errors.Is(err, exec.ErrMemoryLimitExceeded) {
 			t.Fatalf("DML delta WorkMem err = %v, want ErrMemoryLimitExceeded", err)
 		}

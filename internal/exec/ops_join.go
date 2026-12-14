@@ -8,6 +8,7 @@ import (
 	"time"
 	"unsafe"
 
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
@@ -33,7 +34,7 @@ func validateJoinSide(side string) error {
 	}
 }
 
-func joinOutColumnTypes(leftTypes, rightTypes []ColumnType, side string) []ColumnType {
+func joinOutColumnTypes(leftTypes, rightTypes []eval.ColumnType, side string) []eval.ColumnType {
 	leftNull := side == ir.JoinRight || side == ir.JoinFull
 	rightNull := side == ir.JoinLeft || side == ir.JoinFull
 
@@ -41,9 +42,9 @@ func joinOutColumnTypes(leftTypes, rightTypes []ColumnType, side string) []Colum
 	if side != ir.JoinSemi && side != ir.JoinAnti {
 		outLen += len(rightTypes)
 	}
-	out := make([]ColumnType, outLen)
+	out := make([]eval.ColumnType, outLen)
 	for i, lt := range leftTypes {
-		ct := lt.clone()
+		ct := lt.Clone()
 		if leftNull {
 			ct.Nullable = true
 		}
@@ -51,7 +52,7 @@ func joinOutColumnTypes(leftTypes, rightTypes []ColumnType, side string) []Colum
 	}
 	if side != ir.JoinSemi && side != ir.JoinAnti {
 		for i, rt := range rightTypes {
-			ct := rt.clone()
+			ct := rt.Clone()
 			if rightNull {
 				ct.Nullable = true
 			}
@@ -70,9 +71,9 @@ func joinPRQLSchema(leftCols, rightCols []ir.Column, side string) []ir.Column {
 }
 
 type joinRowView struct {
-	leftChunk  *Chunk
+	leftChunk  *eval.Chunk
 	leftPhys   int
-	rightChunk *Chunk
+	rightChunk *eval.Chunk
 	rightPhys  int
 	leftCols   int
 	rightCols  int
@@ -96,23 +97,23 @@ func (v *joinRowView) Col(idx int) (record.Value, error) {
 	return v.rightChunk.Cols[idx-v.leftCols].GetValue(v.rightPhys), nil
 }
 
-func evalJoinResidual(ev *ExprEvaluator, rv *joinRowView, evalCtx *EvalContext) (bool, error) {
+func evalJoinResidual(ev *eval.ExprEvaluator, rv *joinRowView, evalCtx *eval.EvalContext) (bool, error) {
 	if ev == nil {
 		return true, nil
 	}
 	evalCtx.Row = rv
-	val, err := ev.evalRow(evalCtx)
+	val, err := ev.EvalRow(evalCtx)
 	if err != nil {
 		return false, err
 	}
-	tri, err := valToTriBool(val)
+	tri, err := eval.ValToTriBool(val)
 	if err != nil {
 		return false, err
 	}
 	return tri.IsTrue(), nil
 }
 
-func copyOrWidenCell(src *Vector, phys int, dst *Vector) error {
+func copyOrWidenCell(src *eval.Vector, phys int, dst *eval.Vector) error {
 	if src.ColumnType().Equal(dst.ColumnType()) {
 		return src.CopyRowTo(phys, dst)
 	}
@@ -126,10 +127,10 @@ func copyOrWidenCell(src *Vector, phys int, dst *Vector) error {
 }
 
 func appendJoinedRow(
-	outChunk *Chunk,
-	leftChunk *Chunk,
+	outChunk *eval.Chunk,
+	leftChunk *eval.Chunk,
 	leftPhys int,
-	rightChunk *Chunk,
+	rightChunk *eval.Chunk,
 	rightPhys int,
 	leftCols, rightCols int,
 	includeRight bool,
@@ -165,15 +166,15 @@ func appendJoinedRow(
 
 func evalKeyVectors(
 	ctx context.Context,
-	evals []*ExprEvaluator,
-	chunk *Chunk,
-	mem *MemoryAccount,
-	evalCtx *EvalContext,
-) ([]*Vector, int64, error) {
+	evals []*eval.ExprEvaluator,
+	chunk *eval.Chunk,
+	mem *eval.MemoryAccount,
+	evalCtx *eval.EvalContext,
+) ([]*eval.Vector, int64, error) {
 	if len(evals) == 0 {
 		return nil, 0, nil
 	}
-	vecs := make([]*Vector, len(evals))
+	vecs := make([]*eval.Vector, len(evals))
 	var alloc int64
 	for i, ev := range evals {
 		v, err := ev.EvalBatch(ctx, chunk, mem, evalCtx)
@@ -189,7 +190,7 @@ func evalKeyVectors(
 	return vecs, alloc, nil
 }
 
-func closeVectorSlice(vecs []*Vector) {
+func closeVectorSlice(vecs []*eval.Vector) {
 	for _, v := range vecs {
 		v.Close()
 	}
@@ -198,13 +199,13 @@ func closeVectorSlice(vecs []*Vector) {
 func materializeJoinSide(
 	ctx context.Context,
 	op Operator,
-	mem *MemoryAccount,
-	keyEvals []*ExprEvaluator,
-	evalCtx *EvalContext,
+	mem *eval.MemoryAccount,
+	keyEvals []*eval.ExprEvaluator,
+	evalCtx *eval.EvalContext,
 ) (
-	chunks []*Chunk,
-	keyVecs [][]*Vector,
-	colTypes []ColumnType,
+	chunks []*eval.Chunk,
+	keyVecs [][]*eval.Vector,
+	colTypes []eval.ColumnType,
 	colAllNull []bool,
 	totalRows int,
 	rowsIn int64,
@@ -236,7 +237,7 @@ func materializeJoinSide(
 			inChunk,
 			&colTypes,
 			&colAllNull,
-			func(col int, from, to ColumnType) error {
+			func(col int, from, to eval.ColumnType) error {
 				delta, mErr := migrateSortChunkColumn(chunks, col, from, to, mem)
 				allocBytes += delta
 				return mErr
@@ -246,7 +247,7 @@ func materializeJoinSide(
 			return nil, nil, nil, nil, 0, rowsIn, allocBytes, err
 		}
 
-		matChunk, cErr := NewChunk(colTypes, n, mem)
+		matChunk, cErr := eval.NewChunk(colTypes, n, mem)
 		if cErr != nil {
 			cleanup()
 			return nil, nil, nil, nil, 0, rowsIn, allocBytes, cErr
@@ -276,14 +277,14 @@ func materializeJoinSide(
 }
 
 func reconcileJoinOutChunk(
-	outChunk **Chunk,
-	leftTypes, rightTypes []ColumnType,
+	outChunk **eval.Chunk,
+	leftTypes, rightTypes []eval.ColumnType,
 	side string,
-	mem *MemoryAccount,
+	mem *eval.MemoryAccount,
 ) (int64, error) {
 	targetTypes := joinOutColumnTypes(leftTypes, rightTypes, side)
 	if *outChunk == nil {
-		ch, err := NewChunk(targetTypes, DefaultBatchSize, mem)
+		ch, err := eval.NewChunk(targetTypes, eval.DefaultBatchSize, mem)
 		if err != nil {
 			return 0, err
 		}
@@ -298,7 +299,7 @@ func reconcileJoinOutChunk(
 			continue
 		}
 		if cur.Len == 0 {
-			newVec, err := NewVector(target, DefaultBatchSize, mem)
+			newVec, err := eval.NewVector(target, eval.DefaultBatchSize, mem)
 			if err != nil {
 				return allocDelta, err
 			}
@@ -311,7 +312,7 @@ func reconcileJoinOutChunk(
 			}
 			continue
 		}
-		delta, err := migrateSortChunkColumn([]*Chunk{cur}, c, curType, target, mem)
+		delta, err := migrateSortChunkColumn([]*eval.Chunk{cur}, c, curType, target, mem)
 		allocDelta += delta
 		if err != nil {
 			return allocDelta, err
@@ -321,11 +322,11 @@ func reconcileJoinOutChunk(
 }
 
 func effectiveLeftRightTypes(
-	inChunk *Chunk,
-	colTypes *[]ColumnType,
+	inChunk *eval.Chunk,
+	colTypes *[]eval.ColumnType,
 	colAllNull *[]bool,
-	fallback []ColumnType,
-) ([]ColumnType, error) {
+	fallback []eval.ColumnType,
+) ([]eval.ColumnType, error) {
 	if inChunk != nil {
 		if err := reconcileChunkTypes(inChunk, colTypes, colAllNull, nil); err != nil {
 			return nil, err
@@ -343,7 +344,7 @@ func effectiveLeftRightTypes(
 // ---------------------------------------------------------------------------
 
 type compiledJoinKey struct {
-	eval   *ExprEvaluator
+	eval   *eval.ExprEvaluator
 	enumID int
 }
 
@@ -354,8 +355,8 @@ type compiledHashJoin struct {
 	buildLeft    bool
 	buildKeys    []compiledJoinKey
 	probeKeys    []compiledJoinKey
-	residualEval *ExprEvaluator
-	outSchema    []ColumnType
+	residualEval *eval.ExprEvaluator
+	outSchema    []eval.ColumnType
 	prqlCols     []ir.Column
 	joinedPRQL   []ir.Column
 	leftPRQL     []ir.Column
@@ -392,11 +393,11 @@ func compileHashJoinNode(n *plan.PhysicalHashJoin) (*compiledHashJoin, error) {
 	buildKeys := make([]compiledJoinKey, len(n.EquiKeys))
 	probeKeys := make([]compiledJoinKey, len(n.EquiKeys))
 	for i, kp := range n.EquiKeys {
-		lEv, err := NewExprEvaluator(kp.LeftExpr, leftTypes, leftPRQL)
+		lEv, err := eval.NewExprEvaluator(kp.LeftExpr, leftTypes, leftPRQL)
 		if err != nil {
 			return nil, err
 		}
-		rEv, err := NewExprEvaluator(kp.RightExpr, rightTypes, rightPRQL)
+		rEv, err := eval.NewExprEvaluator(kp.RightExpr, rightTypes, rightPRQL)
 		if err != nil {
 			return nil, err
 		}
@@ -422,9 +423,9 @@ func compileHashJoinNode(n *plan.PhysicalHashJoin) (*compiledHashJoin, error) {
 	joinedTypes := joinOutColumnTypes(leftTypes, rightTypes, ir.JoinInner)
 	joinedPRQL := joinPRQLSchema(leftPRQL, rightPRQL, ir.JoinInner)
 
-	var resEval *ExprEvaluator
+	var resEval *eval.ExprEvaluator
 	if n.Residual != nil {
-		resEval, err = NewExprEvaluator(n.Residual, joinedTypes, joinedPRQL)
+		resEval, err = eval.NewExprEvaluator(n.Residual, joinedTypes, joinedPRQL)
 		if err != nil {
 			return nil, err
 		}
@@ -451,10 +452,10 @@ func compileHashJoinNode(n *plan.PhysicalHashJoin) (*compiledHashJoin, error) {
 	}, nil
 }
 
-func (c *compiledHashJoin) schema() []ColumnType    { return c.outSchema }
-func (c *compiledHashJoin) prqlSchema() []ir.Column { return c.prqlCols }
+func (c *compiledHashJoin) schema() []eval.ColumnType { return c.outSchema }
+func (c *compiledHashJoin) prqlSchema() []ir.Column   { return c.prqlCols }
 
-func (c *compiledHashJoin) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledHashJoin) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	lOp, err := c.left.instantiate(env, params)
 	if err != nil {
 		return nil, err
@@ -464,8 +465,8 @@ func (c *compiledHashJoin) instantiate(env *execEnv, params Params) (Operator, e
 		_ = lOp.Close()
 		return nil, err
 	}
-	buildEvals := make([]*ExprEvaluator, len(c.buildKeys))
-	probeEvals := make([]*ExprEvaluator, len(c.probeKeys))
+	buildEvals := make([]*eval.ExprEvaluator, len(c.buildKeys))
+	probeEvals := make([]*eval.ExprEvaluator, len(c.probeKeys))
 	for i := range c.buildKeys {
 		buildEvals[i] = c.buildKeys[i].eval
 		probeEvals[i] = c.probeKeys[i].eval
@@ -497,13 +498,13 @@ type hashJoinOp struct {
 	leftClosed  bool
 	rightClosed bool
 
-	buildEvals []*ExprEvaluator
-	probeEvals []*ExprEvaluator
+	buildEvals []*eval.ExprEvaluator
+	probeEvals []*eval.ExprEvaluator
 
 	// Materialized build side & hash table (all reserved in o.mem).
-	buildChunks   []*Chunk
-	buildKeyVecs  [][]*Vector
-	buildColTypes []ColumnType
+	buildChunks   []*eval.Chunk
+	buildKeyVecs  [][]*eval.Vector
+	buildColTypes []eval.ColumnType
 	buildAllNull  []bool
 	entries       []hashJoinEntry
 	buckets       []int32
@@ -513,9 +514,9 @@ type hashJoinOp struct {
 	built         bool
 
 	// Streaming probe state.
-	probeChunk    *Chunk
-	probeKeyVecs  []*Vector
-	probeColTypes []ColumnType
+	probeChunk    *eval.Chunk
+	probeKeyVecs  []*eval.Vector
+	probeColTypes []eval.ColumnType
 	probeAllNull  []bool
 	probePos      int
 	probeEOF      bool
@@ -527,7 +528,7 @@ type hashJoinOp struct {
 	probeKeyNullBuf []bool
 
 	unmatchedPos int
-	outChunk     *Chunk
+	outChunk     *eval.Chunk
 	rv           joinRowView
 }
 
@@ -648,13 +649,13 @@ func nextPow2(n int) int {
 	return p
 }
 
-func hashCompositeRowKeys(keyVecs []*Vector, row int) (uint64, bool, error) {
+func hashCompositeRowKeys(keyVecs []*eval.Vector, row int) (uint64, bool, error) {
 	h := joinHashSeed
 	for _, kv := range keyVecs {
 		if kv.IsNull(row) {
 			return 0, true, nil
 		}
-		hv, err := hashVectorRow(h, kv, row)
+		hv, err := eval.HashVectorRow(h, kv, row)
 		if err != nil {
 			return 0, false, err
 		}
@@ -744,8 +745,8 @@ func (o *hashJoinOp) buildHashTable(ctx context.Context) error {
 	return nil
 }
 
-func (o *hashJoinOp) ensureOutChunkForProbe(probeChunk *Chunk) error {
-	var lTypes, rTypes []ColumnType
+func (o *hashJoinOp) ensureOutChunkForProbe(probeChunk *eval.Chunk) error {
+	var lTypes, rTypes []eval.ColumnType
 	if o.tmpl.buildLeft {
 		var err error
 		lTypes, err = effectiveLeftRightTypes(nil, &o.buildColTypes, &o.buildAllNull, o.tmpl.left.schema())
@@ -782,7 +783,7 @@ func (o *hashJoinOp) initProbeRow() error {
 			continue
 		}
 		o.probeKeyNullBuf[i] = false
-		hv, err := hashVectorRow(h, kv, o.probePos)
+		hv, err := eval.HashVectorRow(h, kv, o.probePos)
 		if err != nil {
 			return err
 		}
@@ -799,7 +800,7 @@ func (o *hashJoinOp) initProbeRow() error {
 	return nil
 }
 
-func (o *hashJoinOp) checkBuildEntryMatch(eIdx int32, evalCtx *EvalContext) (bool, error) {
+func (o *hashJoinOp) checkBuildEntryMatch(eIdx int32, evalCtx *eval.EvalContext) (bool, error) {
 	e := o.entries[eIdx]
 	if e.hash != o.curHash {
 		return false, nil
@@ -809,7 +810,7 @@ func (o *hashJoinOp) checkBuildEntryMatch(eIdx int32, evalCtx *EvalContext) (boo
 		if bk.IsNull(int(e.rowIdx)) || o.probeKeyNullBuf[i] {
 			return false, nil
 		}
-		eq, err := equal3VLVectorRows(
+		eq, err := eval.Equal3VLVectorRows(
 			o.probeKeyVecs[i],
 			o.probePos,
 			bk,
@@ -833,7 +834,7 @@ func (o *hashJoinOp) checkBuildEntryMatch(eIdx int32, evalCtx *EvalContext) (boo
 	return evalJoinResidual(o.tmpl.residualEval, &o.rv, evalCtx)
 }
 
-func (o *hashJoinOp) setJoinRowView(probeCh *Chunk, probePhys int, buildCh *Chunk, buildPhys int) {
+func (o *hashJoinOp) setJoinRowView(probeCh *eval.Chunk, probePhys int, buildCh *eval.Chunk, buildPhys int) {
 	if o.tmpl.buildLeft {
 		o.rv.leftChunk = buildCh
 		o.rv.leftPhys = buildPhys
@@ -849,7 +850,7 @@ func (o *hashJoinOp) setJoinRowView(probeCh *Chunk, probePhys int, buildCh *Chun
 	o.rv.rightCols = len(o.tmpl.right.schema())
 }
 
-func (o *hashJoinOp) emitPairRow(probeCh *Chunk, probePhys int, buildCh *Chunk, buildPhys int) error {
+func (o *hashJoinOp) emitPairRow(probeCh *eval.Chunk, probePhys int, buildCh *eval.Chunk, buildPhys int) error {
 	includeRight := o.tmpl.side != ir.JoinSemi && o.tmpl.side != ir.JoinAnti
 	lCols := len(o.tmpl.left.schema())
 	rCols := len(o.tmpl.right.schema())
@@ -859,7 +860,7 @@ func (o *hashJoinOp) emitPairRow(probeCh *Chunk, probePhys int, buildCh *Chunk, 
 	return appendJoinedRow(o.outChunk, probeCh, probePhys, buildCh, buildPhys, lCols, rCols, includeRight)
 }
 
-func (o *hashJoinOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *hashJoinOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -906,7 +907,7 @@ func (o *hashJoinOp) Next(ctx context.Context) (*Chunk, error) {
 		}
 		o.outChunk.Reset()
 		prevBytes := o.outChunk.EstimatedBytes()
-		for o.unmatchedPos < len(o.entries) && o.outChunk.Len < DefaultBatchSize {
+		for o.unmatchedPos < len(o.entries) && o.outChunk.Len < eval.DefaultBatchSize {
 			if !o.matchedBuild[o.unmatchedPos] {
 				e := o.entries[o.unmatchedPos]
 				if err := o.emitPairRow(nil, 0, o.buildChunks[e.batchIdx], int(e.rowIdx)); err != nil {
@@ -929,7 +930,7 @@ func (o *hashJoinOp) Next(ctx context.Context) (*Chunk, error) {
 	return nil, nil
 }
 
-func (o *hashJoinOp) pumpProbeBatch(ctx context.Context, probeEvalCtx, resEvalCtx *EvalContext) error {
+func (o *hashJoinOp) pumpProbeBatch(ctx context.Context, probeEvalCtx, resEvalCtx *eval.EvalContext) error {
 	for {
 		if o.probeChunk == nil || o.probePos >= o.probeChunk.LogicalLen() {
 			closeVectorSlice(o.probeKeyVecs)
@@ -1006,7 +1007,7 @@ func (o *hashJoinOp) pumpProbeBatch(ctx context.Context, probeEvalCtx, resEvalCt
 						return err
 					}
 					o.curEntry = next
-					if o.outChunk.Len >= DefaultBatchSize {
+					if o.outChunk.Len >= eval.DefaultBatchSize {
 						addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 						return nil
 					}
@@ -1024,7 +1025,7 @@ func (o *hashJoinOp) pumpProbeBatch(ctx context.Context, probeEvalCtx, resEvalCt
 			}
 			o.probePos++
 			o.curEntry = -2
-			if o.outChunk.Len >= DefaultBatchSize {
+			if o.outChunk.Len >= eval.DefaultBatchSize {
 				addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 				return nil
 			}
@@ -1046,13 +1047,13 @@ func (o *hashJoinOp) Close() error {
 	return firstErr
 }
 
-func (o *hashJoinOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *hashJoinOp) Children() []Operator { return []Operator{o.left, o.right} }
+func (o *hashJoinOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *hashJoinOp) Children() []Operator      { return []Operator{o.left, o.right} }
 func (o *hashJoinOp) Explain() ExplainNode {
 	return o.buildExplain("HashJoin", o.tmpl.explainStr, []Operator{o.left, o.right})
 }
 func (o *hashJoinOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *hashJoinOp) Rebind(params Params) error {
+func (o *hashJoinOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)
 	o.built = false
@@ -1080,10 +1081,10 @@ type compiledIndexNestedLoopJoin struct {
 	left         compiledNode
 	right        compiledNode
 	side         string
-	lookupEvals  []*ExprEvaluator
+	lookupEvals  []*eval.ExprEvaluator
 	paramOffset  int
-	residualEval *ExprEvaluator
-	outSchema    []ColumnType
+	residualEval *eval.ExprEvaluator
+	outSchema    []eval.ColumnType
 	prqlCols     []ir.Column
 	joinedPRQL   []ir.Column
 	leftPRQL     []ir.Column
@@ -1116,9 +1117,9 @@ func compileIndexNestedLoopJoinNode(
 	leftTypes, rightTypes := leftNode.schema(), rightNode.schema()
 	leftPRQL, rightPRQL := leftNode.prqlSchema(), rightNode.prqlSchema()
 
-	lookupEvals := make([]*ExprEvaluator, len(n.LookupKeys))
+	lookupEvals := make([]*eval.ExprEvaluator, len(n.LookupKeys))
 	for i, lk := range n.LookupKeys {
-		ev, err := NewExprEvaluator(lk, leftTypes, leftPRQL)
+		ev, err := eval.NewExprEvaluator(lk, leftTypes, leftPRQL)
 		if err != nil {
 			return nil, err
 		}
@@ -1128,9 +1129,9 @@ func compileIndexNestedLoopJoinNode(
 	joinedTypes := joinOutColumnTypes(leftTypes, rightTypes, ir.JoinInner)
 	joinedPRQL := joinPRQLSchema(leftPRQL, rightPRQL, ir.JoinInner)
 
-	var resEval *ExprEvaluator
+	var resEval *eval.ExprEvaluator
 	if n.Residual != nil {
-		resEval, err = NewExprEvaluator(n.Residual, joinedTypes, joinedPRQL)
+		resEval, err = eval.NewExprEvaluator(n.Residual, joinedTypes, joinedPRQL)
 		if err != nil {
 			return nil, err
 		}
@@ -1155,10 +1156,10 @@ func compileIndexNestedLoopJoinNode(
 	}, nil
 }
 
-func (c *compiledIndexNestedLoopJoin) schema() []ColumnType    { return c.outSchema }
-func (c *compiledIndexNestedLoopJoin) prqlSchema() []ir.Column { return c.prqlCols }
+func (c *compiledIndexNestedLoopJoin) schema() []eval.ColumnType { return c.outSchema }
+func (c *compiledIndexNestedLoopJoin) prqlSchema() []ir.Column   { return c.prqlCols }
 
-func (c *compiledIndexNestedLoopJoin) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledIndexNestedLoopJoin) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	lOp, err := c.left.instantiate(env, params)
 	if err != nil {
 		return nil, err
@@ -1169,7 +1170,7 @@ func (c *compiledIndexNestedLoopJoin) instantiate(env *execEnv, params Params) (
 		return nil, err
 	}
 	bufLen := max(len(params), c.paramOffset) + len(c.lookupEvals)
-	rightParams := make(Params, bufLen)
+	rightParams := make(eval.Params, bufLen)
 	copy(rightParams, params)
 	return &indexNestedLoopJoinOp{
 		opBase:      newOpBase(env, c.outSchema, params),
@@ -1190,23 +1191,23 @@ type indexNestedLoopJoinOp struct {
 	rightReset  probeResetter
 	leftClosed  bool
 	rightClosed bool
-	rightParams Params
+	rightParams eval.Params
 
-	leftChunk    *Chunk
-	leftVecs     []*Vector
-	leftColTypes []ColumnType
+	leftChunk    *eval.Chunk
+	leftVecs     []*eval.Vector
+	leftColTypes []eval.ColumnType
 	leftAllNull  []bool
 	leftPos      int
 	leftEOF      bool
 
 	probeActive   bool
 	probeMatched  bool
-	rightChunk    *Chunk
-	rightColTypes []ColumnType
+	rightChunk    *eval.Chunk
+	rightColTypes []eval.ColumnType
 	rightAllNull  []bool
 	rightPos      int
 
-	outChunk *Chunk
+	outChunk *eval.Chunk
 	rv       joinRowView
 }
 
@@ -1277,7 +1278,7 @@ func (o *indexNestedLoopJoinOp) Open(ctx context.Context) error {
 	return o.left.Open(ctx)
 }
 
-func (o *indexNestedLoopJoinOp) ensureOutChunk(lCh, rCh *Chunk) error {
+func (o *indexNestedLoopJoinOp) ensureOutChunk(lCh, rCh *eval.Chunk) error {
 	lTypes, err := effectiveLeftRightTypes(lCh, &o.leftColTypes, &o.leftAllNull, o.tmpl.left.schema())
 	if err != nil {
 		return err
@@ -1291,7 +1292,7 @@ func (o *indexNestedLoopJoinOp) ensureOutChunk(lCh, rCh *Chunk) error {
 	return err
 }
 
-func (o *indexNestedLoopJoinOp) emitINLJRow(lCh *Chunk, lPhys int, rCh *Chunk, rPhys int) error {
+func (o *indexNestedLoopJoinOp) emitINLJRow(lCh *eval.Chunk, lPhys int, rCh *eval.Chunk, rPhys int) error {
 	includeRight := o.tmpl.side != ir.JoinSemi && o.tmpl.side != ir.JoinAnti
 	lCols := len(o.tmpl.left.schema())
 	rCols := len(o.tmpl.right.schema())
@@ -1331,7 +1332,7 @@ func (o *indexNestedLoopJoinOp) openRightLookup(ctx context.Context) (hasNull bo
 	return false, nil
 }
 
-func (o *indexNestedLoopJoinOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *indexNestedLoopJoinOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -1392,7 +1393,7 @@ func (o *indexNestedLoopJoinOp) Next(ctx context.Context) (*Chunk, error) {
 			o.releaseStorage()
 			return nil, err
 		}
-		if o.outChunk != nil && o.outChunk.Len >= DefaultBatchSize {
+		if o.outChunk != nil && o.outChunk.Len >= eval.DefaultBatchSize {
 			o.stats.RowsOut += int64(o.outChunk.Len)
 			o.stats.ChunksOut++
 			return o.outChunk, nil
@@ -1408,7 +1409,7 @@ func (o *indexNestedLoopJoinOp) Next(ctx context.Context) (*Chunk, error) {
 	return nil, nil
 }
 
-func (o *indexNestedLoopJoinOp) pumpINLJLeftBatch(ctx context.Context, resEvalCtx *EvalContext) error {
+func (o *indexNestedLoopJoinOp) pumpINLJLeftBatch(ctx context.Context, resEvalCtx *eval.EvalContext) error {
 	lCols := len(o.tmpl.left.schema())
 	rCols := len(o.tmpl.right.schema())
 
@@ -1426,7 +1427,7 @@ func (o *indexNestedLoopJoinOp) pumpINLJLeftBatch(ctx context.Context, resEvalCt
 					}
 				}
 				o.leftPos++
-				if o.outChunk.Len >= DefaultBatchSize {
+				if o.outChunk.Len >= eval.DefaultBatchSize {
 					return nil
 				}
 				continue
@@ -1495,7 +1496,7 @@ func (o *indexNestedLoopJoinOp) pumpINLJLeftBatch(ctx context.Context, resEvalCt
 					if err := o.emitINLJRow(o.leftChunk, lPhys, o.rightChunk, rPhys); err != nil {
 						return err
 					}
-					if o.outChunk.Len >= DefaultBatchSize {
+					if o.outChunk.Len >= eval.DefaultBatchSize {
 						return nil
 					}
 				}
@@ -1505,7 +1506,7 @@ func (o *indexNestedLoopJoinOp) pumpINLJLeftBatch(ctx context.Context, resEvalCt
 			}
 		}
 
-		if o.outChunk.Len >= DefaultBatchSize {
+		if o.outChunk.Len >= eval.DefaultBatchSize {
 			return nil
 		}
 	}
@@ -1525,18 +1526,18 @@ func (o *indexNestedLoopJoinOp) Close() error {
 	return firstErr
 }
 
-func (o *indexNestedLoopJoinOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *indexNestedLoopJoinOp) Children() []Operator { return []Operator{o.left, o.right} }
+func (o *indexNestedLoopJoinOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *indexNestedLoopJoinOp) Children() []Operator      { return []Operator{o.left, o.right} }
 func (o *indexNestedLoopJoinOp) Explain() ExplainNode {
 	return o.buildExplain("IndexNestedLoopJoin", o.tmpl.explainStr, []Operator{o.left, o.right})
 }
 func (o *indexNestedLoopJoinOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *indexNestedLoopJoinOp) Rebind(params Params) error {
+func (o *indexNestedLoopJoinOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	_ = o.closeRight()
 	o.params = slices.Clone(params)
 	bufLen := max(len(params), o.tmpl.paramOffset) + len(o.tmpl.lookupEvals)
-	o.rightParams = make(Params, bufLen)
+	o.rightParams = make(eval.Params, bufLen)
 	copy(o.rightParams, params)
 	o.leftClosed = false
 	o.rightClosed = true
@@ -1555,8 +1556,8 @@ type compiledNestedLoopJoin struct {
 	left         compiledNode
 	right        compiledNode
 	side         string
-	residualEval *ExprEvaluator
-	outSchema    []ColumnType
+	residualEval *eval.ExprEvaluator
+	outSchema    []eval.ColumnType
 	prqlCols     []ir.Column
 	joinedPRQL   []ir.Column
 	explainStr   string
@@ -1583,9 +1584,9 @@ func compileNestedLoopJoinNode(n *plan.PhysicalNestedLoopJoin) (*compiledNestedL
 	joinedTypes := joinOutColumnTypes(leftTypes, rightTypes, ir.JoinInner)
 	joinedPRQL := joinPRQLSchema(leftPRQL, rightPRQL, ir.JoinInner)
 
-	var resEval *ExprEvaluator
+	var resEval *eval.ExprEvaluator
 	if n.Residual != nil {
-		resEval, err = NewExprEvaluator(n.Residual, joinedTypes, joinedPRQL)
+		resEval, err = eval.NewExprEvaluator(n.Residual, joinedTypes, joinedPRQL)
 		if err != nil {
 			return nil, err
 		}
@@ -1607,10 +1608,10 @@ func compileNestedLoopJoinNode(n *plan.PhysicalNestedLoopJoin) (*compiledNestedL
 	}, nil
 }
 
-func (c *compiledNestedLoopJoin) schema() []ColumnType    { return c.outSchema }
-func (c *compiledNestedLoopJoin) prqlSchema() []ir.Column { return c.prqlCols }
+func (c *compiledNestedLoopJoin) schema() []eval.ColumnType { return c.outSchema }
+func (c *compiledNestedLoopJoin) prqlSchema() []ir.Column   { return c.prqlCols }
 
-func (c *compiledNestedLoopJoin) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledNestedLoopJoin) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	lOp, err := c.left.instantiate(env, params)
 	if err != nil {
 		return nil, err
@@ -1636,16 +1637,16 @@ type nestedLoopJoinOp struct {
 	leftClosed  bool
 	rightClosed bool
 
-	rightChunks     []*Chunk
-	rightColTypes   []ColumnType
+	rightChunks     []*eval.Chunk
+	rightColTypes   []eval.ColumnType
 	rightAllNull    []bool
 	totalRight      int
 	matchedRight    []bool
 	matchedReserved int64
 	materialized    bool
 
-	leftChunk    *Chunk
-	leftColTypes []ColumnType
+	leftChunk    *eval.Chunk
+	leftColTypes []eval.ColumnType
 	leftAllNull  []bool
 	leftPos      int
 	leftEOF      bool
@@ -1657,7 +1658,7 @@ type nestedLoopJoinOp struct {
 	unmatchedPos int
 	unmBatch     int
 	unmRow       int
-	outChunk     *Chunk
+	outChunk     *eval.Chunk
 	rv           joinRowView
 }
 
@@ -1771,7 +1772,7 @@ func (o *nestedLoopJoinOp) materializeRight(ctx context.Context) error {
 	return nil
 }
 
-func (o *nestedLoopJoinOp) ensureOutChunk(lCh *Chunk) error {
+func (o *nestedLoopJoinOp) ensureOutChunk(lCh *eval.Chunk) error {
 	lTypes, err := effectiveLeftRightTypes(lCh, &o.leftColTypes, &o.leftAllNull, o.tmpl.left.schema())
 	if err != nil {
 		return err
@@ -1785,7 +1786,7 @@ func (o *nestedLoopJoinOp) ensureOutChunk(lCh *Chunk) error {
 	return err
 }
 
-func (o *nestedLoopJoinOp) emitNLJRow(lCh *Chunk, lPhys int, rCh *Chunk, rPhys int) error {
+func (o *nestedLoopJoinOp) emitNLJRow(lCh *eval.Chunk, lPhys int, rCh *eval.Chunk, rPhys int) error {
 	includeRight := o.tmpl.side != ir.JoinSemi && o.tmpl.side != ir.JoinAnti
 	lCols := len(o.tmpl.left.schema())
 	rCols := len(o.tmpl.right.schema())
@@ -1797,7 +1798,7 @@ func (o *nestedLoopJoinOp) emitNLJRow(lCh *Chunk, lPhys int, rCh *Chunk, rPhys i
 	return err
 }
 
-func (o *nestedLoopJoinOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *nestedLoopJoinOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -1837,9 +1838,9 @@ func (o *nestedLoopJoinOp) Next(ctx context.Context) (*Chunk, error) {
 			return nil, err
 		}
 		o.outChunk.Reset()
-		for o.unmBatch < len(o.rightChunks) && o.outChunk.Len < DefaultBatchSize {
+		for o.unmBatch < len(o.rightChunks) && o.outChunk.Len < eval.DefaultBatchSize {
 			ch := o.rightChunks[o.unmBatch]
-			for o.unmRow < ch.Len && o.outChunk.Len < DefaultBatchSize {
+			for o.unmRow < ch.Len && o.outChunk.Len < eval.DefaultBatchSize {
 				if !o.matchedRight[o.unmatchedPos] {
 					if err := o.emitNLJRow(nil, 0, ch, o.unmRow); err != nil {
 						o.releaseStorage()
@@ -1865,7 +1866,7 @@ func (o *nestedLoopJoinOp) Next(ctx context.Context) (*Chunk, error) {
 	return nil, nil
 }
 
-func (o *nestedLoopJoinOp) pumpNLJLeft(ctx context.Context, resEvalCtx *EvalContext) error {
+func (o *nestedLoopJoinOp) pumpNLJLeft(ctx context.Context, resEvalCtx *eval.EvalContext) error {
 	lCols := len(o.tmpl.left.schema())
 	rCols := len(o.tmpl.right.schema())
 
@@ -1937,7 +1938,7 @@ func (o *nestedLoopJoinOp) pumpNLJLeft(ctx context.Context, resEvalCtx *EvalCont
 						if err := o.emitNLJRow(o.leftChunk, lPhys, rCh, rRow); err != nil {
 							return err
 						}
-						if o.outChunk.Len >= DefaultBatchSize {
+						if o.outChunk.Len >= eval.DefaultBatchSize {
 							return nil
 						}
 					}
@@ -1965,7 +1966,7 @@ func (o *nestedLoopJoinOp) pumpNLJLeft(ctx context.Context, resEvalCtx *EvalCont
 			o.rRowIdx = 0
 			o.rGlobalIdx = 0
 			o.probeMatched = false
-			if o.outChunk.Len >= DefaultBatchSize {
+			if o.outChunk.Len >= eval.DefaultBatchSize {
 				return nil
 			}
 		}
@@ -1985,13 +1986,13 @@ func (o *nestedLoopJoinOp) Close() error {
 	return firstErr
 }
 
-func (o *nestedLoopJoinOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *nestedLoopJoinOp) Children() []Operator { return []Operator{o.left, o.right} }
+func (o *nestedLoopJoinOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *nestedLoopJoinOp) Children() []Operator      { return []Operator{o.left, o.right} }
 func (o *nestedLoopJoinOp) Explain() ExplainNode {
 	return o.buildExplain("NestedLoopJoin", o.tmpl.explainStr, []Operator{o.left, o.right})
 }
 func (o *nestedLoopJoinOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *nestedLoopJoinOp) Rebind(params Params) error {
+func (o *nestedLoopJoinOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)
 	o.leftClosed = false

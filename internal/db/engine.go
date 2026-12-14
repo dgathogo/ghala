@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/ftsindex"
 	"ghala.dev/internal/pager"
@@ -215,7 +216,7 @@ func validateAndNormalizeOptions(path string, opts Options, isReaderAt bool) (Op
 		return opts, err
 	}
 	if !opts.UnlimitedWorkMem && opts.WorkMemBytes == 0 {
-		opts.WorkMemBytes = exec.DefaultWorkMemBytes
+		opts.WorkMemBytes = eval.DefaultWorkMemBytes
 	}
 	if opts.MaxValueBytes == 0 {
 		opts.MaxValueBytes = record.DefaultMaxValueBytes
@@ -761,18 +762,18 @@ func sequenceWatermarkReader(
 	}
 }
 
-func (e *Engine) newMemoryAccount() *exec.MemoryAccount {
+func (e *Engine) newMemoryAccount() *eval.MemoryAccount {
 	if e.unlimitedWorkMem {
-		return exec.NewUnlimitedMemoryAccount(nil)
+		return eval.NewUnlimitedMemoryAccount(nil)
 	}
-	return exec.NewMemoryAccount(e.workMemBytes, nil)
+	return eval.NewMemoryAccount(e.workMemBytes, nil)
 }
 
 func (e *Engine) newExecContext(
 	txReader pager.PageReader,
 	cat *catalog.Catalog,
 	wcat *catalog.WriteCatalog,
-	params exec.Params,
+	params eval.Params,
 ) *exec.ExecContext {
 	var ftsCache *ftsindex.SegmentCache
 	var selfReaderID uint64
@@ -804,7 +805,7 @@ func (e *Engine) newExecContext(
 func (e *Engine) newStmtContext(
 	rw pager.PageReadWriter,
 	wcat *catalog.WriteCatalog,
-	params exec.Params,
+	params eval.Params,
 ) *stmt.StmtContext {
 	vt := NewProvider(ProviderConfig{
 		ReadSequence:        sequenceWatermarkReader(rw, wcat),

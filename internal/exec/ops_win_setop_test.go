@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
@@ -511,7 +512,7 @@ func TestExecSetOp_AppendAndByNameStreaming(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CompileQuery: %v", err)
 	}
-	tightMem := exec.NewMemoryAccount(128<<10, nil)
+	tightMem := eval.NewMemoryAccount(128<<10, nil)
 	rows, _ := runPipeline(t, pStream, db.cat, pr, &exec.ExecContext{Mem: tightMem})
 	if len(rows) != 3000 {
 		t.Fatalf("got %d rows, want 3000", len(rows))
@@ -691,7 +692,7 @@ func TestExecWinSetOp_WorkMemCloseRebindAndRace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Build(%q): %v", q, err)
 		}
-		mem := exec.NewMemoryAccount(8192, nil)
+		mem := eval.NewMemoryAccount(8192, nil)
 		op, err := cp.NewExecution(&exec.ExecContext{PageReader: pr, Catalog: db.cat, Mem: mem})
 		if err != nil {
 			t.Fatalf("NewExecution(%q): %v", q, err)
@@ -705,7 +706,7 @@ func TestExecWinSetOp_WorkMemCloseRebindAndRace(t *testing.T) {
 				break
 			}
 		}
-		if !errors.Is(err, exec.ErrMemoryLimitExceeded) {
+		if !errors.Is(err, eval.ErrMemoryLimitExceeded) {
 			t.Fatalf("%q: Next err = %v, want ErrMemoryLimitExceeded", q, err)
 		}
 		if err := op.Close(); err != nil {
@@ -734,12 +735,12 @@ func TestExecWinSetOp_WorkMemCloseRebindAndRace(t *testing.T) {
 	}
 
 	// Rebind test.
-	memR := exec.NewMemoryAccount(4<<20, nil)
+	memR := eval.NewMemoryAccount(4<<20, nil)
 	opR, err := cpP.NewExecution(&exec.ExecContext{
 		PageReader: pr,
 		Catalog:    db.cat,
 		Mem:        memR,
-		Params:     exec.Params{record.IntValue(10)},
+		Params:     eval.Params{record.IntValue(10)},
 	})
 	if err != nil {
 		t.Fatalf("NewExecution rebind: %v", err)
@@ -748,7 +749,7 @@ func TestExecWinSetOp_WorkMemCloseRebindAndRace(t *testing.T) {
 	if len(rows1) != 10 {
 		t.Fatalf("run 1 rows = %d, want 10", len(rows1))
 	}
-	if err := opR.Rebind(exec.Params{record.IntValue(25)}); err != nil {
+	if err := opR.Rebind(eval.Params{record.IntValue(25)}); err != nil {
 		t.Fatalf("Rebind: %v", err)
 	}
 	rows2 := collectAllRows(t, opR)
@@ -772,12 +773,12 @@ func TestExecWinSetOp_WorkMemCloseRebindAndRace(t *testing.T) {
 				return
 			}
 			defer func() { _ = rtx.Close() }()
-			mem := exec.NewMemoryAccount(4<<20, nil)
+			mem := eval.NewMemoryAccount(4<<20, nil)
 			op, err := cpP.NewExecution(&exec.ExecContext{
 				PageReader: rtx,
 				Catalog:    db.cat,
 				Mem:        mem,
-				Params:     exec.Params{record.IntValue(limit)},
+				Params:     eval.Params{record.IntValue(limit)},
 			})
 			if err != nil {
 				errs <- err
@@ -842,7 +843,7 @@ func TestExecWinSetOp_WorkMemCloseRebindAndRace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Build(%q): %v", q, err)
 		}
-		mem := exec.NewMemoryAccount(16<<20, nil)
+		mem := eval.NewMemoryAccount(16<<20, nil)
 		op, err := cp.NewExecution(&exec.ExecContext{PageReader: prBig, Catalog: dbBig.cat, Mem: mem})
 		if err != nil {
 			t.Fatalf("NewExecution(%q): %v", q, err)
@@ -900,7 +901,7 @@ func TestExecWinSetOp_WorkMemCloseRebindAndRace(t *testing.T) {
 		op, err := cp.NewExecution(&exec.ExecContext{
 			PageReader: prBig,
 			Catalog:    dbBig.cat,
-			Params:     exec.Params{record.IntValue(8)},
+			Params:     eval.Params{record.IntValue(8)},
 		})
 		if err != nil {
 			t.Fatalf("NewExecution(%s): %v", opName, err)
@@ -909,7 +910,7 @@ func TestExecWinSetOp_WorkMemCloseRebindAndRace(t *testing.T) {
 			t.Fatalf("%s Children() = %d, want 2", opName, len(op.Children()))
 		}
 		r1 := collectAllRows(t, op)
-		if err := op.Rebind(exec.Params{record.IntValue(3)}); err != nil {
+		if err := op.Rebind(eval.Params{record.IntValue(3)}); err != nil {
 			t.Fatalf("Rebind(%s): %v", opName, err)
 		}
 		r2 := collectAllRows(t, op)

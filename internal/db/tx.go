@@ -13,6 +13,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
@@ -1479,7 +1480,7 @@ func (e *Engine) wrapDMLResult(
 		if qt != nil {
 			activeDur = max(e.now().Sub(qt.start)-qt.activeDur, 0)
 		}
-		var mem *exec.MemoryAccount
+		var mem *eval.MemoryAccount
 		if sctx != nil {
 			mem = sctx.Mem
 		}

@@ -7,6 +7,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
@@ -219,7 +220,7 @@ func TestExec_CountStarFastPath(t *testing.T) {
 	// 4. Non-identity PostExprs + Rebind with changed parameter.
 	cpPost, _ := compileAndBuild(t, dbIdx.cat, `from items | aggregate { a = count, b = count * 2 + $1 }`)
 	opPost, err := cpPost.NewExecution(&exec.ExecContext{
-		PageReader: rtx, Catalog: dbIdx.cat, Params: exec.Params{record.IntValue(7)},
+		PageReader: rtx, Catalog: dbIdx.cat, Params: eval.Params{record.IntValue(7)},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +229,7 @@ func TestExec_CountStarFastPath(t *testing.T) {
 	if len(r1) != 1 || r1[0][0].Int64() != n || r1[0][1].Int64() != n*2+7 {
 		t.Fatalf("post expr r1 = %v", r1)
 	}
-	if err := opPost.Rebind(exec.Params{record.IntValue(100)}); err != nil {
+	if err := opPost.Rebind(eval.Params{record.IntValue(100)}); err != nil {
 		t.Fatal(err)
 	}
 	r2 := collectAllRows(t, opPost)

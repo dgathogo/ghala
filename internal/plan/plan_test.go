@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/catalog"
-	"ghala.dev/internal/exec"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
@@ -21,7 +21,7 @@ import (
 type execFolder struct{}
 
 func (execFolder) FoldConst(expr ir.Expr) (record.Value, bool, error) {
-	return exec.FoldConstant(expr)
+	return eval.FoldConstant(expr)
 }
 
 func buildTestCatalog(t *testing.T) *catalog.Catalog {
@@ -1013,7 +1013,7 @@ func TestOptimizeQuery_RegressionGuards(t *testing.T) {
 				if _, err := ir.FormatExpr(proj.Exprs[0]); err != nil {
 					t.Fatalf("%s FormatExpr(%#v): %v", tc.name, proj.Exprs[0], err)
 				}
-				if _, err := exec.EvalScalar(proj.Exprs[0], nil); err != nil {
+				if _, err := eval.EvalScalar(proj.Exprs[0], nil); err != nil {
 					t.Fatalf("%s EvalScalar(%#v): %v", tc.name, proj.Exprs[0], err)
 				}
 			}
@@ -1234,7 +1234,7 @@ func TestOptimizeQuery_RegressionGuards(t *testing.T) {
 				if _, err := ir.FormatExpr(proj.Exprs[0]); err != nil {
 					t.Fatalf("%s FormatExpr(%#v): %v", tc.name, proj.Exprs[0], err)
 				}
-				if _, err := exec.EvalScalar(proj.Exprs[0], nil); err != nil {
+				if _, err := eval.EvalScalar(proj.Exprs[0], nil); err != nil {
 					t.Fatalf("%s EvalScalar(%#v): %v", tc.name, proj.Exprs[0], err)
 				}
 			}

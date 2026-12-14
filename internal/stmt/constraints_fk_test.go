@@ -10,6 +10,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/ftsindex"
 	"ghala.dev/internal/pager"
@@ -621,7 +622,7 @@ func TestForeignKeyCascadeWorkMemPinSafetyAndMVCCRace(t *testing.T) {
 	h.execScript(b2.String())
 
 	// Tight WorkMem cap on large child FK cascade spooling MUST fail with ErrMemoryLimitExceeded and roll back!
-	tightMem := exec.NewMemoryAccount(128, nil)
+	tightMem := eval.NewMemoryAccount(128, nil)
 	h.execExpectErr(
 		t,
 		`from wm_p | filter id == 1 | delete`,

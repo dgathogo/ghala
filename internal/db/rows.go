@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/jsonb"
 	"ghala.dev/internal/prql/ir"
@@ -33,15 +34,15 @@ type Rows struct {
 	op       exec.Operator
 	onClose  func() error
 	colNames []string
-	colTypes []exec.ColumnType
+	colTypes []eval.ColumnType
 	prqlCols []ir.Column
 
-	curChunk    *exec.Chunk
+	curChunk    *eval.Chunk
 	rowIdx      int
 	rowBuf      []record.Value
 	rowBufValid bool
 
-	matChunks []*exec.Chunk
+	matChunks []*eval.Chunk
 	matIdx    int
 	isMat     bool
 
@@ -74,7 +75,7 @@ type rowsTraceState struct {
 	rowsCount    int64
 	pagesRead    int64
 	peakMem      int64
-	mem          *exec.MemoryAccount
+	mem          *eval.MemoryAccount
 	cacheHit     bool
 	doneOnce     atomic.Bool
 }
@@ -83,7 +84,7 @@ func newStreamingRows(
 	ctx context.Context,
 	op exec.Operator,
 	colNames []string,
-	colTypes []exec.ColumnType,
+	colTypes []eval.ColumnType,
 	prqlCols []ir.Column,
 	onClose func() error,
 ) (*Rows, error) {
@@ -115,9 +116,9 @@ func newStreamingRows(
 
 func newMaterializedRows(
 	colNames []string,
-	colTypes []exec.ColumnType,
+	colTypes []eval.ColumnType,
 	prqlCols []ir.Column,
-	chunks []*exec.Chunk,
+	chunks []*eval.Chunk,
 ) *Rows {
 	return &Rows{
 		colNames:  slices.Clone(colNames),
@@ -132,8 +133,8 @@ func newMaterializedRows(
 
 func newExplainRows(planText string) (*Rows, error) {
 	col := ir.Column{Name: "plan", Type: ir.TypeText}
-	colTypes := []exec.ColumnType{{Type: record.TypeText, Nullable: false}}
-	ch, err := exec.NewChunk(colTypes, 1, nil)
+	colTypes := []eval.ColumnType{{Type: record.TypeText, Nullable: false}}
+	ch, err := eval.NewChunk(colTypes, 1, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +146,7 @@ func newExplainRows(planText string) (*Rows, error) {
 		[]string{"plan"},
 		colTypes,
 		[]ir.Column{col},
-		[]*exec.Chunk{ch},
+		[]*eval.Chunk{ch},
 	), nil
 }
 
@@ -153,7 +154,7 @@ func newEmptyRows() *Rows {
 	return newMaterializedRows(nil, nil, nil, nil)
 }
 
-func closeChunks(chunks []*exec.Chunk) {
+func closeChunks(chunks []*eval.Chunk) {
 	for _, ch := range chunks {
 		if ch != nil {
 			ch.Close()
@@ -165,7 +166,7 @@ func materializeAndCloseOperatorWithStats(
 	ctx context.Context,
 	op exec.Operator,
 	collectStats, keepChunks bool,
-) ([]*exec.Chunk, int64, error) {
+) ([]*eval.Chunk, int64, error) {
 	if op == nil {
 		return nil, 0, nil
 	}
@@ -176,8 +177,8 @@ func materializeAndCloseOperatorWithStats(
 	if err := op.Open(ctx); err != nil {
 		return nil, 0, err
 	}
-	var chunks []*exec.Chunk
-	var chunkSchema []exec.ColumnType
+	var chunks []*eval.Chunk
+	var chunkSchema []eval.ColumnType
 	for {
 		ch, err := op.Next(ctx)
 		if err != nil {
@@ -195,12 +196,12 @@ func materializeAndCloseOperatorWithStats(
 			continue
 		}
 		if chunkSchema == nil {
-			chunkSchema = make([]exec.ColumnType, len(ch.Cols))
+			chunkSchema = make([]eval.ColumnType, len(ch.Cols))
 			for i, col := range ch.Cols {
 				chunkSchema[i] = col.ColumnType()
 			}
 		}
-		dst, err := exec.NewChunk(chunkSchema, n, nil)
+		dst, err := eval.NewChunk(chunkSchema, n, nil)
 		if err != nil {
 			closeChunks(chunks)
 			return nil, 0, err
@@ -232,7 +233,7 @@ func (r *Rows) Columns() []string {
 }
 
 // ColumnTypes returns a copy of the physical execution column types.
-func (r *Rows) ColumnTypes() []exec.ColumnType {
+func (r *Rows) ColumnTypes() []eval.ColumnType {
 	if r == nil || len(r.colTypes) == 0 {
 		return nil
 	}
@@ -265,7 +266,7 @@ func (r *Rows) ColumnNamesRef() []string {
 
 // CurrentChunkRow returns the backing chunk and physical row index for the active row,
 // or false if no chunk row is active.
-func (r *Rows) CurrentChunkRow() (*exec.Chunk, int, bool) {
+func (r *Rows) CurrentChunkRow() (*eval.Chunk, int, bool) {
 	if r == nil || !r.hasRow || r.curChunk == nil {
 		return nil, 0, false
 	}
@@ -311,7 +312,7 @@ func (r *Rows) ScanDriverRow(dst []driver.Value) error {
 	return nil
 }
 
-func vectorRowToDriverValue(vec *exec.Vector, phys int) (driver.Value, error) {
+func vectorRowToDriverValue(vec *eval.Vector, phys int) (driver.Value, error) {
 	if vec.IsNull(phys) {
 		return nil, nil
 	}
@@ -485,7 +486,7 @@ func (r *Rows) Next() bool {
 
 	for {
 		var (
-			ch  *exec.Chunk
+			ch  *eval.Chunk
 			err error
 		)
 		if tr := r.trace; tr != nil {
@@ -517,7 +518,7 @@ func (r *Rows) Next() bool {
 	}
 }
 
-func (r *Rows) activateChunk(ch *exec.Chunk) bool {
+func (r *Rows) activateChunk(ch *eval.Chunk) bool {
 	if len(ch.Cols) != len(r.rowBuf) {
 		r.err = NormalizeError(fmt.Errorf(
 			"%w: got %d destination slots, want %d columns",
@@ -598,7 +599,7 @@ func (r *Rows) Scan(dest ...any) error {
 	return nil
 }
 
-func scanVectorInto(vec *exec.Vector, phys int, dest any) error {
+func scanVectorInto(vec *eval.Vector, phys int, dest any) error {
 	if dest == nil {
 		return fmt.Errorf("%w: nil Scan destination", ErrInvalidArgument)
 	}
@@ -727,7 +728,7 @@ func scanVectorInto(vec *exec.Vector, phys int, dest any) error {
 	return setReflectValueVec(elem, vec, phys)
 }
 
-func scanBytesVecInto(vec *exec.Vector, phys int, dst *[]byte) error {
+func scanBytesVecInto(vec *eval.Vector, phys int, dst *[]byte) error {
 	if vec.IsNull(phys) {
 		*dst = nil
 		return nil
@@ -758,7 +759,7 @@ func scanBytesVecInto(vec *exec.Vector, phys int, dst *[]byte) error {
 	}
 }
 
-func extractBoolVec(vec *exec.Vector, phys int) (bool, error) {
+func extractBoolVec(vec *eval.Vector, phys int) (bool, error) {
 	if vec.IsNull(phys) {
 		return false, errors.New("cannot scan NULL into bool")
 	}
@@ -768,7 +769,7 @@ func extractBoolVec(vec *exec.Vector, phys int) (bool, error) {
 	return vec.Bools()[phys], nil
 }
 
-func extractInt64Vec(vec *exec.Vector, phys int) (int64, error) {
+func extractInt64Vec(vec *eval.Vector, phys int) (int64, error) {
 	if vec.IsNull(phys) {
 		return 0, errors.New("cannot scan NULL into int")
 	}
@@ -782,7 +783,7 @@ func extractInt64Vec(vec *exec.Vector, phys int) (int64, error) {
 	}
 }
 
-func extractFloat64Vec(vec *exec.Vector, phys int) (float64, error) {
+func extractFloat64Vec(vec *eval.Vector, phys int) (float64, error) {
 	if vec.IsNull(phys) {
 		return 0, errors.New("cannot scan NULL into float")
 	}
@@ -796,7 +797,7 @@ func extractFloat64Vec(vec *exec.Vector, phys int) (float64, error) {
 	}
 }
 
-func extractStringVec(vec *exec.Vector, phys int) (string, error) {
+func extractStringVec(vec *eval.Vector, phys int) (string, error) {
 	if vec.IsNull(phys) {
 		return "", errors.New("cannot scan NULL into string")
 	}
@@ -816,7 +817,7 @@ func extractStringVec(vec *exec.Vector, phys int) (string, error) {
 	}
 }
 
-func extractTimeVec(vec *exec.Vector, phys int) (time.Time, error) {
+func extractTimeVec(vec *eval.Vector, phys int) (time.Time, error) {
 	if vec.IsNull(phys) {
 		return time.Time{}, errors.New("cannot scan NULL into time.Time")
 	}
@@ -830,7 +831,7 @@ func extractTimeVec(vec *exec.Vector, phys int) (time.Time, error) {
 	}
 }
 
-func extractDurationVec(vec *exec.Vector, phys int) (time.Duration, error) {
+func extractDurationVec(vec *eval.Vector, phys int) (time.Duration, error) {
 	if vec.IsNull(phys) {
 		return 0, errors.New("cannot scan NULL into time.Duration")
 	}
@@ -840,7 +841,7 @@ func extractDurationVec(vec *exec.Vector, phys int) (time.Duration, error) {
 	return time.Duration(vec.Ints()[phys]), nil
 }
 
-func extractUUIDVec(vec *exec.Vector, phys int) ([16]byte, error) {
+func extractUUIDVec(vec *eval.Vector, phys int) ([16]byte, error) {
 	if vec.IsNull(phys) {
 		return [16]byte{}, errors.New("cannot scan NULL into [16]byte")
 	}
@@ -856,7 +857,7 @@ func extractUUIDVec(vec *exec.Vector, phys int) ([16]byte, error) {
 	return u, nil
 }
 
-func vectorValueToAny(vec *exec.Vector, phys int) (any, error) {
+func vectorValueToAny(vec *eval.Vector, phys int) (any, error) {
 	if vec.IsNull(phys) {
 		return nil, nil
 	}

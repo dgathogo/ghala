@@ -12,6 +12,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/jsonb"
 	"ghala.dev/internal/page"
@@ -274,7 +275,7 @@ func runAllStartsWithOracle(t *testing.T, db *testDB, prefix string, descSort bo
 		}
 		var out []string
 		err = db.pager.View(t.Context(), func(rtx *pager.ReadTx) error {
-			mem := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
+			mem := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 			op, err := cp.NewExecution(&exec.ExecContext{PageReader: rtx, Catalog: cat, Mem: mem})
 			if err != nil {
 				return err
@@ -360,12 +361,12 @@ func TestStartsWith_ExecOracle(t *testing.T) {
 	for _, pVal := range []string{"Station 1", "a\x7f", "NoSuchPrefix"} {
 		var gotIDs []string
 		err := db.pager.View(t.Context(), func(rtx *pager.ReadTx) error {
-			mem := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
+			mem := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 			op, err := cp.NewExecution(&exec.ExecContext{
 				PageReader: rtx,
 				Catalog:    db.cat,
 				Mem:        mem,
-				Params:     exec.Params{record.TextValue(pVal)},
+				Params:     eval.Params{record.TextValue(pVal)},
 			})
 			if err != nil {
 				return err
@@ -404,18 +405,18 @@ func makeInCall(items []ir.Expr, needle ir.Expr) *ir.Call {
 func evalScalarAndBatchSingleRow(
 	t *testing.T,
 	expr ir.Expr,
-	colType exec.ColumnType,
+	colType eval.ColumnType,
 	val record.Value,
 	allNull bool,
 ) (record.Value, error) {
 	t.Helper()
-	ev, err := exec.NewExprEvaluator(expr, []exec.ColumnType{colType}, nil)
+	ev, err := eval.NewExprEvaluator(expr, []eval.ColumnType{colType}, nil)
 	if err != nil {
 		return record.Value{}, err
 	}
-	scVal, scErr := ev.EvalRow(&exec.EvalContext{Row: exec.SliceRowView{val}})
+	scVal, scErr := ev.EvalRow(&eval.EvalContext{Row: eval.SliceRowView{val}})
 
-	ch, err := exec.NewChunk([]exec.ColumnType{colType}, 2, nil)
+	ch, err := eval.NewChunk([]eval.ColumnType{colType}, 2, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +473,7 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 		e := makeInCall(nil, colInt)
 		for _, v := range []record.Value{record.NullValue(), record.IntValue(5)} {
 			got, err := evalScalarAndBatchSingleRow(
-				t, e, exec.ColumnType{Type: record.TypeInt, Nullable: true}, v, v.IsNull(),
+				t, e, eval.ColumnType{Type: record.TypeInt, Nullable: true}, v, v.IsNull(),
 			)
 			if err != nil || got.Type() != record.TypeBool || got.Bool() {
 				t.Fatalf("v=%v: got (%v, %v), want false", v, got, err)
@@ -481,7 +482,7 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 		got, err := evalScalarAndBatchSingleRow(
 			t,
 			makeInCall(nil, colText),
-			exec.ColumnType{Type: record.TypeText, Nullable: true},
+			eval.ColumnType{Type: record.TypeText, Nullable: true},
 			record.TextValue("abc"),
 			false,
 		)
@@ -498,7 +499,7 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 		got, err := evalScalarAndBatchSingleRow(
 			t,
 			makeInCall(items, colText),
-			exec.ColumnType{Type: record.TypeText, Nullable: true},
+			eval.ColumnType{Type: record.TypeText, Nullable: true},
 			record.TextValue("abc"),
 			false,
 		)
@@ -514,7 +515,7 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 			&ir.Literal{Type: ir.TypeText, Value: "DE"},
 		}
 		expr := makeInCall(items, colText)
-		ct := exec.ColumnType{Type: record.TypeText, Nullable: true}
+		ct := eval.ColumnType{Type: record.TypeText, Nullable: true}
 
 		hit, err := evalScalarAndBatchSingleRow(t, expr, ct, record.TextValue("US"), false)
 		if err != nil || hit.IsNull() || !hit.Bool() {
@@ -542,10 +543,10 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 		}
 		eInt := makeInCall(items, colInt)
 		eFlt := makeInCall(items, colFloat)
-		ctI := exec.ColumnType{Type: record.TypeInt, Nullable: true}
-		ctF := exec.ColumnType{Type: record.TypeFloat, Nullable: true}
+		ctI := eval.ColumnType{Type: record.TypeInt, Nullable: true}
+		ctF := eval.ColumnType{Type: record.TypeFloat, Nullable: true}
 
-		check := func(expr ir.Expr, ct exec.ColumnType, v record.Value, want bool) {
+		check := func(expr ir.Expr, ct eval.ColumnType, v record.Value, want bool) {
 			t.Helper()
 			got, err := evalScalarAndBatchSingleRow(t, expr, ct, v, false)
 			if err != nil || got.IsNull() || got.Bool() != want {
@@ -582,14 +583,14 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 
 		if _, err := evalScalarAndBatchSingleRow(
 			t, makeInCall(items, colText),
-			exec.ColumnType{Type: record.TypeText, Nullable: true},
+			eval.ColumnType{Type: record.TypeText, Nullable: true},
 			record.TextValue("1"), false,
 		); !errors.Is(err, record.ErrTypeMismatch) {
 			t.Fatalf("text in numeric err = %v, want ErrTypeMismatch", err)
 		}
 		gotAllNull, err := evalScalarAndBatchSingleRow(
 			t, makeInCall(items, colText),
-			exec.ColumnType{Type: record.TypeText, Nullable: true},
+			eval.ColumnType{Type: record.TypeText, Nullable: true},
 			record.NullValue(), true,
 		)
 		if err != nil || !gotAllNull.IsNull() {
@@ -602,7 +603,7 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 			&ir.EnumRef{EnumID: 1, Value: 5, Type: ir.TypeEnum},
 			&ir.EnumRef{EnumID: 1, Value: 8, Type: ir.TypeEnum},
 		}, colEnum1)
-		ctEnum := exec.ColumnType{Type: record.TypeEnum, Nullable: true}
+		ctEnum := eval.ColumnType{Type: record.TypeEnum, Nullable: true}
 		sameHit, err := evalScalarAndBatchSingleRow(t, sameEnum, ctEnum, record.EnumValue(5), false)
 		if err != nil || !sameHit.Bool() {
 			t.Fatalf("same enum hit = (%v, %v)", sameHit, err)
@@ -646,7 +647,7 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 			&ir.Literal{Type: ir.TypeInt, Value: int64(1)},
 			&ir.Literal{Type: ir.TypeText, Value: "bad"},
 		}, colInt)
-		ctInt := exec.ColumnType{Type: record.TypeInt, Nullable: true}
+		ctInt := eval.ColumnType{Type: record.TypeInt, Nullable: true}
 		hit, err := evalScalarAndBatchSingleRow(t, hetero, ctInt, record.IntValue(1), false)
 		if err != nil || !hit.Bool() {
 			t.Fatalf("hetero short-circuit hit = (%v, %v)", hit, err)
@@ -673,7 +674,7 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 			t.Fatalf("fault short-circuit hit = (%v, %v)", hit2, err)
 		}
 		if _, err := evalScalarAndBatchSingleRow(t, faultItem, ctInt, record.IntValue(2), false); !errors.Is(
-			err, exec.ErrDivisionByZero,
+			err, eval.ErrDivisionByZero,
 		) {
 			t.Fatalf("fault miss err = %v, want ErrDivisionByZero", err)
 		}
@@ -682,9 +683,9 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 			&ir.Literal{Type: ir.TypeInt, Value: int64(1)},
 			&ir.Param{Index: 1, Type: ir.TypeInt},
 		}, colInt)
-		res, err := exec.EvalScalar(
+		res, err := eval.EvalScalar(
 			paramItem,
-			&exec.EvalContext{Row: exec.SliceRowView{record.IntValue(9)}, Params: exec.Params{record.IntValue(9)}},
+			&eval.EvalContext{Row: eval.SliceRowView{record.IntValue(9)}, Params: eval.Params{record.IntValue(9)}},
 		)
 		if err != nil || !res.Bool() {
 			t.Fatalf("param item match = (%v, %v)", res, err)
@@ -701,7 +702,7 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := exec.EvalScalar(toastExpr, &exec.EvalContext{Row: exec.SliceRowView{tv}}); !errors.Is(
+		if _, err := eval.EvalScalar(toastExpr, &eval.EvalContext{Row: eval.SliceRowView{tv}}); !errors.Is(
 			err, record.ErrInvalidArgument,
 		) {
 			t.Fatalf("toast needle err = %v, want ErrInvalidArgument", err)
@@ -716,7 +717,7 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 			},
 			&ir.Call{Func: "std.text.lower", Args: []ir.CallArg{{Value: colText}}, Type: ir.TypeText},
 		)
-		ctText := exec.ColumnType{Type: record.TypeText, Nullable: true}
+		ctText := eval.ColumnType{Type: record.TypeText, Nullable: true}
 		gotHit, err := evalScalarAndBatchSingleRow(t, subExpr, ctText, record.TextValue("US"), false)
 		if err != nil || !gotHit.Bool() {
 			t.Fatalf("sub-expr hit = (%v, %v)", gotHit, err)
@@ -727,19 +728,19 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 		}
 
 		// Empty selection (n == 0) returns 0-row vector even with invalid column index.
-		ctInt := exec.ColumnType{Type: record.TypeInt, Nullable: true}
-		evEmptySel, err := exec.NewExprEvaluator(
+		ctInt := eval.ColumnType{Type: record.TypeInt, Nullable: true}
+		evEmptySel, err := eval.NewExprEvaluator(
 			makeInCall(
 				[]ir.Expr{&ir.Literal{Type: ir.TypeInt, Value: int64(1)}},
 				&ir.ColumnRef{Index: 99, Type: ir.TypeInt},
 			),
-			[]exec.ColumnType{ctInt},
+			[]eval.ColumnType{ctInt},
 			nil,
 		)
 		if err != nil {
 			t.Fatal(err)
 		}
-		emptyCh, err := exec.NewChunk([]exec.ColumnType{ctInt}, 1, nil)
+		emptyCh, err := eval.NewChunk([]eval.ColumnType{ctInt}, 1, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -769,7 +770,7 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctJSON := exec.ColumnType{Type: record.TypeJSON, Nullable: true}
+		ctJSON := eval.ColumnType{Type: record.TypeJSON, Nullable: true}
 		gotJSON, err := evalScalarAndBatchSingleRow(t, jsonIn, ctJSON, mustJSONBVal(t, jb), false)
 		if err != nil || !gotJSON.Bool() {
 			t.Fatalf("dynamic json.get IN = (%v, %v)", gotJSON, err)
@@ -785,28 +786,28 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 
 		checks := []struct {
 			expr ir.Expr
-			ct   exec.ColumnType
+			ct   eval.ColumnType
 			hit  record.Value
 			miss record.Value
 		}{
 			{
 				makeInCall([]ir.Expr{&ir.Literal{Type: ir.TypeBool, Value: true}}, colBool),
-				exec.ColumnType{Type: record.TypeBool, Nullable: true},
+				eval.ColumnType{Type: record.TypeBool, Nullable: true},
 				record.BoolValue(true), record.BoolValue(false),
 			},
 			{
 				makeInCall([]ir.Expr{&ir.BlobLit{Data: []byte{1, 2, 3}}}, colBlob),
-				exec.ColumnType{Type: record.TypeBlob, Nullable: true},
+				eval.ColumnType{Type: record.TypeBlob, Nullable: true},
 				record.BlobValue([]byte{1, 2, 3}), record.BlobValue([]byte{4}),
 			},
 			{
 				makeInCall([]ir.Expr{&ir.Literal{Type: ir.TypeDate, Value: dt1}}, colDate),
-				exec.ColumnType{Type: record.TypeDate, Nullable: true},
+				eval.ColumnType{Type: record.TypeDate, Nullable: true},
 				record.DateValue(dt1), record.DateValue(dt1 + 1),
 			},
 			{
 				makeInCall([]ir.Expr{&ir.Literal{Type: ir.TypeTime, Value: tm1}}, colTime),
-				exec.ColumnType{Type: record.TypeTime, Nullable: true},
+				eval.ColumnType{Type: record.TypeTime, Nullable: true},
 				mustTimeVal(t, tm1), mustTimeVal(t, tm1+1),
 			},
 			{
@@ -814,12 +815,12 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 					[]ir.Expr{&ir.Literal{Type: ir.TypeTimestamp, Value: ts1.Format(time.RFC3339Nano)}},
 					colTS,
 				),
-				exec.ColumnType{Type: record.TypeTimestamp, Nullable: true},
+				eval.ColumnType{Type: record.TypeTimestamp, Nullable: true},
 				mustTSVal(t, ts1.Unix(), uint32(ts1.Nanosecond())), mustTSVal(t, ts1.Unix()+1, 0),
 			},
 			{
 				makeInCall([]ir.Expr{&ir.Literal{Type: ir.TypeUUID, Value: u1}}, colUUID),
-				exec.ColumnType{Type: record.TypeUUID, Nullable: true},
+				eval.ColumnType{Type: record.TypeUUID, Nullable: true},
 				record.UUIDValue(u1), record.UUIDValue(u2),
 			},
 		}
@@ -845,13 +846,13 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 			&ir.Literal{Type: ir.TypeText, Value: "JP"},
 		}
 		expr := makeInCall(items, colText)
-		ct := exec.ColumnType{Type: record.TypeText, Nullable: true}
-		ev, err := exec.NewExprEvaluator(expr, []exec.ColumnType{ct}, nil)
+		ct := eval.ColumnType{Type: record.TypeText, Nullable: true}
+		ev, err := eval.NewExprEvaluator(expr, []eval.ColumnType{ct}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		ch, err := exec.NewChunk([]exec.ColumnType{ct}, 1000, nil)
+		ch, err := eval.NewChunk([]eval.ColumnType{ct}, 1000, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
@@ -372,7 +373,7 @@ func TestFKCompositeLeadingIndex_CascadeSetNullRestrictAndPrefixSafety(t *testin
 			return err
 		}
 		cat := wcat.Current()
-		mem := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
+		mem := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 		st := &execState{
 			ctx:           ctx,
 			sctx:          &StmtContext{RW: crw, WCat: wcat, Now: time.Unix(0, 0).UTC()},
@@ -441,7 +442,7 @@ func TestFKCompositeLeadingIndex_CascadeSetNullRestrictAndPrefixSafety(t *testin
 		}
 
 		// MemoryAccount cap error releases already-reserved memory.
-		tightMem := exec.NewMemoryAccount(fkSpoolRowBytes, nil)
+		tightMem := eval.NewMemoryAccount(fkSpoolRowBytes, nil)
 		tightSt := &execState{
 			ctx:           ctx,
 			sctx:          &StmtContext{RW: rw, WCat: wcat},
@@ -564,7 +565,7 @@ func TestFKCompositeLeadingIndex_CascadeSetNullRestrictAndPrefixSafety(t *testin
 			PageReader: rtx,
 			Catalog:    cat,
 			Params:     params,
-			Mem:        exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil),
+			Mem:        eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil),
 		})
 		if err != nil {
 			t.Fatal(err)

@@ -1,4 +1,4 @@
-package exec
+package eval
 
 import (
 	"encoding/binary"
@@ -74,7 +74,7 @@ func (rc *regexCache) compile(pattern string) (*regexp.Regexp, error) {
 	return re, nil
 }
 
-func addInt64(a, b int64) (int64, error) {
+func AddInt64(a, b int64) (int64, error) {
 	if (b > 0 && a > math.MaxInt64-b) || (b < 0 && a < math.MinInt64-b) {
 		return 0, ErrOverflow
 	}
@@ -146,7 +146,7 @@ func evalUnaryScalar(op token.Type, val record.Value) (record.Value, error) {
 	}
 	switch op {
 	case token.TokenNot:
-		tri, err := valToTriBool(val)
+		tri, err := ValToTriBool(val)
 		if err != nil {
 			return record.Value{}, err
 		}
@@ -269,7 +269,7 @@ func evalArithBinary(op token.Type, left, right record.Value) (record.Value, err
 	var out int64
 	switch op {
 	case token.TokenPlus:
-		out, err = addInt64(li, ri)
+		out, err = AddInt64(li, ri)
 	case token.TokenMinus:
 		out, err = subInt64(li, ri)
 	case token.TokenStar:
@@ -359,7 +359,7 @@ func evalCompareBinary(
 	}
 }
 
-func valToTriBool(v record.Value) (valcmp.TriBool, error) {
+func ValToTriBool(v record.Value) (valcmp.TriBool, error) {
 	if v.IsToast() {
 		return valcmp.TriUnknown, fmt.Errorf("%w: TOAST value must be detoasted", record.ErrInvalidArgument)
 	}
@@ -727,7 +727,7 @@ func subInt64Val(a, b int64) (record.Value, error) {
 }
 
 func addInt64Val(a, b int64) (record.Value, error) {
-	res, err := addInt64(a, b)
+	res, err := AddInt64(a, b)
 	if err != nil {
 		return record.Value{}, err
 	}
@@ -1017,7 +1017,7 @@ func jsonbElemToValue(bin []byte) (record.Value, error) {
 	}
 }
 
-func valueToJSONBBytes(v record.Value) ([]byte, error) {
+func ValueToJSONBBytes(v record.Value) ([]byte, error) {
 	if v.IsToast() {
 		return nil, fmt.Errorf("%w: TOAST value must be detoasted", record.ErrInvalidArgument)
 	}

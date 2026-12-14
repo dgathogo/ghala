@@ -14,6 +14,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
@@ -375,7 +376,7 @@ func TestExecJoin_AllModesMatrix(t *testing.T) {
 			Residual: residual,
 			Columns:  outCols,
 		}
-		memHJ := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
+		memHJ := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 		gotHJ := formatRowsSorted(
 			runPhysicalPlan(t, &plan.PhysicalPlan{Root: hj, Schema: outCols}, &exec.ExecContext{Mem: memHJ}),
 		)
@@ -414,7 +415,7 @@ func TestExecJoin_AllModesMatrix(t *testing.T) {
 			Residual: nljCond,
 			Columns:  outCols,
 		}
-		memNLJ := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
+		memNLJ := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 		gotNLJ := formatRowsSorted(
 			runPhysicalPlan(t, &plan.PhysicalPlan{Root: nlj, Schema: outCols}, &exec.ExecContext{Mem: memNLJ}),
 		)
@@ -646,7 +647,7 @@ func TestExecJoin_WorkMemAndConcurrency(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tightMem := exec.NewMemoryAccount(4096, nil)
+		tightMem := eval.NewMemoryAccount(4096, nil)
 		op, err := cp.NewExecution(&exec.ExecContext{Mem: tightMem})
 		if err != nil {
 			t.Fatal(err)
@@ -655,7 +656,7 @@ func TestExecJoin_WorkMemAndConcurrency(t *testing.T) {
 		if err == nil {
 			_, err = op.Next(t.Context())
 		}
-		if !errors.Is(err, exec.ErrMemoryLimitExceeded) {
+		if !errors.Is(err, eval.ErrMemoryLimitExceeded) {
 			t.Fatalf("useNLJ=%v: err = %v, want ErrMemoryLimitExceeded", useNLJ, err)
 		}
 		_ = op.Close()
@@ -664,7 +665,7 @@ func TestExecJoin_WorkMemAndConcurrency(t *testing.T) {
 		}
 
 		// Also verify early Close() mid-run releases 100% of WorkMem.
-		fullMem := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
+		fullMem := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 		opEarly, err := cp.NewExecution(&exec.ExecContext{Mem: fullMem})
 		if err != nil {
 			t.Fatal(err)
@@ -698,12 +699,12 @@ func TestExecJoin_WorkMemAndConcurrency(t *testing.T) {
 			defer wg.Done()
 			thresh := float64((gid%3)*50 + 10)
 			if err := db.pager.View(t.Context(), func(rtx *pager.ReadTx) error {
-				mem := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
+				mem := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 				op, err := cp.NewExecution(&exec.ExecContext{
 					PageReader: rtx,
 					Catalog:    db.cat,
 					Mem:        mem,
-					Params:     exec.Params{record.FloatValue(thresh)},
+					Params:     eval.Params{record.FloatValue(thresh)},
 				})
 				if err != nil {
 					return err
@@ -717,7 +718,7 @@ func TestExecJoin_WorkMemAndConcurrency(t *testing.T) {
 					_ = op.Close()
 					return err
 				}
-				if err := op.Rebind(exec.Params{record.FloatValue(thresh + 10)}); err != nil {
+				if err := op.Rebind(eval.Params{record.FloatValue(thresh + 10)}); err != nil {
 					_ = op.Close()
 					return err
 				}
@@ -780,7 +781,7 @@ func TestExecJoin_MultiBatchCompositeAndParamINLJ(t *testing.T) {
 		},
 		Columns: outCols,
 	}
-	mem := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
+	mem := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 	gotHJ := runPhysicalPlan(t, &plan.PhysicalPlan{Root: hj, Schema: outCols}, &exec.ExecContext{Mem: mem})
 	// Each (i%20, i%5) matches 3 rows in rRows (since 20 and 5 have lcm 20: 60/20 = 3) -> 600 * 3 = 1800 rows!
 	if len(gotHJ) != 1800 {
@@ -793,7 +794,7 @@ func TestExecJoin_MultiBatchCompositeAndParamINLJ(t *testing.T) {
 	// 2. INLJ with user parameter $1 pushed into Right filter (ParamOffset > 0) + Left HasSel filter!
 	db := buildJoinExecDB(t, 4*1024*1024, 20, false)
 	qParamINLJ := `from users | filter users.id <= 6 | join orders (users.id == orders.user_id && orders.amount > $1) | select { users.id, orders.amount }`
-	rows, _, phys := runQuery(t, db, qParamINLJ, exec.Params{record.FloatValue(40.0)})
+	rows, _, phys := runQuery(t, db, qParamINLJ, eval.Params{record.FloatValue(40.0)})
 	if !strings.Contains(phys.Explain(), "IndexNestedLoopJoin") {
 		t.Fatalf("expected IndexNestedLoopJoin, got:\n%s", phys.Explain())
 	}

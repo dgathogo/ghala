@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
@@ -19,7 +20,7 @@ import (
 type stmtFolder struct{}
 
 func (stmtFolder) FoldConst(expr ir.Expr) (record.Value, bool, error) {
-	return exec.FoldConstant(expr)
+	return eval.FoldConstant(expr)
 }
 
 func tablePRQLColumns(cat *catalog.Catalog, tbl *catalog.TableDef) []ir.Column {
@@ -67,7 +68,7 @@ func evalAssignExpr(
 	targetType ir.Type,
 	targetTypeName string,
 	targetNullable bool,
-	ectx *exec.EvalContext,
+	ectx *eval.EvalContext,
 ) (record.Value, error) {
 	return evalAssignExprWithEval(st, cat, expr, nil, targetType, targetTypeName, targetNullable, ectx)
 }
@@ -76,11 +77,11 @@ func evalAssignExprWithEval(
 	st *execState,
 	cat *catalog.Catalog,
 	expr ir.Expr,
-	preEval *exec.ExprEvaluator,
+	preEval *eval.ExprEvaluator,
 	targetType ir.Type,
 	targetTypeName string,
 	targetNullable bool,
-	ectx *exec.EvalContext,
+	ectx *eval.EvalContext,
 ) (record.Value, error) {
 	if targetType == ir.TypeComposite {
 		if tup, ok := expr.(*ir.Tuple); ok {
@@ -93,18 +94,18 @@ func evalAssignExprWithEval(
 	)
 	switch ex := expr.(type) {
 	case *ir.Param:
-		var params exec.Params
+		var params eval.Params
 		if ectx != nil {
 			params = ectx.Params
 		}
-		val, err = exec.EvalParam(ex, params)
+		val, err = eval.EvalParam(ex, params)
 	case *ir.Literal:
-		val, err = exec.EvalLiteral(ex)
+		val, err = eval.EvalLiteral(ex)
 	default:
 		if preEval != nil {
 			val, err = preEval.EvalRow(ectx)
 		} else {
-			val, err = exec.EvalScalar(expr, ectx)
+			val, err = eval.EvalScalar(expr, ectx)
 		}
 	}
 	if err != nil {
@@ -118,7 +119,7 @@ func evalTupleForComposite(
 	cat *catalog.Catalog,
 	tup *ir.Tuple,
 	compName string,
-	ectx *exec.EvalContext,
+	ectx *eval.EvalContext,
 ) (record.Value, error) {
 	comp, ok := cat.Type(compName)
 	if !ok {
@@ -414,7 +415,7 @@ func applyAssignmentToRow(
 	fallbackName string,
 	expr ir.Expr,
 	rawVal *record.Value,
-	ectx *exec.EvalContext,
+	ectx *eval.EvalContext,
 ) error {
 	colIdx, fieldPath, err := resolveColumnTarget(tbl, segs, fallbackName)
 	if err != nil {
@@ -431,9 +432,9 @@ func applyResolvedAssignmentToRow(
 	colIdx int,
 	fieldPath []string,
 	expr ir.Expr,
-	preEval *exec.ExprEvaluator,
+	preEval *eval.ExprEvaluator,
 	rawVal *record.Value,
-	ectx *exec.EvalContext,
+	ectx *eval.EvalContext,
 ) error {
 	col := tbl.Columns[colIdx]
 	if len(fieldPath) == 0 {
@@ -481,7 +482,7 @@ func setCompositePath(
 	path []string,
 	expr ir.Expr,
 	rawVal *record.Value,
-	ectx *exec.EvalContext,
+	ectx *eval.EvalContext,
 ) (record.Value, error) {
 	comp, ok := cat.Type(compName)
 	if !ok {
@@ -703,12 +704,12 @@ func extractIndexKeyAndIncludeInto(
 			if derr != nil {
 				return nil, false, nil, derr
 			}
-			ev, kerr := exec.NewExprEvaluator(k.Expr, columnTypesFromPRQL(cat, tablePRQL), tablePRQL)
+			ev, kerr := eval.NewExprEvaluator(k.Expr, columnTypesFromPRQL(cat, tablePRQL), tablePRQL)
 			if kerr != nil {
 				return nil, false, nil, kerr
 			}
-			ectx := &exec.EvalContext{
-				Row:              exec.SliceRowView(dr),
+			ectx := &eval.EvalContext{
+				Row:              eval.SliceRowView(dr),
 				Now:              st.now,
 				HasNow:           true,
 				Schema:           tablePRQL,
@@ -893,12 +894,12 @@ func freeReplacedToastPointers(
 type returningBuilder struct {
 	st        *execState
 	assigns   []ir.Assignment
-	evals     []*exec.ExprEvaluator
+	evals     []*eval.ExprEvaluator
 	inPRQL    []ir.Column
-	outSchema []exec.ColumnType
+	outSchema []eval.ColumnType
 	isDynamic []bool
 	rows      [][]record.Value
-	chunks    []*exec.Chunk
+	chunks    []*eval.Chunk
 }
 
 func newReturningBuilder(
@@ -910,11 +911,11 @@ func newReturningBuilder(
 		return nil, nil
 	}
 	inTypes := columnTypesFromPRQL(st.sctx.WCat.Current(), inPRQL)
-	evals := make([]*exec.ExprEvaluator, len(assigns))
-	outSchema := make([]exec.ColumnType, len(assigns))
+	evals := make([]*eval.ExprEvaluator, len(assigns))
+	outSchema := make([]eval.ColumnType, len(assigns))
 	isDynamic := make([]bool, len(assigns))
 	for i, a := range assigns {
-		ev, err := exec.NewExprEvaluator(a.Value, inTypes, inPRQL)
+		ev, err := eval.NewExprEvaluator(a.Value, inTypes, inPRQL)
 		if err != nil {
 			return nil, err
 		}
@@ -934,8 +935,8 @@ func newReturningBuilder(
 }
 
 func (rb *returningBuilder) addRow(rowVals []record.Value) error {
-	ectx := &exec.EvalContext{
-		Row:    exec.SliceRowView(rowVals),
+	ectx := &eval.EvalContext{
+		Row:    eval.SliceRowView(rowVals),
 		Params: rb.st.sctx.Params,
 		Now:    rb.st.now,
 		HasNow: true,
@@ -976,7 +977,7 @@ func (rb *returningBuilder) addRow(rowVals []record.Value) error {
 		outRow[i] = v
 	}
 	rb.rows = append(rb.rows, outRow)
-	if len(rb.rows) >= exec.DefaultBatchSize {
+	if len(rb.rows) >= eval.DefaultBatchSize {
 		return rb.flushBatch()
 	}
 	return nil
@@ -985,7 +986,7 @@ func (rb *returningBuilder) addRow(rowVals []record.Value) error {
 func (rb *returningBuilder) rebuildFlushedChunks(colIdx int, oldType record.Type) error {
 	for ci, ch := range rb.chunks {
 		n := ch.LogicalLen()
-		newCh, err := exec.NewChunk(rb.outSchema, n, rb.st.mem)
+		newCh, err := eval.NewChunk(rb.outSchema, n, rb.st.mem)
 		if err != nil {
 			return err
 		}
@@ -1013,7 +1014,7 @@ func (rb *returningBuilder) flushBatch() error {
 	if len(rb.rows) == 0 {
 		return nil
 	}
-	ch, err := exec.NewChunk(rb.outSchema, len(rb.rows), rb.st.mem)
+	ch, err := eval.NewChunk(rb.outSchema, len(rb.rows), rb.st.mem)
 	if err != nil {
 		return err
 	}
@@ -1050,8 +1051,8 @@ func (rb *returningBuilder) close() {
 }
 
 type returningOp struct {
-	schema []exec.ColumnType
-	chunks []*exec.Chunk
+	schema []eval.ColumnType
+	chunks []*eval.Chunk
 	idx    int
 	opened bool
 	closed bool
@@ -1072,7 +1073,7 @@ func (o *returningOp) Open(ctx context.Context) error {
 	return nil
 }
 
-func (o *returningOp) Next(ctx context.Context) (*exec.Chunk, error) {
+func (o *returningOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -1100,8 +1101,8 @@ func (o *returningOp) Close() error {
 	return nil
 }
 
-func (o *returningOp) Schema() []exec.ColumnType {
-	out := make([]exec.ColumnType, len(o.schema))
+func (o *returningOp) Schema() []eval.ColumnType {
+	out := make([]eval.ColumnType, len(o.schema))
 	copy(out, o.schema)
 	return out
 }
@@ -1114,7 +1115,7 @@ func (o *returningOp) Explain() exec.ExplainNode {
 
 func (o *returningOp) Stats() exec.OperatorStats { return o.stats }
 
-func (o *returningOp) Rebind(params exec.Params) error {
+func (o *returningOp) Rebind(params eval.Params) error {
 	if len(params) > 0 {
 		return fmt.Errorf("%w: returning operator cannot be rebound", ErrInvalidArgument)
 	}
@@ -1122,18 +1123,18 @@ func (o *returningOp) Rebind(params exec.Params) error {
 	return nil
 }
 
-func columnTypesFromPRQL(cat *catalog.Catalog, cols []ir.Column) []exec.ColumnType {
-	out := make([]exec.ColumnType, len(cols))
+func columnTypesFromPRQL(cat *catalog.Catalog, cols []ir.Column) []eval.ColumnType {
+	out := make([]eval.ColumnType, len(cols))
 	for i, c := range cols {
 		out[i] = prqlColToExecType(cat, c)
 	}
 	return out
 }
 
-func prqlColToExecType(cat *catalog.Catalog, c ir.Column) exec.ColumnType {
+func prqlColToExecType(cat *catalog.Catalog, c ir.Column) eval.ColumnType {
 	rt, ok := prqlTypeToRecordType(c.Type)
 	if !ok {
-		return exec.ColumnType{Type: record.TypeBool, Nullable: true}
+		return eval.ColumnType{Type: record.TypeBool, Nullable: true}
 	}
 	if rt == record.TypeStruct {
 		fields := c.Fields
@@ -1143,31 +1144,31 @@ func prqlColToExecType(cat *catalog.Catalog, c ir.Column) exec.ColumnType {
 			}
 		}
 		if len(fields) == 0 {
-			return exec.ColumnType{Type: record.TypeBool, Nullable: true}
+			return eval.ColumnType{Type: record.TypeBool, Nullable: true}
 		}
-		return exec.ColumnType{
+		return eval.ColumnType{
 			Type:         record.TypeStruct,
 			Nullable:     true,
 			StructFields: columnTypesFromPRQL(cat, fields),
 		}
 	}
-	return exec.ColumnType{
+	return eval.ColumnType{
 		Type:     rt,
 		Nullable: true,
 		EnumID:   c.EnumID,
 	}
 }
 
-func sanitizeReturningType(ct exec.ColumnType) (exec.ColumnType, bool) {
+func sanitizeReturningType(ct eval.ColumnType) (eval.ColumnType, bool) {
 	if ct.Type == record.TypeNull || !ct.Type.ValidColumnType() {
-		return exec.ColumnType{Type: record.TypeBool, Nullable: true}, true
+		return eval.ColumnType{Type: record.TypeBool, Nullable: true}, true
 	}
 	dynamic := false
 	if ct.Type == record.TypeStruct {
 		if len(ct.StructFields) == 0 {
-			return exec.ColumnType{Type: record.TypeBool, Nullable: true}, true
+			return eval.ColumnType{Type: record.TypeBool, Nullable: true}, true
 		}
-		outFields := make([]exec.ColumnType, len(ct.StructFields))
+		outFields := make([]eval.ColumnType, len(ct.StructFields))
 		for i, sf := range ct.StructFields {
 			var sd bool
 			outFields[i], sd = sanitizeReturningType(sf)
@@ -1199,20 +1200,20 @@ func isConcreteValue(v record.Value) bool {
 	return true
 }
 
-func columnTypeFromValue(v record.Value) exec.ColumnType {
+func columnTypeFromValue(v record.Value) eval.ColumnType {
 	if v.IsNull() {
-		return exec.ColumnType{Type: record.TypeBool, Nullable: true}
+		return eval.ColumnType{Type: record.TypeBool, Nullable: true}
 	}
 	if v.Type() == record.TypeStruct {
 		fs := v.StructFields()
 		if len(fs) == 0 {
-			return exec.ColumnType{Type: record.TypeBool, Nullable: true}
+			return eval.ColumnType{Type: record.TypeBool, Nullable: true}
 		}
-		sf := make([]exec.ColumnType, len(fs))
+		sf := make([]eval.ColumnType, len(fs))
 		for i, f := range fs {
 			sf[i] = columnTypeFromValue(f)
 		}
-		return exec.ColumnType{Type: record.TypeStruct, Nullable: true, StructFields: sf}
+		return eval.ColumnType{Type: record.TypeStruct, Nullable: true, StructFields: sf}
 	}
-	return exec.ColumnType{Type: v.Type(), Nullable: true}
+	return eval.ColumnType{Type: v.Type(), Nullable: true}
 }

@@ -12,6 +12,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/jsonb"
 	"ghala.dev/internal/page"
@@ -580,7 +581,7 @@ func TestExecAggregate_SumOverflowAndMinMaxMultiBatchTypes(t *testing.T) {
 	if err := op.Open(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := op.Next(t.Context()); !errors.Is(err, exec.ErrOverflow) {
+	if _, err := op.Next(t.Context()); !errors.Is(err, eval.ErrOverflow) {
 		t.Fatalf("sum overflow err = %v, want ErrOverflow", err)
 	}
 
@@ -875,7 +876,7 @@ func TestExecAggregate_WorkMemLimitRebindAndRace(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tightMem := exec.NewMemoryAccount(4096, nil)
+	tightMem := eval.NewMemoryAccount(4096, nil)
 	opTight, err := cp.NewExecution(&exec.ExecContext{PageReader: rtx, Catalog: db.cat, Mem: tightMem})
 	if err != nil {
 		t.Fatal(err)
@@ -884,7 +885,7 @@ func TestExecAggregate_WorkMemLimitRebindAndRace(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, nextErr := opTight.Next(t.Context())
-	if !errors.Is(nextErr, exec.ErrMemoryLimitExceeded) {
+	if !errors.Is(nextErr, eval.ErrMemoryLimitExceeded) {
 		t.Fatalf("tight WorkMem HashAggregate err = %v, want ErrMemoryLimitExceeded", nextErr)
 	}
 	if err := opTight.Close(); err != nil {
@@ -901,14 +902,14 @@ func TestExecAggregate_WorkMemLimitRebindAndRace(t *testing.T) {
 	}
 	physSD, _ := plan.OptimizeQuery(pSimpleDist, plan.OptimizeOptions{Catalog: db.cat, Folder: execPlanFolder{}})
 	cpSD, _ := exec.Build(physSD)
-	tightSDMem := exec.NewMemoryAccount(4096, nil)
+	tightSDMem := eval.NewMemoryAccount(4096, nil)
 	opSD, err := cpSD.NewExecution(&exec.ExecContext{PageReader: rtx, Catalog: db.cat, Mem: tightSDMem})
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = opSD.Open(t.Context())
 	_, sdErr := opSD.Next(t.Context())
-	if !errors.Is(sdErr, exec.ErrMemoryLimitExceeded) {
+	if !errors.Is(sdErr, eval.ErrMemoryLimitExceeded) {
 		t.Fatalf("tight WorkMem SimpleAggregate count_distinct err = %v, want ErrMemoryLimitExceeded", sdErr)
 	}
 	_ = opSD.Close()
@@ -925,12 +926,12 @@ func TestExecAggregate_WorkMemLimitRebindAndRace(t *testing.T) {
 	physParam, _ := plan.OptimizeQuery(pParam, plan.OptimizeOptions{Catalog: db.cat, Folder: execPlanFolder{}})
 	cpParam, _ := exec.Build(physParam)
 
-	rebindMem := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
+	rebindMem := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 	opParam, err := cpParam.NewExecution(&exec.ExecContext{
 		PageReader: rtx,
 		Catalog:    db.cat,
 		Mem:        rebindMem,
-		Params:     exec.Params{record.IntValue(1)},
+		Params:     eval.Params{record.IntValue(1)},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -939,7 +940,7 @@ func TestExecAggregate_WorkMemLimitRebindAndRace(t *testing.T) {
 	if len(rows1) != 1 || rows1[0][0].Int64() != 1 {
 		t.Fatalf("run 1 rows = %v, want org_id=1", rows1)
 	}
-	if err := opParam.Rebind(exec.Params{record.IntValue(2)}); err != nil {
+	if err := opParam.Rebind(eval.Params{record.IntValue(2)}); err != nil {
 		t.Fatal(err)
 	}
 	if rebindMem.Used() != 0 {
@@ -977,7 +978,7 @@ func TestExecAggregate_WorkMemLimitRebindAndRace(t *testing.T) {
 				return
 			}
 			defer func() { _ = tx.Close() }()
-			mem := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
+			mem := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 			op, err := cpRace.NewExecution(&exec.ExecContext{PageReader: tx, Catalog: db.cat, Mem: mem})
 			if err != nil {
 				errs <- err
@@ -1034,7 +1035,7 @@ func TestExecAggregate_MultiBatchHashCloseNestedCountAndMixedCountDistinct(t *te
 	physMulti, _ := plan.OptimizeQuery(pMulti, plan.OptimizeOptions{Catalog: db.cat, Folder: execPlanFolder{}})
 	cpMulti, _ := exec.Build(physMulti)
 
-	mem := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
+	mem := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 	op, err := cpMulti.NewExecution(&exec.ExecContext{PageReader: rtx, Catalog: db.cat, Mem: mem})
 	if err != nil {
 		t.Fatal(err)
@@ -1046,8 +1047,8 @@ func TestExecAggregate_MultiBatchHashCloseNestedCountAndMixedCountDistinct(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ch1 == nil || ch1.LogicalLen() != exec.DefaultBatchSize {
-		t.Fatalf("first chunk len = %v, want %d", ch1, exec.DefaultBatchSize)
+	if ch1 == nil || ch1.LogicalLen() != eval.DefaultBatchSize {
+		t.Fatalf("first chunk len = %v, want %d", ch1, eval.DefaultBatchSize)
 	}
 	// Early close before consuming chunk 2.
 	if err := op.Close(); err != nil {
@@ -1078,8 +1079,8 @@ func TestExecAggregate_MultiBatchHashCloseNestedCountAndMixedCountDistinct(t *te
 	}
 
 	// 3. Mixed int/float across batches (chunk 1 TypeInt -> chunk 2 TypeFloat) + 2^53+1 + NaN in count_distinct.
-	mixRowsInput := make([][]ir.Expr, 0, exec.DefaultBatchSize+2)
-	for range exec.DefaultBatchSize / 2 {
+	mixRowsInput := make([][]ir.Expr, 0, eval.DefaultBatchSize+2)
+	for range eval.DefaultBatchSize / 2 {
 		mixRowsInput = append(
 			mixRowsInput,
 			[]ir.Expr{
@@ -1262,8 +1263,8 @@ func TestExecAggregate_ReviewRegressions(t *testing.T) {
 
 	// 3. >1024-row cross-chunk TypeInt -> TypeFloat dynamic widening for min/max over TypeUnknown
 	// in BOTH SimpleAggregate and HashAggregate.
-	dynRows := make([][]ir.Expr, 0, exec.DefaultBatchSize+4)
-	for range exec.DefaultBatchSize {
+	dynRows := make([][]ir.Expr, 0, eval.DefaultBatchSize+4)
+	for range eval.DefaultBatchSize {
 		dynRows = append(dynRows, []ir.Expr{
 			&ir.Literal{Value: int64(1), Type: ir.TypeInt},
 			&ir.Literal{Value: int64(10), Type: ir.TypeInt},

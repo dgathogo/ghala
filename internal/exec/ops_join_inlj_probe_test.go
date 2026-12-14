@@ -8,6 +8,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
@@ -310,8 +311,8 @@ from probes | take 6 | join f (probes.lo < f.cc + 0) | select { probes.id, f.id 
 		},
 	}
 
-	params := exec.Params{record.IntValue(95)}
-	rebindParams := exec.Params{record.IntValue(50)}
+	params := eval.Params{record.IntValue(95)}
+	rebindParams := eval.Params{record.IntValue(50)}
 	for _, tc := range queries {
 		t.Run(tc.name, func(t *testing.T) {
 			rtx, err := db.pager.BeginRead()

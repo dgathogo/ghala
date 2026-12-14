@@ -1,4 +1,4 @@
-package exec
+package eval
 
 import (
 	"fmt"
@@ -29,12 +29,13 @@ func (ct ColumnType) Equal(other ColumnType) bool {
 	return true
 }
 
-func (ct ColumnType) clone() ColumnType {
+// Clone returns a deep copy of ct including nested StructFields.
+func (ct ColumnType) Clone() ColumnType {
 	out := ct
 	if len(ct.StructFields) > 0 {
 		out.StructFields = make([]ColumnType, len(ct.StructFields))
 		for i := range ct.StructFields {
-			out.StructFields[i] = ct.StructFields[i].clone()
+			out.StructFields[i] = ct.StructFields[i].Clone()
 		}
 	}
 	return out
@@ -94,7 +95,7 @@ func NewVector(colType ColumnType, cap int, mem *MemoryAccount) (*Vector, error)
 		return nil, fmt.Errorf("%w: vector capacity %d overflows arena bounds", ErrInvalidArgument, cap)
 	}
 	v := &Vector{
-		colType:  colType.clone(),
+		colType:  colType.Clone(),
 		capacity: cap,
 		allValid: true,
 		mem:      mem,
@@ -835,6 +836,22 @@ type Chunk struct {
 	reservedBytes int64
 }
 
+// NewChunkFromVectors wraps existing vectors into a Chunk tracked under mem.
+func NewChunkFromVectors(cols []*Vector, mem *MemoryAccount) *Chunk {
+	return &Chunk{
+		Cols: cols,
+		mem:  mem,
+	}
+}
+
+// SelReservedBytes returns the bytes reserved for c's selection vector under its MemoryAccount.
+func (c *Chunk) SelReservedBytes() int64 {
+	if c == nil {
+		return 0
+	}
+	return c.reservedBytes
+}
+
 // NewChunk allocates a Chunk whose backing buffers are reserved from mem (nil disables tracking).
 func NewChunk(types []ColumnType, cap int, mem *MemoryAccount) (*Chunk, error) {
 	if cap < 0 {
@@ -931,6 +948,17 @@ func (c *Chunk) Reset() {
 	c.HasSel = false
 }
 
+// ReleaseSelection releases any memory reservation held for c's selection vector.
+func (c *Chunk) ReleaseSelection() {
+	if c == nil {
+		return
+	}
+	if c.mem != nil && c.reservedBytes > 0 {
+		c.mem.Release(c.reservedBytes)
+		c.reservedBytes = 0
+	}
+}
+
 // Close releases any MemoryAccount reservations held by c and its columns.
 func (c *Chunk) Close() {
 	if c == nil {
@@ -939,10 +967,7 @@ func (c *Chunk) Close() {
 	for _, col := range c.Cols {
 		col.Close()
 	}
-	if c.mem != nil && c.reservedBytes > 0 {
-		c.mem.Release(c.reservedBytes)
-		c.reservedBytes = 0
-	}
+	c.ReleaseSelection()
 }
 
 // AppendRow appends a row of values across all columns atomically.

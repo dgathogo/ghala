@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"ghala.dev/internal/catalog"
-	"ghala.dev/internal/exec"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/record"
@@ -93,7 +93,7 @@ func TestCompiledDMLInsertConflictUpdateDeleteAndConcurrentReuse(t *testing.T) {
 	)
 
 	// Run insert, conflict update, and filtered-out conflict update via CompiledDML.
-	runCompiled := func(cd *CompiledDML, params exec.Params) (ExecResult, [][]record.Value) {
+	runCompiled := func(cd *CompiledDML, params eval.Params) (ExecResult, [][]record.Value) {
 		t.Helper()
 		var res ExecResult
 		var outRows [][]record.Value
@@ -150,28 +150,28 @@ func TestCompiledDMLInsertConflictUpdateDeleteAndConcurrentReuse(t *testing.T) {
 		return res, outRows
 	}
 
-	res, rows := runCompiled(compiledIns, exec.Params{record.IntValue(1), record.IntValue(5)})
+	res, rows := runCompiled(compiledIns, eval.Params{record.IntValue(1), record.IntValue(5)})
 	if res.RowsAffected != 1 || len(rows) != 1 || rows[0][1].Int64() != 5 {
 		t.Fatalf("initial insert = res=%+v rows=%+v", res, rows)
 	}
-	res, rows = runCompiled(compiledIns, exec.Params{record.IntValue(1), record.IntValue(6)})
+	res, rows = runCompiled(compiledIns, eval.Params{record.IntValue(1), record.IntValue(6)})
 	if res.RowsAffected != 1 || len(rows) != 1 || rows[0][1].Int64() != 11 {
 		t.Fatalf("conflict update = res=%+v rows=%+v", res, rows)
 	}
 	// items.qty == 11 >= 10 -> filter rejects update.
-	res, rows = runCompiled(compiledIns, exec.Params{record.IntValue(1), record.IntValue(3)})
+	res, rows = runCompiled(compiledIns, eval.Params{record.IntValue(1), record.IntValue(3)})
 	if res.RowsAffected != 0 || len(rows) != 0 {
 		t.Fatalf("filtered conflict = res=%+v rows=%+v", res, rows)
 	}
 
 	compiledUpd := compileOne(cat0, `from items | filter id == $1 | update { qty = qty + $2 }`)
-	res, _ = runCompiled(compiledUpd, exec.Params{record.IntValue(1), record.IntValue(4)})
+	res, _ = runCompiled(compiledUpd, eval.Params{record.IntValue(1), record.IntValue(4)})
 	if res.RowsAffected != 1 {
 		t.Fatalf("compiled update RowsAffected = %d, want 1", res.RowsAffected)
 	}
 
 	compiledDel := compileOne(cat0, `from items | filter id == $1 | delete`)
-	res, _ = runCompiled(compiledDel, exec.Params{record.IntValue(1)})
+	res, _ = runCompiled(compiledDel, eval.Params{record.IntValue(1)})
 	if res.RowsAffected != 1 {
 		t.Fatalf("compiled delete RowsAffected = %d, want 1", res.RowsAffected)
 	}
@@ -182,7 +182,7 @@ func TestCompiledDMLInsertConflictUpdateDeleteAndConcurrentReuse(t *testing.T) {
 		wg.Go(func() {
 			for i := range 10 {
 				id := int64(100 + g*10 + i)
-				r, _ := runCompiled(compiledIns, exec.Params{record.IntValue(id), record.IntValue(2)})
+				r, _ := runCompiled(compiledIns, eval.Params{record.IntValue(id), record.IntValue(2)})
 				if r.RowsAffected != 1 {
 					t.Errorf("concurrent insert id=%d affected=%d", id, r.RowsAffected)
 					return
@@ -203,7 +203,7 @@ func TestCompiledDMLInsertConflictUpdateDeleteAndConcurrentReuse(t *testing.T) {
 		_, _, execErr := ExecuteCompiledDML(ctx, &StmtContext{
 			RW:     rw,
 			WCat:   wcat,
-			Params: exec.Params{record.IntValue(999), record.IntValue(1)},
+			Params: eval.Params{record.IntValue(999), record.IntValue(1)},
 			Now:    time.Unix(0, 0).UTC(),
 		}, compiledIns)
 		if !errors.Is(execErr, ErrStalePlan) {

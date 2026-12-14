@@ -10,6 +10,7 @@ import (
 	"unsafe"
 
 	"ghala.dev/internal/btree"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/jsonb"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/plan"
@@ -33,7 +34,7 @@ type memTracker interface {
 	Reallocate(oldBytes, newBytes int64) error
 }
 
-func memOrNil(m *MemoryAccount) memTracker {
+func memOrNil(m *eval.MemoryAccount) memTracker {
 	if m == nil {
 		return nil
 	}
@@ -59,8 +60,8 @@ const (
 
 type compiledAggSpec struct {
 	kind    aggKind
-	argEval *ExprEvaluator
-	outType ColumnType
+	argEval *eval.ExprEvaluator
+	outType eval.ColumnType
 	enumID  int
 	prqlCol ir.Column
 	fnName  string
@@ -113,8 +114,8 @@ func (s *aggDistinctSet) add(v record.Value, mem memTracker) (int64, error) {
 	return s.insertMissing(v, h, mem)
 }
 
-func (s *aggDistinctSet) addFromVector(vec *Vector, row int, mem memTracker) (int64, error) {
-	h, err := hashVectorRow(aggHashSeed, vec, row)
+func (s *aggDistinctSet) addFromVector(vec *eval.Vector, row int, mem memTracker) (int64, error) {
+	h, err := eval.HashVectorRow(aggHashSeed, vec, row)
 	if err != nil {
 		return 0, err
 	}
@@ -129,7 +130,7 @@ func (s *aggDistinctSet) addFromVector(vec *Vector, row int, mem memTracker) (in
 			if s.entries[idx].hash != h {
 				continue
 			}
-			c, cerr := compareVectorRowToValue(vec, row, s.entries[idx].val, opts)
+			c, cerr := eval.CompareVectorRowToValue(vec, row, s.entries[idx].val, opts)
 			if cerr != nil {
 				return 0, cerr
 			}
@@ -279,7 +280,7 @@ func (s *aggState) addNonNull(spec *compiledAggSpec, v record.Value, mem memTrac
 		if v.Type() != record.TypeInt {
 			return 0, fmt.Errorf("%w: sum requires int, got %s", record.ErrTypeMismatch, v.Type())
 		}
-		next, err := addInt64(s.iSum, v.Int64())
+		next, err := eval.AddInt64(s.iSum, v.Int64())
 		if err != nil {
 			return 0, err
 		}
@@ -376,7 +377,7 @@ func (s *aggState) addNonNull(spec *compiledAggSpec, v record.Value, mem memTrac
 		return 0, nil
 
 	case aggConcatArray:
-		raw, err := valueToJSONBBytes(v)
+		raw, err := eval.ValueToJSONBBytes(v)
 		if err != nil {
 			return 0, err
 		}
@@ -528,18 +529,18 @@ func exprIsDynamic(e ir.Expr, schema []ir.Column) bool {
 
 func compileAggSpecs(
 	aggs []plan.AggregateCall,
-	inTypes []ColumnType,
+	inTypes []eval.ColumnType,
 	inPRQL []ir.Column,
-) ([]compiledAggSpec, []ColumnType, []ir.Column, error) {
+) ([]compiledAggSpec, []eval.ColumnType, []ir.Column, error) {
 	specs := make([]compiledAggSpec, len(aggs))
-	outTypes := make([]ColumnType, len(aggs))
+	outTypes := make([]eval.ColumnType, len(aggs))
 	prqlCols := make([]ir.Column, len(aggs))
 
 	for i, a := range aggs {
 		var (
 			kind    aggKind
-			argEval *ExprEvaluator
-			outT    ColumnType
+			argEval *eval.ExprEvaluator
+			outT    eval.ColumnType
 			enumID  int
 			err     error
 		)
@@ -547,7 +548,7 @@ func compileAggSpecs(
 			if len(a.Args) != 1 || a.Args[0].Value == nil {
 				return fmt.Errorf("%w: aggregate %q requires 1 argument", ErrInvalidArgument, a.Func)
 			}
-			argEval, err = NewExprEvaluator(a.Args[0].Value, inTypes, inPRQL)
+			argEval, err = eval.NewExprEvaluator(a.Args[0].Value, inTypes, inPRQL)
 			return err
 		}
 
@@ -566,14 +567,14 @@ func compileAggSpecs(
 				}
 				kind = aggCountCol
 			}
-			outT = ColumnType{Type: record.TypeInt, Nullable: false}
+			outT = eval.ColumnType{Type: record.TypeInt, Nullable: false}
 
 		case "std.count_distinct":
 			if err := compileSingleArg(); err != nil {
 				return nil, nil, nil, err
 			}
 			kind = aggCountDistinct
-			outT = ColumnType{Type: record.TypeInt, Nullable: false}
+			outT = eval.ColumnType{Type: record.TypeInt, Nullable: false}
 			enumID = argEval.OutputType().EnumID
 
 		case "std.sum":
@@ -583,10 +584,10 @@ func compileAggSpecs(
 			argT := argEval.OutputType()
 			if argT.Type == record.TypeInt && a.Type != ir.TypeFloat {
 				kind = aggSumInt
-				outT = ColumnType{Type: record.TypeInt, Nullable: true}
+				outT = eval.ColumnType{Type: record.TypeInt, Nullable: true}
 			} else {
 				kind = aggSumFloat
-				outT = ColumnType{Type: record.TypeFloat, Nullable: true}
+				outT = eval.ColumnType{Type: record.TypeFloat, Nullable: true}
 			}
 
 		case "std.min", "std.max":
@@ -601,13 +602,13 @@ func compileAggSpecs(
 			outT = argEval.OutputType()
 			outT.Nullable = true
 			if exprIsDynamic(a.Args[0].Value, inPRQL) || outT.Type == record.TypeNull {
-				outT = ColumnType{Type: record.TypeNull, Nullable: true, EnumID: a.EnumID}
-			} else if !isStorableColumnType(outT) {
-				rt := irTypeToRecordType(a.Type)
+				outT = eval.ColumnType{Type: record.TypeNull, Nullable: true, EnumID: a.EnumID}
+			} else if !eval.IsStorableColumnType(outT) {
+				rt := eval.IRTypeToRecordType(a.Type)
 				if rt.ValidColumnType() && rt != record.TypeStruct {
-					outT = ColumnType{Type: rt, Nullable: true, EnumID: a.EnumID}
+					outT = eval.ColumnType{Type: rt, Nullable: true, EnumID: a.EnumID}
 				} else {
-					outT = ColumnType{Type: record.TypeNull, Nullable: true, EnumID: a.EnumID}
+					outT = eval.ColumnType{Type: record.TypeNull, Nullable: true, EnumID: a.EnumID}
 				}
 			}
 			enumID = outT.EnumID
@@ -617,35 +618,35 @@ func compileAggSpecs(
 				return nil, nil, nil, err
 			}
 			kind = aggAvg
-			outT = ColumnType{Type: record.TypeFloat, Nullable: true}
+			outT = eval.ColumnType{Type: record.TypeFloat, Nullable: true}
 
 		case "std.stddev":
 			if err := compileSingleArg(); err != nil {
 				return nil, nil, nil, err
 			}
 			kind = aggStddev
-			outT = ColumnType{Type: record.TypeFloat, Nullable: true}
+			outT = eval.ColumnType{Type: record.TypeFloat, Nullable: true}
 
 		case "std.any":
 			if err := compileSingleArg(); err != nil {
 				return nil, nil, nil, err
 			}
 			kind = aggAny
-			outT = ColumnType{Type: record.TypeBool, Nullable: true}
+			outT = eval.ColumnType{Type: record.TypeBool, Nullable: true}
 
 		case "std.all", "std.every":
 			if err := compileSingleArg(); err != nil {
 				return nil, nil, nil, err
 			}
 			kind = aggAll
-			outT = ColumnType{Type: record.TypeBool, Nullable: true}
+			outT = eval.ColumnType{Type: record.TypeBool, Nullable: true}
 
 		case "std.concat_array":
 			if err := compileSingleArg(); err != nil {
 				return nil, nil, nil, err
 			}
 			kind = aggConcatArray
-			outT = ColumnType{Type: record.TypeJSON, Nullable: true}
+			outT = eval.ColumnType{Type: record.TypeJSON, Nullable: true}
 
 		default:
 			return nil, nil, nil, fmt.Errorf("%w: unsupported aggregate function %q", ErrUnimplemented, a.Func)
@@ -676,25 +677,25 @@ func compileAggSpecs(
 func compilePostExprs(
 	postExprs []ir.Expr,
 	outputCols []ir.Column,
-	intermTypes []ColumnType,
+	intermTypes []eval.ColumnType,
 	intermPRQL []ir.Column,
-) ([]*ExprEvaluator, []ColumnType, []ir.Column, error) {
+) ([]*eval.ExprEvaluator, []eval.ColumnType, []ir.Column, error) {
 	if len(postExprs) != len(outputCols) {
 		return nil, nil, nil, fmt.Errorf(
 			"%w: aggregate post-expression count %d != output column count %d",
 			ErrInvalidArgument, len(postExprs), len(outputCols),
 		)
 	}
-	evals := make([]*ExprEvaluator, len(postExprs))
-	outTypes := make([]ColumnType, len(postExprs))
+	evals := make([]*eval.ExprEvaluator, len(postExprs))
+	outTypes := make([]eval.ColumnType, len(postExprs))
 	for i, expr := range postExprs {
-		ev, err := NewExprEvaluator(expr, intermTypes, intermPRQL)
+		ev, err := eval.NewExprEvaluator(expr, intermTypes, intermPRQL)
 		if err != nil {
 			return nil, nil, nil, err
 		}
 		evals[i] = ev
 		ct := ev.OutputType()
-		if !isStorableColumnType(ct) {
+		if !eval.IsStorableColumnType(ct) {
 			ct = prqlColumnToColumnType(outputCols[i])
 		}
 		outTypes[i] = ct
@@ -704,13 +705,13 @@ func compilePostExprs(
 
 func evalPostChunk(
 	ctx context.Context,
-	intermChunk *Chunk,
-	postEvals []*ExprEvaluator,
-	evalCtx *EvalContext,
-	mem *MemoryAccount,
-) (*Chunk, int64, error) {
+	intermChunk *eval.Chunk,
+	postEvals []*eval.ExprEvaluator,
+	evalCtx *eval.EvalContext,
+	mem *eval.MemoryAccount,
+) (*eval.Chunk, int64, error) {
 	n := intermChunk.LogicalLen()
-	vecs := make([]*Vector, len(postEvals))
+	vecs := make([]*eval.Vector, len(postEvals))
 	var alloc int64
 	for i, ev := range postEvals {
 		vec, err := ev.EvalBatch(ctx, intermChunk, mem, evalCtx)
@@ -723,18 +724,16 @@ func evalPostChunk(
 		alloc += vec.EstimatedBytes()
 		vecs[i] = vec
 	}
-	return &Chunk{
-		Cols: vecs,
-		Len:  n,
-		mem:  mem,
-	}, alloc, nil
+	ch := eval.NewChunkFromVectors(vecs, mem)
+	ch.Len = n
+	return ch, alloc, nil
 }
 
-func fallbackStorableTypes(types []ColumnType) []ColumnType {
-	out := make([]ColumnType, len(types))
+func fallbackStorableTypes(types []eval.ColumnType) []eval.ColumnType {
+	out := make([]eval.ColumnType, len(types))
 	for i, ct := range types {
-		if !isStorableColumnType(ct) {
-			out[i] = ColumnType{Type: record.TypeBool, Nullable: true}
+		if !eval.IsStorableColumnType(ct) {
+			out[i] = eval.ColumnType{Type: record.TypeBool, Nullable: true}
 		} else {
 			out[i] = ct
 		}
@@ -742,7 +741,7 @@ func fallbackStorableTypes(types []ColumnType) []ColumnType {
 	return out
 }
 
-func appendAggCell(dst *Vector, val record.Value) error {
+func appendAggCell(dst *eval.Vector, val record.Value) error {
 	if val.IsNull() {
 		return dst.AppendNull()
 	}
@@ -755,11 +754,11 @@ func appendAggCell(dst *Vector, val record.Value) error {
 func evalAggArgVectors(
 	ctx context.Context,
 	specs []compiledAggSpec,
-	chunk *Chunk,
-	mem *MemoryAccount,
-	evalCtx *EvalContext,
-) ([]*Vector, int64, error) {
-	vecs := make([]*Vector, len(specs))
+	chunk *eval.Chunk,
+	mem *eval.MemoryAccount,
+	evalCtx *eval.EvalContext,
+) ([]*eval.Vector, int64, error) {
+	vecs := make([]*eval.Vector, len(specs))
 	var alloc int64
 	for i := range specs {
 		if specs[i].argEval == nil {
@@ -791,11 +790,11 @@ const (
 type compiledSimpleAgg struct {
 	input          compiledNode
 	aggs           []compiledAggSpec
-	aggTypes       []ColumnType
+	aggTypes       []eval.ColumnType
 	intermPRQL     []ir.Column
 	inPRQLCols     []ir.Column
-	postEvals      []*ExprEvaluator
-	outSchema      []ColumnType
+	postEvals      []*eval.ExprEvaluator
+	outSchema      []eval.ColumnType
 	prqlCols       []ir.Column
 	countKind      countCellsKind
 	countRoot      page.ID
@@ -879,9 +878,9 @@ func compileSimpleAggregateNode(n *plan.PhysicalSimpleAggregate) (*compiledSimpl
 	}, nil
 }
 
-func (c *compiledSimpleAgg) schema() []ColumnType    { return c.outSchema }
-func (c *compiledSimpleAgg) prqlSchema() []ir.Column { return c.prqlCols }
-func (c *compiledSimpleAgg) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledSimpleAgg) schema() []eval.ColumnType { return c.outSchema }
+func (c *compiledSimpleAgg) prqlSchema() []ir.Column   { return c.prqlCols }
+func (c *compiledSimpleAgg) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	child, err := c.input.instantiate(env, params)
 	if err != nil {
 		return nil, err
@@ -898,8 +897,8 @@ type simpleAggOp struct {
 	tmpl        *compiledSimpleAgg
 	child       Operator
 	states      []aggState
-	dynTypes    []ColumnType
-	outChunk    *Chunk
+	dynTypes    []eval.ColumnType
+	outChunk    *eval.Chunk
 	emitted     bool
 	childClosed bool
 }
@@ -958,7 +957,7 @@ func (o *simpleAggOp) countCellsFast(ctx context.Context) (int64, error) {
 
 func (o *simpleAggOp) accumulateInput(ctx context.Context) error {
 	o.states = make([]aggState, len(o.tmpl.aggs))
-	o.dynTypes = make([]ColumnType, len(o.tmpl.aggTypes))
+	o.dynTypes = make([]eval.ColumnType, len(o.tmpl.aggTypes))
 	copy(o.dynTypes, o.tmpl.aggTypes)
 
 	inEvalCtx := o.evalContext(o.tmpl.inPRQLCols)
@@ -1019,7 +1018,7 @@ func (o *simpleAggOp) accumulateInput(ctx context.Context) error {
 	return o.child.Close()
 }
 
-func (o *simpleAggOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *simpleAggOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -1041,7 +1040,7 @@ func (o *simpleAggOp) Next(ctx context.Context) (*Chunk, error) {
 			return nil, err
 		}
 		if o.tmpl.directCountOut {
-			outChunk, err := NewChunk(o.outSchema, 1, o.mem)
+			outChunk, err := eval.NewChunk(o.outSchema, 1, o.mem)
 			if err != nil {
 				o.releaseStorage()
 				return nil, err
@@ -1075,7 +1074,7 @@ func (o *simpleAggOp) Next(ctx context.Context) (*Chunk, error) {
 	}
 
 	intermTypes := fallbackStorableTypes(o.dynTypes)
-	intermChunk, err := NewChunk(intermTypes, 1, o.mem)
+	intermChunk, err := eval.NewChunk(intermTypes, 1, o.mem)
 	if err != nil {
 		o.releaseStorage()
 		return nil, err
@@ -1123,13 +1122,13 @@ func (o *simpleAggOp) Close() error {
 	return nil
 }
 
-func (o *simpleAggOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *simpleAggOp) Children() []Operator { return []Operator{o.child} }
+func (o *simpleAggOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *simpleAggOp) Children() []Operator      { return []Operator{o.child} }
 func (o *simpleAggOp) Explain() ExplainNode {
 	return o.buildExplain("SimpleAggregate", o.tmpl.explainStr, []Operator{o.child})
 }
 func (o *simpleAggOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *simpleAggOp) Rebind(params Params) error {
+func (o *simpleAggOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)
 	o.emitted = false
@@ -1147,15 +1146,15 @@ func (o *simpleAggOp) Rebind(params Params) error {
 
 type compiledHashAgg struct {
 	input      compiledNode
-	keyEvals   []*ExprEvaluator
-	keyTypes   []ColumnType
+	keyEvals   []*eval.ExprEvaluator
+	keyTypes   []eval.ColumnType
 	keyEnumIDs []int
 	aggs       []compiledAggSpec
-	aggTypes   []ColumnType
+	aggTypes   []eval.ColumnType
 	intermPRQL []ir.Column
 	inPRQLCols []ir.Column
-	postEvals  []*ExprEvaluator
-	outSchema  []ColumnType
+	postEvals  []*eval.ExprEvaluator
+	outSchema  []eval.ColumnType
 	prqlCols   []ir.Column
 	explainStr string
 }
@@ -1174,12 +1173,12 @@ func compileHashAggregateNode(n *plan.PhysicalHashAggregate) (*compiledHashAgg, 
 	inTypes := inNode.schema()
 	inPRQL := inNode.prqlSchema()
 
-	keyEvals := make([]*ExprEvaluator, len(n.GroupKeys))
-	keyTypes := make([]ColumnType, len(n.GroupKeys))
+	keyEvals := make([]*eval.ExprEvaluator, len(n.GroupKeys))
+	keyTypes := make([]eval.ColumnType, len(n.GroupKeys))
 	keyEnumIDs := make([]int, len(n.GroupKeys))
 	keyPRQL := make([]ir.Column, len(n.GroupKeys))
 	for i, k := range n.GroupKeys {
-		ev, err := NewExprEvaluator(k.Value, inTypes, inPRQL)
+		ev, err := eval.NewExprEvaluator(k.Value, inTypes, inPRQL)
 		if err != nil {
 			return nil, err
 		}
@@ -1187,7 +1186,7 @@ func compileHashAggregateNode(n *plan.PhysicalHashAggregate) (*compiledHashAgg, 
 		kt := ev.OutputType()
 		kt.Nullable = true
 		if exprIsDynamic(k.Value, inPRQL) || kt.Type == record.TypeNull {
-			kt = ColumnType{Type: record.TypeNull, Nullable: true, EnumID: kt.EnumID}
+			kt = eval.ColumnType{Type: record.TypeNull, Nullable: true, EnumID: kt.EnumID}
 		}
 		keyTypes[i] = kt
 		keyEnumIDs[i] = kt.EnumID
@@ -1204,7 +1203,7 @@ func compileHashAggregateNode(n *plan.PhysicalHashAggregate) (*compiledHashAgg, 
 		return nil, err
 	}
 
-	intermTypes := make([]ColumnType, 0, len(keyTypes)+len(aggTypes))
+	intermTypes := make([]eval.ColumnType, 0, len(keyTypes)+len(aggTypes))
 	intermTypes = append(intermTypes, keyTypes...)
 	intermTypes = append(intermTypes, aggTypes...)
 	intermPRQL := make([]ir.Column, 0, len(keyPRQL)+len(aggPRQL))
@@ -1232,9 +1231,9 @@ func compileHashAggregateNode(n *plan.PhysicalHashAggregate) (*compiledHashAgg, 
 	}, nil
 }
 
-func (c *compiledHashAgg) schema() []ColumnType    { return c.outSchema }
-func (c *compiledHashAgg) prqlSchema() []ir.Column { return c.prqlCols }
-func (c *compiledHashAgg) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledHashAgg) schema() []eval.ColumnType { return c.outSchema }
+func (c *compiledHashAgg) prqlSchema() []ir.Column   { return c.prqlCols }
+func (c *compiledHashAgg) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	child, err := c.input.instantiate(env, params)
 	if err != nil {
 		return nil, err
@@ -1346,7 +1345,7 @@ func (c *aggColumn) appendGroup(mem memTracker) error {
 	return nil
 }
 
-func vectorNumericFloat(av *Vector, row int, fnName string) (float64, error) {
+func vectorNumericFloat(av *eval.Vector, row int, fnName string) (float64, error) {
 	switch av.Type() {
 	case record.TypeFloat:
 		return av.Floats()[row], nil
@@ -1360,7 +1359,7 @@ func vectorNumericFloat(av *Vector, row int, fnName string) (float64, error) {
 func (c *aggColumn) addRowVec(
 	gIdx int32,
 	spec *compiledAggSpec,
-	av *Vector,
+	av *eval.Vector,
 	row int,
 	mem memTracker,
 ) (int64, error) {
@@ -1372,7 +1371,7 @@ func (c *aggColumn) addRowVec(
 		if av.Type() != record.TypeInt {
 			return 0, fmt.Errorf("%w: sum requires int, got %s", record.ErrTypeMismatch, av.Type())
 		}
-		next, err := addInt64(c.iVals[gIdx], av.Ints()[row])
+		next, err := eval.AddInt64(c.iVals[gIdx], av.Ints()[row])
 		if err != nil {
 			return 0, err
 		}
@@ -1453,7 +1452,7 @@ func (c *aggColumn) addRowVec(
 			return st.distinct.addFromVector(av, row, mem)
 		}
 		if (spec.kind == aggMin || spec.kind == aggMax) && st.hasVal {
-			cr, err := compareVectorRowToValue(av, row, st.best, valcmp.OrderOptions{
+			cr, err := eval.CompareVectorRowToValue(av, row, st.best, valcmp.OrderOptions{
 				LeftEnumID:  spec.enumID,
 				RightEnumID: spec.enumID,
 			})
@@ -1471,7 +1470,7 @@ func (c *aggColumn) addRowVec(
 func (c *aggColumn) finalizeRangeToVector(
 	start, end int,
 	spec *compiledAggSpec,
-	dst *Vector,
+	dst *eval.Vector,
 	mem memTracker,
 ) error {
 	for gIdx := start; gIdx < end; gIdx++ {
@@ -1581,19 +1580,19 @@ type hashAggOp struct {
 	opBase
 	tmpl        *compiledHashAgg
 	child       Operator
-	memBatch    MemoryBatcher
+	memBatch    eval.MemoryBatcher
 	groups      []aggGroupEntry
-	keyCols     []*Vector
+	keyCols     []*eval.Vector
 	aggCols     []aggColumn
 	buckets     []int32
 	bucketMask  uint64
 	bucketBytes int64
-	keyColTypes []ColumnType
-	aggDynTypes []ColumnType
+	keyColTypes []eval.ColumnType
+	aggDynTypes []eval.ColumnType
 	built       bool
 	emitPos     int
 	childClosed bool
-	outChunk    *Chunk
+	outChunk    *eval.Chunk
 }
 
 func (o *hashAggOp) releaseOutChunk() {
@@ -1674,9 +1673,9 @@ func (o *hashAggOp) growBuckets() error {
 	return nil
 }
 
-func widenHashAggKeyIntToFloat(src *Vector, mem *MemoryAccount) (*Vector, int64, error) {
+func widenHashAggKeyIntToFloat(src *eval.Vector, mem *eval.MemoryAccount) (*eval.Vector, int64, error) {
 	n := src.Len()
-	dst, err := NewVector(ColumnType{Type: record.TypeFloat, Nullable: true}, max(n, 16), mem)
+	dst, err := eval.NewVector(eval.ColumnType{Type: record.TypeFloat, Nullable: true}, max(n, 16), mem)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1700,7 +1699,7 @@ func widenHashAggKeyIntToFloat(src *Vector, mem *MemoryAccount) (*Vector, int64,
 }
 
 func (o *hashAggOp) findOrCreateGroup(
-	keyVecs []*Vector,
+	keyVecs []*eval.Vector,
 	keyBorrowed []bool,
 	logicalRow, physRow int,
 ) (int32, error) {
@@ -1710,7 +1709,7 @@ func (o *hashAggOp) findOrCreateGroup(
 		if keyBorrowed[k] {
 			row = physRow
 		}
-		hv, err := hashVectorRow(h, kv, row)
+		hv, err := eval.HashVectorRow(h, kv, row)
 		if err != nil {
 			return -1, err
 		}
@@ -1736,7 +1735,7 @@ func (o *hashAggOp) findOrCreateGroup(
 					}
 					continue
 				}
-				c, err := compareVectorRows(o.keyCols[k], int(gIdx), kv, row, valcmp.OrderOptions{
+				c, err := eval.CompareVectorRows(o.keyCols[k], int(gIdx), kv, row, valcmp.OrderOptions{
 					NullsFirst:  true,
 					LeftEnumID:  o.tmpl.keyEnumIDs[k],
 					RightEnumID: o.tmpl.keyEnumIDs[k],
@@ -1777,7 +1776,7 @@ func (o *hashAggOp) findOrCreateGroup(
 			}
 			kt := kv.ColumnType()
 			kt.Nullable = true
-			vec, err := NewVector(kt, max(len(o.groups)+1, 16), o.mem)
+			vec, err := eval.NewVector(kt, max(len(o.groups)+1, 16), o.mem)
 			if err != nil {
 				return -1, err
 			}
@@ -1845,7 +1844,7 @@ func (o *hashAggOp) findOrCreateGroup(
 	return gIdx, nil
 }
 
-func closeNonBorrowedVectors(vecs []*Vector, borrowed []bool) {
+func closeNonBorrowedVectors(vecs []*eval.Vector, borrowed []bool) {
 	for i, v := range vecs {
 		if v != nil && !borrowed[i] {
 			v.Close()
@@ -1860,12 +1859,12 @@ func (o *hashAggOp) buildGroups(ctx context.Context) error {
 	o.aggDynTypes = slices.Clone(o.tmpl.aggTypes)
 
 	numKeys := len(o.tmpl.keyTypes)
-	o.keyCols = make([]*Vector, numKeys)
+	o.keyCols = make([]*eval.Vector, numKeys)
 	for k, kt := range o.keyColTypes {
 		if kt.Type == record.TypeNull {
 			continue
 		}
-		v, err := NewVector(kt, 16, o.mem)
+		v, err := eval.NewVector(kt, 16, o.mem)
 		if err != nil {
 			return err
 		}
@@ -1879,9 +1878,9 @@ func (o *hashAggOp) buildGroups(ctx context.Context) error {
 	}
 
 	inEvalCtx := o.evalContext(o.tmpl.inPRQLCols)
-	keyVecs := make([]*Vector, len(o.tmpl.keyEvals))
+	keyVecs := make([]*eval.Vector, len(o.tmpl.keyEvals))
 	keyBorrowed := make([]bool, len(o.tmpl.keyEvals))
-	argVecs := make([]*Vector, len(o.tmpl.aggs))
+	argVecs := make([]*eval.Vector, len(o.tmpl.aggs))
 	argBorrowed := make([]bool, len(o.tmpl.aggs))
 
 	for {
@@ -1901,7 +1900,7 @@ func (o *hashAggOp) buildGroups(ctx context.Context) error {
 		clear(keyVecs)
 		clear(keyBorrowed)
 		for k, ev := range o.tmpl.keyEvals {
-			v, br, kAlloc, kErr := evalOrBorrowVector(ctx, ev, inChunk, o.mem, inEvalCtx)
+			v, br, kAlloc, kErr := eval.BorrowOrEvalVector(ctx, ev, inChunk, o.mem, inEvalCtx)
 			if kErr != nil {
 				closeNonBorrowedVectors(keyVecs, keyBorrowed)
 				return kErr
@@ -1917,7 +1916,7 @@ func (o *hashAggOp) buildGroups(ctx context.Context) error {
 			if o.tmpl.aggs[a].argEval == nil {
 				continue
 			}
-			v, br, aAlloc, aErr := evalOrBorrowVector(ctx, o.tmpl.aggs[a].argEval, inChunk, o.mem, inEvalCtx)
+			v, br, aAlloc, aErr := eval.BorrowOrEvalVector(ctx, o.tmpl.aggs[a].argEval, inChunk, o.mem, inEvalCtx)
 			if aErr != nil {
 				closeNonBorrowedVectors(argVecs, argBorrowed)
 				closeNonBorrowedVectors(keyVecs, keyBorrowed)
@@ -2008,7 +2007,7 @@ func (o *hashAggOp) buildGroups(ctx context.Context) error {
 	return o.child.Close()
 }
 
-func (o *hashAggOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *hashAggOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -2036,14 +2035,14 @@ func (o *hashAggOp) Next(ctx context.Context) (*Chunk, error) {
 		return nil, nil
 	}
 
-	batchEnd := min(o.emitPos+DefaultBatchSize, len(o.groups))
+	batchEnd := min(o.emitPos+eval.DefaultBatchSize, len(o.groups))
 	batchN := batchEnd - o.emitPos
 
-	intermTypes := make([]ColumnType, 0, len(o.keyColTypes)+len(o.aggDynTypes))
+	intermTypes := make([]eval.ColumnType, 0, len(o.keyColTypes)+len(o.aggDynTypes))
 	intermTypes = append(intermTypes, fallbackStorableTypes(o.keyColTypes)...)
 	intermTypes = append(intermTypes, fallbackStorableTypes(o.aggDynTypes)...)
 
-	intermChunk, err := NewChunk(intermTypes, batchN, o.mem)
+	intermChunk, err := eval.NewChunk(intermTypes, batchN, o.mem)
 	if err != nil {
 		o.releaseStorage()
 		return nil, err
@@ -2114,13 +2113,13 @@ func (o *hashAggOp) Close() error {
 	return nil
 }
 
-func (o *hashAggOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *hashAggOp) Children() []Operator { return []Operator{o.child} }
+func (o *hashAggOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *hashAggOp) Children() []Operator      { return []Operator{o.child} }
 func (o *hashAggOp) Explain() ExplainNode {
 	return o.buildExplain("HashAggregate", o.tmpl.explainStr, []Operator{o.child})
 }
 func (o *hashAggOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *hashAggOp) Rebind(params Params) error {
+func (o *hashAggOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)
 	o.built = false

@@ -10,6 +10,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql/ir"
@@ -67,7 +68,7 @@ func executeInsertWithPlan(
 		}
 	}
 
-	var defaultEvals []*exec.ExprEvaluator
+	var defaultEvals []*eval.ExprEvaluator
 	if ci != nil {
 		defaultEvals = ci.defaultEvals
 	}
@@ -75,7 +76,7 @@ func executeInsertWithPlan(
 	var res ExecResult
 	if s.Source != nil {
 		var (
-			chunks []*exec.Chunk
+			chunks []*eval.Chunk
 			err    error
 		)
 		if ci != nil && ci.sourcePlan != nil {
@@ -133,7 +134,7 @@ func executeInsertWithPlan(
 					len(mappings),
 				)
 			}
-			var rowEvals []*exec.ExprEvaluator
+			var rowEvals []*eval.ExprEvaluator
 			if ci != nil && rIdx < len(ci.rowEvals) {
 				rowEvals = ci.rowEvals[rIdx]
 			}
@@ -308,8 +309,8 @@ func insertOneRowWithPlan(
 	tablePRQL []ir.Column,
 	mappings []insertTargetMapping,
 	exprRow []ir.Expr,
-	rowEvals []*exec.ExprEvaluator,
-	defaultEvals []*exec.ExprEvaluator,
+	rowEvals []*eval.ExprEvaluator,
+	defaultEvals []*eval.ExprEvaluator,
 	valRow []record.Value,
 	conflict *resolvedConflict,
 	ci *compiledInsert,
@@ -324,7 +325,7 @@ func insertOneRowWithPlan(
 		plainVals[i] = record.NullValue()
 	}
 
-	ectx := &exec.EvalContext{
+	ectx := &eval.EvalContext{
 		Params: st.sctx.Params,
 		Now:    st.now,
 		HasNow: true,
@@ -338,7 +339,7 @@ func insertOneRowWithPlan(
 				continue
 			}
 			assignedCol[m.colIdx] = true
-			var preEval *exec.ExprEvaluator
+			var preEval *eval.ExprEvaluator
 			if j < len(rowEvals) {
 				preEval = rowEvals[j]
 			}
@@ -373,7 +374,7 @@ func insertOneRowWithPlan(
 				continue
 			}
 			if col.HasDefault && col.DefaultExpr != nil {
-				var preDef *exec.ExprEvaluator
+				var preDef *eval.ExprEvaluator
 				if i < len(defaultEvals) {
 					preDef = defaultEvals[i]
 				}
@@ -610,13 +611,13 @@ func handleInsertConflictWithPlan(
 		return false, err
 	}
 
-	rowView := exec.ConflictRowView{
-		Existing: exec.SliceRowView(evalExisting),
-		Excluded: exec.SliceRowView(plainVals),
+	rowView := eval.ConflictRowView{
+		Existing: eval.SliceRowView(evalExisting),
+		Excluded: eval.SliceRowView(plainVals),
 	}
-	ectx := &exec.EvalContext{
+	ectx := &eval.EvalContext{
 		Row:      rowView,
-		Excluded: exec.SliceRowView(plainVals),
+		Excluded: eval.SliceRowView(plainVals),
 		Params:   st.sctx.Params,
 		Now:      st.now,
 		HasNow:   true,
@@ -632,7 +633,7 @@ func handleInsertConflictWithPlan(
 		if ci != nil && ci.conflictFilterEval != nil {
 			fv, err = ci.conflictFilterEval.EvalRow(ectx)
 		} else {
-			fv, err = exec.EvalScalar(conflict.clause.Filter, ectx)
+			fv, err = eval.EvalScalar(conflict.clause.Filter, ectx)
 		}
 		if err != nil {
 			return false, err
@@ -646,7 +647,7 @@ func handleInsertConflictWithPlan(
 	for i, a := range conflict.clause.Assignments {
 		if ci != nil && i < len(ci.conflictTargets) {
 			tgt := ci.conflictTargets[i]
-			var preEval *exec.ExprEvaluator
+			var preEval *eval.ExprEvaluator
 			if i < len(ci.conflictAssignEvals) {
 				preEval = ci.conflictAssignEvals[i]
 			}
@@ -816,8 +817,8 @@ func executeUpdateWithPlan(
 			evalSchema = tablePRQL
 		}
 
-		ectx := &exec.EvalContext{
-			Row:    exec.SliceRowView(evalVals),
+		ectx := &eval.EvalContext{
+			Row:    eval.SliceRowView(evalVals),
 			Params: st.sctx.Params,
 			Now:    st.now,
 			HasNow: true,
@@ -828,7 +829,7 @@ func executeUpdateWithPlan(
 		for i, a := range s.Assignments {
 			if cu != nil && i < len(cu.assignTargets) {
 				tgtMap := cu.assignTargets[i]
-				var preEval *exec.ExprEvaluator
+				var preEval *eval.ExprEvaluator
 				if i < len(cu.assignEvals) {
 					preEval = cu.assignEvals[i]
 				}
@@ -1397,9 +1398,9 @@ func resolvePointLookup(st *execState, tbl *catalog.TableDef, pl *dmlPointLookup
 		err error
 	)
 	if pl.param != nil {
-		raw, err = exec.EvalParam(pl.param, st.sctx.Params)
+		raw, err = eval.EvalParam(pl.param, st.sctx.Params)
 	} else {
-		raw, err = exec.EvalLiteral(pl.lit)
+		raw, err = eval.EvalLiteral(pl.lit)
 	}
 	if err != nil {
 		return 0, false, err
@@ -1499,7 +1500,7 @@ func spoolPipelineChunks(
 	cat *catalog.Catalog,
 	p *ir.Pipeline,
 	includeRowKey bool,
-) ([]*exec.Chunk, error) {
+) ([]*eval.Chunk, error) {
 	phys, err := plan.OptimizeQuery(p, plan.OptimizeOptions{
 		Catalog:       cat,
 		Folder:        stmtFolder{},
@@ -1519,7 +1520,7 @@ func spoolCompiledPipelineChunks(
 	st *execState,
 	cat *catalog.Catalog,
 	cp *exec.CompiledPlan,
-) ([]*exec.Chunk, error) {
+) ([]*eval.Chunk, error) {
 	op, err := cp.NewExecution(&exec.ExecContext{
 		PageReader:    st.sctx.RW,
 		Catalog:       cat,
@@ -1537,8 +1538,8 @@ func spoolCompiledPipelineChunks(
 		return nil, err
 	}
 
-	var spooled []*exec.Chunk
-	cleanup := func(cause error) ([]*exec.Chunk, error) {
+	var spooled []*eval.Chunk
+	cleanup := func(cause error) ([]*eval.Chunk, error) {
 		closeChunks(spooled)
 		_ = op.Close()
 		return nil, cause
@@ -1557,7 +1558,7 @@ func spoolCompiledPipelineChunks(
 		if n == 0 {
 			continue
 		}
-		dst, err := exec.NewChunk(schema, n, st.mem)
+		dst, err := eval.NewChunk(schema, n, st.mem)
 		if err != nil {
 			return cleanup(err)
 		}
@@ -1574,7 +1575,7 @@ func spoolCompiledPipelineChunks(
 	return spooled, nil
 }
 
-func closeChunks(chunks []*exec.Chunk) {
+func closeChunks(chunks []*eval.Chunk) {
 	for _, ch := range chunks {
 		ch.Close()
 	}
@@ -1593,7 +1594,7 @@ func spoolTargetRowsWithPlan(
 	complexOps := pipelineHasComplexOps(p)
 	includeRK := !complexOps
 	var (
-		chunks []*exec.Chunk
+		chunks []*eval.Chunk
 		err    error
 	)
 	if precompiled != nil {

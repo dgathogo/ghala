@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"ghala.dev/internal/exec"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
@@ -625,7 +625,7 @@ func buildFieldSpec(t reflect.Type, subCols []colMeta, nested *structNode) (fiel
 	}
 }
 
-func (p *structPlan) applyChunk(root reflect.Value, ch *exec.Chunk, physRow int) error {
+func (p *structPlan) applyChunk(root reflect.Value, ch *eval.Chunk, physRow int) error {
 	for i := range p.ptrGroups {
 		pg := &p.ptrGroups[i]
 		pv, ok := walkExistingField(root, pg.prefixPath)
@@ -707,7 +707,7 @@ func walkAllocFieldPath(v reflect.Value, path []int) reflect.Value {
 	return v
 }
 
-func applyFieldSpecVec(fv reflect.Value, vec *exec.Vector, phys int, spec *fieldSpec) error {
+func applyFieldSpecVec(fv reflect.Value, vec *eval.Vector, phys int, spec *fieldSpec) error {
 	switch spec.kind {
 	case setterPtr:
 		if vec.IsNull(phys) {
@@ -846,7 +846,7 @@ func applyFieldSpecVec(fv reflect.Value, vec *exec.Vector, phys int, spec *field
 	}
 }
 
-func setReflectValueVec(v reflect.Value, vec *exec.Vector, phys int) error {
+func setReflectValueVec(v reflect.Value, vec *eval.Vector, phys int) error {
 	spec, err := buildFieldSpec(v.Type(), nil, nil)
 	if err != nil {
 		return err

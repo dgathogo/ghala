@@ -10,7 +10,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
-	"ghala.dev/internal/exec"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/fts"
 	"ghala.dev/internal/ftsindex"
 	"ghala.dev/internal/page"
@@ -37,12 +37,12 @@ type ftsIndexDelta struct {
 }
 
 type ftsStmtBuffer struct {
-	mem      *exec.MemoryAccount
+	mem      *eval.MemoryAccount
 	reserved int64
 	byIndex  map[page.ID]*ftsIndexDelta
 }
 
-func newFTSStmtBuffer(mem *exec.MemoryAccount) *ftsStmtBuffer {
+func newFTSStmtBuffer(mem *eval.MemoryAccount) *ftsStmtBuffer {
 	return &ftsStmtBuffer{
 		mem:     mem,
 		byIndex: make(map[page.ID]*ftsIndexDelta),
@@ -423,7 +423,7 @@ func createTextIndexBuiltin(
 	return manifestID, nil
 }
 
-func backfillSoftBatchLimit(mem *exec.MemoryAccount) int64 {
+func backfillSoftBatchLimit(mem *eval.MemoryAccount) int64 {
 	if mem == nil {
 		return ftsMaxBackfillBatchMB
 	}

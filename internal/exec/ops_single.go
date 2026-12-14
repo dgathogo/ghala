@@ -15,6 +15,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
@@ -84,13 +85,13 @@ func compilePhysicalNode(node plan.PhysicalNode) (compiledNode, error) {
 
 type compiledBound struct {
 	ep   plan.BoundEndpoint
-	eval *ExprEvaluator
+	eval *eval.ExprEvaluator
 }
 
 func compileBoundEndpoint(ep plan.BoundEndpoint) (compiledBound, error) {
 	cb := compiledBound{ep: ep}
 	if ep.IsSet && ep.Expr != nil {
-		ev, err := NewExprEvaluator(ep.Expr, nil, nil)
+		ev, err := eval.NewExprEvaluator(ep.Expr, nil, nil)
 		if err != nil {
 			return compiledBound{}, err
 		}
@@ -127,18 +128,18 @@ func compileColumnRange(cr plan.ColumnRange) (compiledColRange, error) {
 
 type opBase struct {
 	env       *execEnv
-	mem       *MemoryAccount
-	outSchema []ColumnType
-	params    Params
+	mem       *eval.MemoryAccount
+	outSchema []eval.ColumnType
+	params    eval.Params
 	stats     OperatorStats
 	opened    bool
 	closed    bool
 }
 
-func newOpBase(env *execEnv, outSchema []ColumnType, params Params) opBase {
+func newOpBase(env *execEnv, outSchema []eval.ColumnType, params eval.Params) opBase {
 	return opBase{
 		env:       env,
-		mem:       NewUnlimitedMemoryAccount(env.rootMem),
+		mem:       eval.NewUnlimitedMemoryAccount(env.rootMem),
 		outSchema: cloneColumnTypes(outSchema),
 		params:    slices.Clone(params),
 	}
@@ -150,7 +151,7 @@ func (b *opBase) startRun() {
 	b.closed = false
 }
 
-func (b *opBase) copyParamsInPlace(params Params) {
+func (b *opBase) copyParamsInPlace(params eval.Params) {
 	if cap(b.params) < len(params) {
 		b.params = slices.Clone(params)
 		return
@@ -160,7 +161,7 @@ func (b *opBase) copyParamsInPlace(params Params) {
 }
 
 type probeResetter interface {
-	resetProbe(ctx context.Context, params Params) error
+	resetProbe(ctx context.Context, params eval.Params) error
 	releaseProbePins() error
 }
 
@@ -204,12 +205,12 @@ func (b *opBase) buildExplain(name, detail string, children []Operator) ExplainN
 	}
 }
 
-func (b *opBase) evalContext(schema []ir.Column) *EvalContext {
-	return b.initEvalContext(&EvalContext{}, schema)
+func (b *opBase) evalContext(schema []ir.Column) *eval.EvalContext {
+	return b.initEvalContext(&eval.EvalContext{}, schema)
 }
 
-func (b *opBase) initEvalContext(dst *EvalContext, schema []ir.Column) *EvalContext {
-	*dst = EvalContext{
+func (b *opBase) initEvalContext(dst *eval.EvalContext, schema []ir.Column) *eval.EvalContext {
+	*dst = eval.EvalContext{
 		Params: b.params,
 		Now:    b.env.now,
 		HasNow: true,
@@ -268,7 +269,7 @@ func splitProjectedCols(cols []uint16, totalCols int) (allInts, recInts []int, r
 	return allInts, recInts, rowKeyPos, nil
 }
 
-func tableScanColumnTypes(tbl *catalog.TableDef, prqlCols []ir.Column, proj []uint16) []ColumnType {
+func tableScanColumnTypes(tbl *catalog.TableDef, prqlCols []ir.Column, proj []uint16) []eval.ColumnType {
 	out := columnTypesFromPRQL(prqlCols)
 	if tbl == nil || len(out) != len(proj) {
 		return out
@@ -304,7 +305,7 @@ func decodeProjectedRowIntoChunk(
 	rowKeyPos int,
 	maxValBytes uint32,
 	valBuf []record.Value,
-	dst *Chunk,
+	dst *eval.Chunk,
 ) ([]record.Value, error) {
 	var vals []record.Value
 	if len(recColIdxs) > 0 {
@@ -340,7 +341,7 @@ func decodeProjectedRowIntoChunk(
 // ---------------------------------------------------------------------------
 
 type compiledEmpty struct {
-	outSchema  []ColumnType
+	outSchema  []eval.ColumnType
 	prqlCols   []ir.Column
 	explainStr string
 }
@@ -353,9 +354,9 @@ func compileEmptyNode(n *plan.PhysicalEmpty) *compiledEmpty {
 	}
 }
 
-func (c *compiledEmpty) schema() []ColumnType    { return c.outSchema }
-func (c *compiledEmpty) prqlSchema() []ir.Column { return c.prqlCols }
-func (c *compiledEmpty) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledEmpty) schema() []eval.ColumnType { return c.outSchema }
+func (c *compiledEmpty) prqlSchema() []ir.Column   { return c.prqlCols }
+func (c *compiledEmpty) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	return &emptyOp{
 		opBase:     newOpBase(env, c.outSchema, params),
 		explainStr: c.explainStr,
@@ -375,7 +376,7 @@ func (o *emptyOp) Open(ctx context.Context) error {
 	return nil
 }
 
-func (o *emptyOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *emptyOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -387,11 +388,11 @@ func (o *emptyOp) Close() error {
 	return nil
 }
 
-func (o *emptyOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *emptyOp) Children() []Operator { return nil }
-func (o *emptyOp) Explain() ExplainNode { return o.buildExplain("Empty", o.explainStr, nil) }
-func (o *emptyOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *emptyOp) Rebind(params Params) error {
+func (o *emptyOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *emptyOp) Children() []Operator      { return nil }
+func (o *emptyOp) Explain() ExplainNode      { return o.buildExplain("Empty", o.explainStr, nil) }
+func (o *emptyOp) Stats() OperatorStats      { return o.snapshotStats() }
+func (o *emptyOp) Rebind(params eval.Params) error {
 	o.params = slices.Clone(params)
 	return nil
 }
@@ -401,14 +402,14 @@ func (o *emptyOp) Rebind(params Params) error {
 // ---------------------------------------------------------------------------
 
 type compiledValues struct {
-	outSchema  []ColumnType
+	outSchema  []eval.ColumnType
 	prqlCols   []ir.Column
-	rows       [][]*ExprEvaluator
+	rows       [][]*eval.ExprEvaluator
 	explainStr string
 }
 
 func compileValuesNode(n *plan.PhysicalValues) (*compiledValues, error) {
-	rows := make([][]*ExprEvaluator, len(n.Rows))
+	rows := make([][]*eval.ExprEvaluator, len(n.Rows))
 	for r, row := range n.Rows {
 		if len(row) != len(n.Columns) {
 			return nil, fmt.Errorf(
@@ -419,9 +420,9 @@ func compileValuesNode(n *plan.PhysicalValues) (*compiledValues, error) {
 				len(n.Columns),
 			)
 		}
-		evalRow := make([]*ExprEvaluator, len(row))
+		evalRow := make([]*eval.ExprEvaluator, len(row))
 		for c, expr := range row {
-			ev, err := NewExprEvaluator(expr, nil, nil)
+			ev, err := eval.NewExprEvaluator(expr, nil, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -437,9 +438,9 @@ func compileValuesNode(n *plan.PhysicalValues) (*compiledValues, error) {
 	}, nil
 }
 
-func (c *compiledValues) schema() []ColumnType    { return c.outSchema }
-func (c *compiledValues) prqlSchema() []ir.Column { return c.prqlCols }
-func (c *compiledValues) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledValues) schema() []eval.ColumnType { return c.outSchema }
+func (c *compiledValues) prqlSchema() []ir.Column   { return c.prqlCols }
+func (c *compiledValues) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	return &valuesOp{
 		opBase: newOpBase(env, c.outSchema, params),
 		tmpl:   c,
@@ -450,7 +451,7 @@ type valuesOp struct {
 	opBase
 	tmpl        *compiledValues
 	rowIdx      int
-	outChunk    *Chunk
+	outChunk    *eval.Chunk
 	batchRows   [][]record.Value
 	colResolved []bool
 }
@@ -465,19 +466,19 @@ func (o *valuesOp) Open(ctx context.Context) error {
 	return nil
 }
 
-func unifyDynamicColumnType(cur ColumnType, val record.Value, allowAdopt bool) ColumnType {
+func unifyDynamicColumnType(cur eval.ColumnType, val record.Value, allowAdopt bool) eval.ColumnType {
 	if val.IsNull() {
 		return cur
 	}
-	vt := columnTypeFromValue(val)
+	vt := eval.ColumnTypeFromValue(val)
 	if allowAdopt {
 		return vt
 	}
 	if cur.Type == record.TypeInt && vt.Type == record.TypeFloat {
-		return ColumnType{Type: record.TypeFloat, Nullable: cur.Nullable}
+		return eval.ColumnType{Type: record.TypeFloat, Nullable: cur.Nullable}
 	}
 	if cur.Type == record.TypeFloat && vt.Type == record.TypeInt {
-		return ColumnType{Type: record.TypeFloat, Nullable: cur.Nullable}
+		return eval.ColumnType{Type: record.TypeFloat, Nullable: cur.Nullable}
 	}
 	return cur
 }
@@ -499,7 +500,7 @@ func (o *valuesOp) ensureBatchRows(batchLen, numCols int) {
 
 func (o *valuesOp) resolveBatchChunk(batchLen int) error {
 	numCols := len(o.outSchema)
-	targetTypes := make([]ColumnType, numCols)
+	targetTypes := make([]eval.ColumnType, numCols)
 	if o.outChunk != nil {
 		for c := range numCols {
 			targetTypes[c] = o.outChunk.Cols[c].ColumnType()
@@ -546,7 +547,7 @@ func (o *valuesOp) resolveBatchChunk(batchLen int) error {
 			o.outChunk.Close()
 			o.outChunk = nil
 		}
-		ch, err := NewChunk(targetTypes, min(len(o.tmpl.rows), DefaultBatchSize), o.mem)
+		ch, err := eval.NewChunk(targetTypes, min(len(o.tmpl.rows), eval.DefaultBatchSize), o.mem)
 		if err != nil {
 			return err
 		}
@@ -574,7 +575,7 @@ func (o *valuesOp) resolveBatchChunk(batchLen int) error {
 	return nil
 }
 
-func (o *valuesOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *valuesOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -587,7 +588,7 @@ func (o *valuesOp) Next(ctx context.Context) (*Chunk, error) {
 		return nil, nil
 	}
 
-	batchEnd := min(o.rowIdx+DefaultBatchSize, len(o.tmpl.rows))
+	batchEnd := min(o.rowIdx+eval.DefaultBatchSize, len(o.tmpl.rows))
 	batchLen := batchEnd - o.rowIdx
 	numCols := len(o.outSchema)
 	o.ensureBatchRows(batchLen, numCols)
@@ -595,7 +596,7 @@ func (o *valuesOp) Next(ctx context.Context) (*Chunk, error) {
 	evalCtx := o.evalContext(o.tmpl.prqlCols)
 	for r := range batchLen {
 		for c, ev := range o.tmpl.rows[o.rowIdx+r] {
-			val, err := ev.evalRow(evalCtx)
+			val, err := ev.EvalRow(evalCtx)
 			if err != nil {
 				return nil, err
 			}
@@ -621,11 +622,11 @@ func (o *valuesOp) Close() error {
 	return nil
 }
 
-func (o *valuesOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *valuesOp) Children() []Operator { return nil }
-func (o *valuesOp) Explain() ExplainNode { return o.buildExplain("Values", o.tmpl.explainStr, nil) }
-func (o *valuesOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *valuesOp) Rebind(params Params) error {
+func (o *valuesOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *valuesOp) Children() []Operator      { return nil }
+func (o *valuesOp) Explain() ExplainNode      { return o.buildExplain("Values", o.tmpl.explainStr, nil) }
+func (o *valuesOp) Stats() OperatorStats      { return o.snapshotStats() }
+func (o *valuesOp) Rebind(params eval.Params) error {
 	_ = o.Close()
 	o.params = slices.Clone(params)
 	return nil
@@ -638,7 +639,7 @@ func (o *valuesOp) Rebind(params Params) error {
 type compiledVirtualScan struct {
 	tableName     string
 	projectedCols []uint16
-	outSchema     []ColumnType
+	outSchema     []eval.ColumnType
 	prqlCols      []ir.Column
 	explainStr    string
 }
@@ -656,9 +657,9 @@ func compileVirtualScanNode(n *plan.PhysicalVirtualScan) (*compiledVirtualScan, 
 	}, nil
 }
 
-func (c *compiledVirtualScan) schema() []ColumnType    { return c.outSchema }
-func (c *compiledVirtualScan) prqlSchema() []ir.Column { return c.prqlCols }
-func (c *compiledVirtualScan) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledVirtualScan) schema() []eval.ColumnType { return c.outSchema }
+func (c *compiledVirtualScan) prqlSchema() []ir.Column   { return c.prqlCols }
+func (c *compiledVirtualScan) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	return &virtualScanOp{
 		opBase: newOpBase(env, c.outSchema, params),
 		tmpl:   c,
@@ -669,7 +670,7 @@ type virtualScanOp struct {
 	opBase
 	tmpl     *compiledVirtualScan
 	cur      VirtualCursor
-	outChunk *Chunk
+	outChunk *eval.Chunk
 	eof      bool
 }
 
@@ -695,7 +696,7 @@ func (o *virtualScanOp) Open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ch, err := NewChunk(o.outSchema, 64, o.mem)
+	ch, err := eval.NewChunk(o.outSchema, 64, o.mem)
 	if err != nil {
 		_ = cur.Close()
 		return err
@@ -706,7 +707,7 @@ func (o *virtualScanOp) Open(ctx context.Context) error {
 	return nil
 }
 
-func (o *virtualScanOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *virtualScanOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -763,13 +764,13 @@ func (o *virtualScanOp) Close() error {
 	return err
 }
 
-func (o *virtualScanOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *virtualScanOp) Children() []Operator { return nil }
+func (o *virtualScanOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *virtualScanOp) Children() []Operator      { return nil }
 func (o *virtualScanOp) Explain() ExplainNode {
 	return o.buildExplain("VirtualScan", o.tmpl.explainStr, nil)
 }
 func (o *virtualScanOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *virtualScanOp) Rebind(params Params) error {
+func (o *virtualScanOp) Rebind(params eval.Params) error {
 	err := o.Close()
 	o.params = slices.Clone(params)
 	return err
@@ -785,7 +786,7 @@ type compiledTableScan struct {
 	projInts      []int
 	recProjInts   []int
 	rowKeyPos     int
-	outSchema     []ColumnType
+	outSchema     []eval.ColumnType
 	prqlCols      []ir.Column
 	hasRange      bool
 	pkRange       compiledColRange
@@ -828,9 +829,9 @@ func compileTableScanNode(n *plan.PhysicalTableScan) (*compiledTableScan, error)
 	return c, nil
 }
 
-func (c *compiledTableScan) schema() []ColumnType    { return c.outSchema }
-func (c *compiledTableScan) prqlSchema() []ir.Column { return c.prqlCols }
-func (c *compiledTableScan) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledTableScan) schema() []eval.ColumnType { return c.outSchema }
+func (c *compiledTableScan) prqlSchema() []ir.Column   { return c.prqlCols }
+func (c *compiledTableScan) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	return &tableScanOp{
 		opBase: newOpBase(env, c.outSchema, params),
 		tmpl:   c,
@@ -847,14 +848,14 @@ type resolvedIntBounds struct {
 	isExact  bool
 }
 
-func resolveEndpointValue(cb compiledBound, ectx *EvalContext) (record.Value, error) {
+func resolveEndpointValue(cb compiledBound, ectx *eval.EvalContext) (record.Value, error) {
 	if cb.eval != nil {
-		return cb.eval.evalRow(ectx)
+		return cb.eval.EvalRow(ectx)
 	}
 	return cb.ep.Value, nil
 }
 
-func resolvePKBounds(cr compiledColRange, ectx *EvalContext) (resolvedIntBounds, error) {
+func resolvePKBounds(cr compiledColRange, ectx *eval.EvalContext) (resolvedIntBounds, error) {
 	var res resolvedIntBounds
 	if cr.colRange.IsExact && cr.lower.ep.IsSet && cr.upper.ep.IsSet &&
 		cr.lower.ep.Expr == cr.upper.ep.Expr && cr.lower.ep.Expr != nil {
@@ -942,7 +943,7 @@ type tableScanOp struct {
 	table       btree.Table
 	bounds      resolvedIntBounds
 	cur         *btree.TableCursor
-	outChunk    *Chunk
+	outChunk    *eval.Chunk
 	valBuf      []record.Value
 	rowScratch  []byte
 	remaining   int64
@@ -951,7 +952,7 @@ type tableScanOp struct {
 	eof         bool
 }
 
-func (o *tableScanOp) initRunState(params Params) error {
+func (o *tableScanOp) initRunState(params eval.Params) error {
 	if o.env.pageReader == nil {
 		return fmt.Errorf("%w: TableScan requires PageReader", ErrInvalidArgument)
 	}
@@ -969,13 +970,13 @@ func (o *tableScanOp) prepareProbe() error {
 	o.started = false
 	o.eof = false
 	o.remaining = o.tmpl.limitHint
-	o.curBatchCap = DefaultBatchSize
-	if o.tmpl.batchSizeHint > 0 && o.tmpl.batchSizeHint < DefaultBatchSize {
+	o.curBatchCap = eval.DefaultBatchSize
+	if o.tmpl.batchSizeHint > 0 && o.tmpl.batchSizeHint < eval.DefaultBatchSize {
 		o.curBatchCap = o.tmpl.batchSizeHint
 	}
 
 	if o.tmpl.hasRange {
-		var ectx EvalContext
+		var ectx eval.EvalContext
 		bounds, err := resolvePKBounds(o.tmpl.pkRange, o.initEvalContext(&ectx, nil))
 		if err != nil {
 			return err
@@ -995,11 +996,11 @@ func (o *tableScanOp) prepareProbe() error {
 		case o.bounds.isExact:
 			initCap = 1
 		case o.tmpl.limitHint > 0:
-			initCap = max(int(min(o.tmpl.limitHint, int64(DefaultBatchSize))), 1)
+			initCap = max(int(min(o.tmpl.limitHint, int64(eval.DefaultBatchSize))), 1)
 		case o.tmpl.batchSizeHint > 0:
-			initCap = max(min(o.tmpl.batchSizeHint, DefaultBatchSize), 1)
+			initCap = max(min(o.tmpl.batchSizeHint, eval.DefaultBatchSize), 1)
 		}
-		ch, err := NewChunk(o.outSchema, initCap, o.mem)
+		ch, err := eval.NewChunk(o.outSchema, initCap, o.mem)
 		if err != nil {
 			return err
 		}
@@ -1027,7 +1028,7 @@ func (o *tableScanOp) Open(ctx context.Context) error {
 	return o.prepareProbe()
 }
 
-func (o *tableScanOp) resetProbe(ctx context.Context, params Params) error {
+func (o *tableScanOp) resetProbe(ctx context.Context, params eval.Params) error {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -1097,7 +1098,7 @@ func (o *tableScanOp) keyInBounds(k int64) bool {
 	return !o.bounds.hasLower || k >= o.bounds.lower
 }
 
-func (o *tableScanOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *tableScanOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	var start time.Time
 	collectStats := o.env != nil && o.env.collectStats
 	if collectStats {
@@ -1219,8 +1220,8 @@ func (o *tableScanOp) Next(ctx context.Context) (*Chunk, error) {
 	if o.outChunk.LogicalLen() == 0 {
 		return nil, nil
 	}
-	if o.tmpl.batchSizeHint > 0 && o.curBatchCap < DefaultBatchSize {
-		o.curBatchCap = min(o.curBatchCap*2, DefaultBatchSize)
+	if o.tmpl.batchSizeHint > 0 && o.curBatchCap < eval.DefaultBatchSize {
+		o.curBatchCap = min(o.curBatchCap*2, eval.DefaultBatchSize)
 	}
 	o.stats.RowsOut += int64(o.outChunk.LogicalLen())
 	o.stats.ChunksOut++
@@ -1247,13 +1248,13 @@ func (o *tableScanOp) Close() error {
 	return err
 }
 
-func (o *tableScanOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *tableScanOp) Children() []Operator { return nil }
+func (o *tableScanOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *tableScanOp) Children() []Operator      { return nil }
 func (o *tableScanOp) Explain() ExplainNode {
 	return o.buildExplain("TableScan", o.tmpl.explainStr, nil)
 }
 func (o *tableScanOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *tableScanOp) Rebind(params Params) error {
+func (o *tableScanOp) Rebind(params eval.Params) error {
 	err := o.Close()
 	o.params = slices.Clone(params)
 	return err
@@ -1301,12 +1302,12 @@ type compiledIndexScan struct {
 	keyColIdxs    []int
 	keySubCols    []int
 	keyPaths      [][]int
-	keyEvals      []*ExprEvaluator
+	keyEvals      []*eval.ExprEvaluator
 	keyIsDynamic  []bool
 	projInts      []int
 	recProjInts   []int
 	rowKeyPos     int
-	outSchema     []ColumnType
+	outSchema     []eval.ColumnType
 	prqlCols      []ir.Column
 	keyBounds     []compiledColRange
 	reverse       bool
@@ -1368,7 +1369,7 @@ func compileIndexScanNode(n *plan.PhysicalIndexScan) (*compiledIndexScan, error)
 		return nil, fmt.Errorf("%w: %d key bounds exceed %d index keys",
 			ErrInvalidArgument, len(n.KeyBounds), len(n.Index.Keys))
 	}
-	tblColTypes := ColumnTypesFromSchema(recSchema)
+	tblColTypes := eval.ColumnTypesFromSchema(recSchema)
 	for colIdx, colDef := range n.Table.Columns {
 		if colIdx < len(tblColTypes) && colDef.EnumID != 0 {
 			tblColTypes[colIdx].EnumID = colDef.EnumID
@@ -1379,13 +1380,13 @@ func compileIndexScanNode(n *plan.PhysicalIndexScan) (*compiledIndexScan, error)
 	keyColIdxs := make([]int, numKeys)
 	keySubCols := make([]int, numKeys)
 	keyPaths := make([][]int, numKeys)
-	keyEvals := make([]*ExprEvaluator, numKeys)
+	keyEvals := make([]*eval.ExprEvaluator, numKeys)
 	keyIsDynamic := make([]bool, numKeys)
 	for i, k := range n.Index.Keys {
 		keyColIdxs[i] = -1
 		keySubCols[i] = -1
 		if k.Expr != nil {
-			ev, err := NewExprEvaluator(k.Expr, tblColTypes, nil)
+			ev, err := eval.NewExprEvaluator(k.Expr, tblColTypes, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -1552,9 +1553,9 @@ func compileIndexScanNode(n *plan.PhysicalIndexScan) (*compiledIndexScan, error)
 	}, nil
 }
 
-func (c *compiledIndexScan) schema() []ColumnType    { return c.outSchema }
-func (c *compiledIndexScan) prqlSchema() []ir.Column { return c.prqlCols }
-func (c *compiledIndexScan) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledIndexScan) schema() []eval.ColumnType { return c.outSchema }
+func (c *compiledIndexScan) prqlSchema() []ir.Column   { return c.prqlCols }
+func (c *compiledIndexScan) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	return &indexScanOp{
 		opBase:  newOpBase(env, c.outSchema, params),
 		tmpl:    c,
@@ -1568,7 +1569,7 @@ type truncatedBoundCheck struct {
 	colIdx  int
 	subCol  int
 	keyPath []int
-	keyEval *ExprEvaluator
+	keyEval *eval.ExprEvaluator
 	enumID  int
 	hasLo   bool
 	loVal   record.Value
@@ -1736,7 +1737,7 @@ func resolveSingleIndexColBound(
 	cb compiledColRange,
 	spec record.KeyColumnSpec,
 	isDynamic bool,
-	ectx *EvalContext,
+	ectx *eval.EvalContext,
 ) (loVal record.Value, hasLo, loIncl bool, hiVal record.Value, hasHi, hiIncl, empty bool, resolvedSpec record.KeyColumnSpec, err error) {
 	resolvedSpec = spec
 	dyn := isDynamic || spec.Dynamic
@@ -1895,7 +1896,7 @@ func tightenScratchByteInterval(sc *indexRangeScratch, newLo, newHi []byte) {
 
 func resolveIndexKeyRange(
 	tmpl *compiledIndexScan,
-	ectx *EvalContext,
+	ectx *eval.EvalContext,
 	sc *indexRangeScratch,
 ) (resolvedIndexRange, error) {
 	if sc == nil {
@@ -2088,7 +2089,7 @@ type indexScanOp struct {
 	resumeKey    []byte
 	resumeRK     int64
 	rkBatch      []int64
-	outChunk     *Chunk
+	outChunk     *eval.Chunk
 	valBuf       []record.Value
 	rowScratch   []byte
 	truncRowBuf  []record.Value
@@ -2100,7 +2101,7 @@ type indexScanOp struct {
 	indexEOF     bool
 }
 
-func (o *indexScanOp) initRunState(params Params) error {
+func (o *indexScanOp) initRunState(params eval.Params) error {
 	if o.env.pageReader == nil {
 		return fmt.Errorf("%w: IndexScan requires PageReader", ErrInvalidArgument)
 	}
@@ -2131,14 +2132,14 @@ func (o *indexScanOp) prepareProbe() error {
 	o.remaining = o.tmpl.limitHint
 	maxBatch := indexFetchBatchSize
 	if o.tmpl.indexOnly {
-		maxBatch = DefaultBatchSize
+		maxBatch = eval.DefaultBatchSize
 	}
 	o.curBatchCap = maxBatch
 	if o.tmpl.batchSizeHint > 0 && o.tmpl.batchSizeHint < maxBatch {
 		o.curBatchCap = o.tmpl.batchSizeHint
 	}
 
-	var ectx EvalContext
+	var ectx eval.EvalContext
 	kr, err := resolveIndexKeyRange(o.tmpl, o.initEvalContext(&ectx, nil), &o.rangeScratch)
 	if err != nil {
 		return err
@@ -2159,7 +2160,7 @@ func (o *indexScanOp) prepareProbe() error {
 		case o.tmpl.batchSizeHint > 0:
 			initCap = max(min(o.tmpl.batchSizeHint, maxBatch), 1)
 		}
-		ch, err := NewChunk(o.outSchema, initCap, o.mem)
+		ch, err := eval.NewChunk(o.outSchema, initCap, o.mem)
 		if err != nil {
 			return err
 		}
@@ -2187,7 +2188,7 @@ func (o *indexScanOp) Open(ctx context.Context) error {
 	return o.prepareProbe()
 }
 
-func (o *indexScanOp) resetProbe(ctx context.Context, params Params) error {
+func (o *indexScanOp) resetProbe(ctx context.Context, params eval.Params) error {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -2362,9 +2363,9 @@ func (o *indexScanOp) matchesTruncCheck(ctx context.Context, rowBytes []byte) (b
 		}
 		o.truncRowBuf = rowVals
 		ectx := o.evalContext(nil)
-		ectx.Row = SliceRowView(rowVals)
+		ectx.Row = eval.SliceRowView(rowVals)
 		ectx.DisallowVolatile = true
-		val, err := tc.keyEval.evalRow(ectx)
+		val, err := tc.keyEval.EvalRow(ectx)
 		if err != nil {
 			return false, err
 		}
@@ -2460,7 +2461,7 @@ func (o *indexScanOp) appendIndexOnlyRow(rk int64, keyBytes, incBytes []byte) (b
 	return true, nil
 }
 
-func (o *indexScanOp) nextIndexOnlyBatch(ctx context.Context) (*Chunk, error) {
+func (o *indexScanOp) nextIndexOnlyBatch(ctx context.Context) (*eval.Chunk, error) {
 	for !o.indexEOF {
 		if o.tmpl.limitHint > 0 && o.remaining <= 0 {
 			o.indexEOF = true
@@ -2557,8 +2558,8 @@ func (o *indexScanOp) nextIndexOnlyBatch(ctx context.Context) (*Chunk, error) {
 			return nil, err
 		}
 		if o.outChunk.LogicalLen() > 0 {
-			if o.tmpl.batchSizeHint > 0 && o.curBatchCap < DefaultBatchSize {
-				o.curBatchCap = min(o.curBatchCap*2, DefaultBatchSize)
+			if o.tmpl.batchSizeHint > 0 && o.curBatchCap < eval.DefaultBatchSize {
+				o.curBatchCap = min(o.curBatchCap*2, eval.DefaultBatchSize)
 			}
 			o.stats.RowsOut += int64(o.outChunk.LogicalLen())
 			o.stats.ChunksOut++
@@ -2568,7 +2569,7 @@ func (o *indexScanOp) nextIndexOnlyBatch(ctx context.Context) (*Chunk, error) {
 	return nil, nil
 }
 
-func (o *indexScanOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *indexScanOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	var start time.Time
 	collectStats := o.env != nil && o.env.collectStats
 	if collectStats {
@@ -2731,8 +2732,8 @@ func (o *indexScanOp) Close() error {
 	return nil
 }
 
-func (o *indexScanOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *indexScanOp) Children() []Operator { return nil }
+func (o *indexScanOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *indexScanOp) Children() []Operator      { return nil }
 func (o *indexScanOp) Explain() ExplainNode {
 	name := "IndexScan"
 	if o.tmpl.indexOnly {
@@ -2741,7 +2742,7 @@ func (o *indexScanOp) Explain() ExplainNode {
 	return o.buildExplain(name, o.tmpl.explainStr, nil)
 }
 func (o *indexScanOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *indexScanOp) Rebind(params Params) error {
+func (o *indexScanOp) Rebind(params eval.Params) error {
 	err := o.Close()
 	o.params = slices.Clone(params)
 	return err
@@ -2758,7 +2759,7 @@ type compiledIndexUnion struct {
 	projInts    []int
 	recProjInts []int
 	rowKeyPos   int
-	outSchema   []ColumnType
+	outSchema   []eval.ColumnType
 	prqlCols    []ir.Column
 	explainStr  string
 }
@@ -2801,9 +2802,9 @@ func compileIndexUnionNode(n *plan.PhysicalIndexUnion) (*compiledIndexUnion, err
 	}, nil
 }
 
-func (c *compiledIndexUnion) schema() []ColumnType    { return c.outSchema }
-func (c *compiledIndexUnion) prqlSchema() []ir.Column { return c.prqlCols }
-func (c *compiledIndexUnion) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledIndexUnion) schema() []eval.ColumnType { return c.outSchema }
+func (c *compiledIndexUnion) prqlSchema() []ir.Column   { return c.prqlCols }
+func (c *compiledIndexUnion) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	branches := make([]Operator, len(c.branches))
 	for i, b := range c.branches {
 		op, err := b.instantiate(env, params)
@@ -2833,7 +2834,7 @@ type indexUnionOp struct {
 	cursor        int
 	collected     bool
 	reservedBytes int64
-	outChunk      *Chunk
+	outChunk      *eval.Chunk
 	valBuf        []record.Value
 	rowScratch    []byte
 }
@@ -2863,7 +2864,7 @@ func (o *indexUnionOp) Open(ctx context.Context) error {
 		MaxValueBytes: o.env.maxValueBytes,
 	}
 
-	ch, err := NewChunk(o.outSchema, DefaultBatchSize, o.mem)
+	ch, err := eval.NewChunk(o.outSchema, eval.DefaultBatchSize, o.mem)
 	if err != nil {
 		return err
 	}
@@ -2935,7 +2936,7 @@ func (o *indexUnionOp) collectRowKeys(ctx context.Context) error {
 	return nil
 }
 
-func (o *indexUnionOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *indexUnionOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -2963,7 +2964,7 @@ func (o *indexUnionOp) Next(ctx context.Context) (*Chunk, error) {
 	o.outChunk.Reset()
 	prevReads := o.reader.reads
 	prevBytes := o.outChunk.EstimatedBytes()
-	end := min(o.cursor+DefaultBatchSize, len(o.rowKeys))
+	end := min(o.cursor+eval.DefaultBatchSize, len(o.rowKeys))
 	for _, rk := range o.rowKeys[o.cursor:end] {
 		if len(o.tmpl.recProjInts) == 0 {
 			var vals []record.Value
@@ -3036,13 +3037,13 @@ func (o *indexUnionOp) Close() error {
 	return firstErr
 }
 
-func (o *indexUnionOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *indexUnionOp) Children() []Operator { return slices.Clone(o.branches) }
+func (o *indexUnionOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *indexUnionOp) Children() []Operator      { return slices.Clone(o.branches) }
 func (o *indexUnionOp) Explain() ExplainNode {
 	return o.buildExplain("IndexUnion", o.tmpl.explainStr, o.branches)
 }
 func (o *indexUnionOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *indexUnionOp) Rebind(params Params) error {
+func (o *indexUnionOp) Rebind(params eval.Params) error {
 	firstErr := o.Close()
 	o.params = slices.Clone(params)
 	for _, b := range o.branches {
@@ -3059,7 +3060,7 @@ func (o *indexUnionOp) Rebind(params Params) error {
 
 type compiledFilter struct {
 	input      compiledNode
-	predEval   *ExprEvaluator
+	predEval   *eval.ExprEvaluator
 	inPRQLCols []ir.Column
 	explainStr string
 }
@@ -3072,7 +3073,7 @@ func compileFilterNode(n *plan.PhysicalFilter) (*compiledFilter, error) {
 	if err != nil {
 		return nil, err
 	}
-	predEval, err := NewExprEvaluator(n.Predicate, inNode.schema(), inNode.prqlSchema())
+	predEval, err := eval.NewExprEvaluator(n.Predicate, inNode.schema(), inNode.prqlSchema())
 	if err != nil {
 		return nil, err
 	}
@@ -3084,9 +3085,9 @@ func compileFilterNode(n *plan.PhysicalFilter) (*compiledFilter, error) {
 	}, nil
 }
 
-func (c *compiledFilter) schema() []ColumnType    { return c.input.schema() }
-func (c *compiledFilter) prqlSchema() []ir.Column { return c.input.prqlSchema() }
-func (c *compiledFilter) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledFilter) schema() []eval.ColumnType { return c.input.schema() }
+func (c *compiledFilter) prqlSchema() []ir.Column   { return c.input.prqlSchema() }
+func (c *compiledFilter) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	child, err := c.input.instantiate(env, params)
 	if err != nil {
 		return nil, err
@@ -3118,7 +3119,7 @@ func (o *filterOp) Open(ctx context.Context) error {
 	return o.child.Open(ctx)
 }
 
-func (o *filterOp) resetProbe(ctx context.Context, params Params) error {
+func (o *filterOp) resetProbe(ctx context.Context, params eval.Params) error {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -3138,7 +3139,7 @@ func (o *filterOp) releaseProbePins() error {
 	return o.child.(probeResetter).releaseProbePins()
 }
 
-func (o *filterOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *filterOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -3183,13 +3184,13 @@ func (o *filterOp) Close() error {
 	return o.child.Close()
 }
 
-func (o *filterOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *filterOp) Children() []Operator { return []Operator{o.child} }
+func (o *filterOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *filterOp) Children() []Operator      { return []Operator{o.child} }
 func (o *filterOp) Explain() ExplainNode {
 	return o.buildExplain("Filter", o.tmpl.explainStr, []Operator{o.child})
 }
 func (o *filterOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *filterOp) Rebind(params Params) error {
+func (o *filterOp) Rebind(params eval.Params) error {
 	o.params = slices.Clone(params)
 	return o.child.Rebind(params)
 }
@@ -3200,10 +3201,10 @@ func (o *filterOp) Rebind(params Params) error {
 
 type compiledProject struct {
 	input           compiledNode
-	exprEvals       []*ExprEvaluator
+	exprEvals       []*eval.ExprEvaluator
 	passThroughCols []int
 	allPassThrough  bool
-	outSchema       []ColumnType
+	outSchema       []eval.ColumnType
 	prqlCols        []ir.Column
 	inPRQLCols      []ir.Column
 	explainStr      string
@@ -3227,11 +3228,11 @@ func compileProjectNode(n *plan.PhysicalProject) (*compiledProject, error) {
 	}
 	inTypes := inNode.schema()
 	inPRQL := inNode.prqlSchema()
-	evals := make([]*ExprEvaluator, len(n.Exprs))
+	evals := make([]*eval.ExprEvaluator, len(n.Exprs))
 	passThroughCols := make([]int, len(n.Exprs))
 	allPassThrough := len(n.Exprs) > 0
 	for i, expr := range n.Exprs {
-		ev, err := NewExprEvaluator(expr, inTypes, inPRQL)
+		ev, err := eval.NewExprEvaluator(expr, inTypes, inPRQL)
 		if err != nil {
 			return nil, err
 		}
@@ -3255,9 +3256,9 @@ func compileProjectNode(n *plan.PhysicalProject) (*compiledProject, error) {
 	}, nil
 }
 
-func (c *compiledProject) schema() []ColumnType    { return c.outSchema }
-func (c *compiledProject) prqlSchema() []ir.Column { return c.prqlCols }
-func (c *compiledProject) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledProject) schema() []eval.ColumnType { return c.outSchema }
+func (c *compiledProject) prqlSchema() []ir.Column   { return c.prqlCols }
+func (c *compiledProject) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	child, err := c.input.instantiate(env, params)
 	if err != nil {
 		return nil, err
@@ -3265,14 +3266,11 @@ func (c *compiledProject) instantiate(env *execEnv, params Params) (Operator, er
 	base := newOpBase(env, c.outSchema, params)
 	nCols := len(c.exprEvals)
 	return &projectOp{
-		opBase: base,
-		tmpl:   c,
-		child:  child,
-		outChunk: &Chunk{
-			Cols: make([]*Vector, nCols),
-			mem:  base.mem,
-		},
-		owned: make([]bool, nCols),
+		opBase:   base,
+		tmpl:     c,
+		child:    child,
+		outChunk: eval.NewChunkFromVectors(make([]*eval.Vector, nCols), base.mem),
+		owned:    make([]bool, nCols),
 	}, nil
 }
 
@@ -3280,7 +3278,7 @@ type projectOp struct {
 	opBase
 	tmpl     *compiledProject
 	child    Operator
-	outChunk *Chunk
+	outChunk *eval.Chunk
 	owned    []bool
 }
 
@@ -3301,10 +3299,7 @@ func (o *projectOp) Open(ctx context.Context) error {
 func (o *projectOp) ensureOutChunk() {
 	nCols := len(o.tmpl.exprEvals)
 	if o.outChunk == nil {
-		o.outChunk = &Chunk{
-			Cols: make([]*Vector, nCols),
-			mem:  o.mem,
-		}
+		o.outChunk = eval.NewChunkFromVectors(make([]*eval.Vector, nCols), o.mem)
 	}
 	if len(o.owned) != nCols {
 		o.owned = make([]bool, nCols)
@@ -3329,7 +3324,7 @@ func (o *projectOp) releaseOwnedVectors() {
 	o.outChunk.HasSel = false
 }
 
-func (o *projectOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *projectOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -3370,15 +3365,15 @@ func (o *projectOp) Next(ctx context.Context) (*Chunk, error) {
 			}
 			o.outChunk.Len = inChunk.Len
 			if inChunk.HasSel {
-				prevSelBytes := o.outChunk.reservedBytes
+				prevSelBytes := o.outChunk.SelReservedBytes()
 				prevSelCap := cap(o.outChunk.Sel)
 				if err := o.outChunk.SetSelection(inChunk.Sel); err != nil {
 					o.releaseOwnedVectors()
 					return nil, err
 				}
 				if o.mem != nil {
-					if o.outChunk.reservedBytes > prevSelBytes {
-						o.stats.AllocBytes += o.outChunk.reservedBytes - prevSelBytes
+					if curSelBytes := o.outChunk.SelReservedBytes(); curSelBytes > prevSelBytes {
+						o.stats.AllocBytes += curSelBytes - prevSelBytes
 					}
 				} else if curSelCap := cap(o.outChunk.Sel); curSelCap > prevSelCap {
 					o.stats.AllocBytes += int64(curSelCap-prevSelCap) * 4
@@ -3424,10 +3419,7 @@ func (o *projectOp) Close() error {
 				col.Close()
 			}
 		}
-		if o.outChunk.mem != nil && o.outChunk.reservedBytes > 0 {
-			o.outChunk.mem.Release(o.outChunk.reservedBytes)
-			o.outChunk.reservedBytes = 0
-		}
+		o.outChunk.ReleaseSelection()
 		o.outChunk = nil
 	}
 	o.owned = nil
@@ -3435,13 +3427,13 @@ func (o *projectOp) Close() error {
 	return o.child.Close()
 }
 
-func (o *projectOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *projectOp) Children() []Operator { return []Operator{o.child} }
+func (o *projectOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *projectOp) Children() []Operator      { return []Operator{o.child} }
 func (o *projectOp) Explain() ExplainNode {
 	return o.buildExplain("Project", o.tmpl.explainStr, []Operator{o.child})
 }
 func (o *projectOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *projectOp) Rebind(params Params) error {
+func (o *projectOp) Rebind(params eval.Params) error {
 	o.releaseOwnedVectors()
 	o.params = slices.Clone(params)
 	return o.child.Rebind(params)
@@ -3456,8 +3448,8 @@ type compiledLimit struct {
 	offset     int64
 	limit      int64
 	hasLimit   bool
-	startEval  *ExprEvaluator
-	endEval    *ExprEvaluator
+	startEval  *eval.ExprEvaluator
+	endEval    *eval.ExprEvaluator
 	explainStr string
 }
 
@@ -3472,15 +3464,15 @@ func compileLimitNode(n *plan.PhysicalLimit) (*compiledLimit, error) {
 	if err != nil {
 		return nil, err
 	}
-	var startEval, endEval *ExprEvaluator
+	var startEval, endEval *eval.ExprEvaluator
 	if n.StartExpr != nil {
-		startEval, err = NewExprEvaluator(n.StartExpr, nil, nil)
+		startEval, err = eval.NewExprEvaluator(n.StartExpr, nil, nil)
 		if err != nil {
 			return nil, err
 		}
 	}
 	if n.EndExpr != nil {
-		endEval, err = NewExprEvaluator(n.EndExpr, nil, nil)
+		endEval, err = eval.NewExprEvaluator(n.EndExpr, nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -3496,9 +3488,9 @@ func compileLimitNode(n *plan.PhysicalLimit) (*compiledLimit, error) {
 	}, nil
 }
 
-func (c *compiledLimit) schema() []ColumnType    { return c.input.schema() }
-func (c *compiledLimit) prqlSchema() []ir.Column { return c.input.prqlSchema() }
-func (c *compiledLimit) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledLimit) schema() []eval.ColumnType { return c.input.schema() }
+func (c *compiledLimit) prqlSchema() []ir.Column   { return c.input.prqlSchema() }
+func (c *compiledLimit) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	child, err := c.input.instantiate(env, params)
 	if err != nil {
 		return nil, err
@@ -3532,7 +3524,7 @@ func (o *limitOp) resolveBounds() error {
 
 	evalCtx := o.evalContext(nil)
 	if o.tmpl.startEval != nil {
-		sv, err := o.tmpl.startEval.evalRow(evalCtx)
+		sv, err := o.tmpl.startEval.EvalRow(evalCtx)
 		if err != nil {
 			return err
 		}
@@ -3555,7 +3547,7 @@ func (o *limitOp) resolveBounds() error {
 	}
 
 	if o.tmpl.endEval != nil {
-		ev, err := o.tmpl.endEval.evalRow(evalCtx)
+		ev, err := o.tmpl.endEval.EvalRow(evalCtx)
 		if err != nil {
 			return err
 		}
@@ -3615,7 +3607,7 @@ func (o *limitOp) Open(ctx context.Context) error {
 	return o.child.Open(ctx)
 }
 
-func (o *limitOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *limitOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -3696,13 +3688,13 @@ func (o *limitOp) Close() error {
 	return o.child.Close()
 }
 
-func (o *limitOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *limitOp) Children() []Operator { return []Operator{o.child} }
+func (o *limitOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *limitOp) Children() []Operator      { return []Operator{o.child} }
 func (o *limitOp) Explain() ExplainNode {
 	return o.buildExplain("Limit", o.tmpl.explainStr, []Operator{o.child})
 }
 func (o *limitOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *limitOp) Rebind(params Params) error {
+func (o *limitOp) Rebind(params eval.Params) error {
 	o.params = slices.Clone(params)
 	o.childClosed = false
 	return o.child.Rebind(params)
@@ -3713,7 +3705,7 @@ func (o *limitOp) Rebind(params Params) error {
 // ---------------------------------------------------------------------------
 
 type compiledSortKey struct {
-	eval         *ExprEvaluator
+	eval         *eval.ExprEvaluator
 	desc         bool
 	enumID       int
 	directColIdx int
@@ -3730,7 +3722,7 @@ func compileSortKeys(fields []ir.SortField, inNode compiledNode) ([]compiledSort
 		if sf.Expr == nil {
 			return nil, fmt.Errorf("%w: sort key %d has nil expression", ErrInvalidArgument, i)
 		}
-		ev, err := NewExprEvaluator(sf.Expr, inTypes, inPRQL)
+		ev, err := eval.NewExprEvaluator(sf.Expr, inTypes, inPRQL)
 		if err != nil {
 			return nil, err
 		}
@@ -3738,7 +3730,7 @@ func compileSortKeys(fields []ir.SortField, inNode compiledNode) ([]compiledSort
 			eval:         ev,
 			desc:         sf.Desc,
 			enumID:       ev.OutputType().EnumID,
-			directColIdx: directColIndex(ev),
+			directColIdx: eval.DirectColIndex(ev),
 		}
 	}
 	return keys, nil
@@ -3747,11 +3739,11 @@ func compileSortKeys(fields []ir.SortField, inNode compiledNode) ([]compiledSort
 func evalSortKeyVectors(
 	ctx context.Context,
 	keys []compiledSortKey,
-	chunk *Chunk,
-	mem *MemoryAccount,
-	evalCtx *EvalContext,
-) ([]*Vector, int64, error) {
-	vecs := make([]*Vector, len(keys))
+	chunk *eval.Chunk,
+	mem *eval.MemoryAccount,
+	evalCtx *eval.EvalContext,
+) ([]*eval.Vector, int64, error) {
+	vecs := make([]*eval.Vector, len(keys))
 	var alloc int64
 	for i, k := range keys {
 		v, err := k.eval.EvalBatch(ctx, chunk, mem, evalCtx)
@@ -3770,10 +3762,10 @@ func evalSortKeyVectors(
 func evalComputedSortKeyVectors(
 	ctx context.Context,
 	keys []compiledSortKey,
-	chunk *Chunk,
-	mem *MemoryAccount,
-	evalCtx *EvalContext,
-) ([]*Vector, int64, error) {
+	chunk *eval.Chunk,
+	mem *eval.MemoryAccount,
+	evalCtx *eval.EvalContext,
+) ([]*eval.Vector, int64, error) {
 	hasComputed := false
 	for _, k := range keys {
 		if k.directColIdx < 0 {
@@ -3784,7 +3776,7 @@ func evalComputedSortKeyVectors(
 	if !hasComputed {
 		return nil, 0, nil
 	}
-	vecs := make([]*Vector, len(keys))
+	vecs := make([]*eval.Vector, len(keys))
 	var alloc int64
 	for i, k := range keys {
 		if k.directColIdx >= 0 {
@@ -3805,7 +3797,7 @@ func evalComputedSortKeyVectors(
 	return vecs, alloc, nil
 }
 
-func closeSortKeyVectors(vecs []*Vector) {
+func closeSortKeyVectors(vecs []*eval.Vector) {
 	for _, v := range vecs {
 		if v != nil {
 			v.Close()
@@ -3844,9 +3836,9 @@ func compileSortNode(n *plan.PhysicalSort) (*compiledSort, error) {
 	}, nil
 }
 
-func (c *compiledSort) schema() []ColumnType    { return c.input.schema() }
-func (c *compiledSort) prqlSchema() []ir.Column { return c.input.prqlSchema() }
-func (c *compiledSort) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledSort) schema() []eval.ColumnType { return c.input.schema() }
+func (c *compiledSort) prqlSchema() []ir.Column   { return c.input.prqlSchema() }
+func (c *compiledSort) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	child, err := c.input.instantiate(env, params)
 	if err != nil {
 		return nil, err
@@ -3868,13 +3860,13 @@ type sortOp struct {
 	opBase
 	tmpl         *compiledSort
 	child        Operator
-	dataChunks   []*Chunk
-	keyVecs      [][]*Vector
+	dataChunks   []*eval.Chunk
+	keyVecs      [][]*eval.Vector
 	refs         []sortRowRef
 	refsReserved int64
-	colTypes     []ColumnType
+	colTypes     []eval.ColumnType
 	colAllNull   []bool
-	outChunk     *Chunk
+	outChunk     *eval.Chunk
 	emitPos      int
 	materialized bool
 	childClosed  bool
@@ -3923,7 +3915,7 @@ func (o *sortOp) releaseStorage() {
 	o.colAllNull = nil
 }
 
-func chunkColHasNonNull(ch *Chunk, col int) bool {
+func chunkColHasNonNull(ch *eval.Chunk, col int) bool {
 	vec := ch.Cols[col]
 	n := ch.LogicalLen()
 	for i := range n {
@@ -3935,13 +3927,13 @@ func chunkColHasNonNull(ch *Chunk, col int) bool {
 }
 
 func reconcileChunkTypes(
-	inChunk *Chunk,
-	colTypes *[]ColumnType,
+	inChunk *eval.Chunk,
+	colTypes *[]eval.ColumnType,
 	colAllNull *[]bool,
-	onMigrate func(col int, from, to ColumnType) error,
+	onMigrate func(col int, from, to eval.ColumnType) error,
 ) error {
 	if *colTypes == nil {
-		types := make([]ColumnType, len(inChunk.Cols))
+		types := make([]eval.ColumnType, len(inChunk.Cols))
 		allNull := make([]bool, len(inChunk.Cols))
 		for i, col := range inChunk.Cols {
 			types[i] = col.ColumnType()
@@ -3998,16 +3990,16 @@ func reconcileChunkTypes(
 }
 
 func migrateSortChunkColumn(
-	chunks []*Chunk,
+	chunks []*eval.Chunk,
 	col int,
-	from, to ColumnType,
-	mem *MemoryAccount,
+	from, to eval.ColumnType,
+	mem *eval.MemoryAccount,
 ) (int64, error) {
 	var allocDelta int64
 	for _, ch := range chunks {
 		oldVec := ch.Cols[col]
 		n := oldVec.Len()
-		newVec, err := NewVector(to, max(n, 1), mem)
+		newVec, err := eval.NewVector(to, max(n, 1), mem)
 		if err != nil {
 			return allocDelta, err
 		}
@@ -4026,7 +4018,7 @@ func migrateSortChunkColumn(
 	return allocDelta, nil
 }
 
-func populateMigratedSortVec(oldVec, newVec *Vector, n int, from, to ColumnType) error {
+func populateMigratedSortVec(oldVec, newVec *eval.Vector, n int, from, to eval.ColumnType) error {
 	if from.Type == record.TypeInt && to.Type == record.TypeFloat {
 		ints := oldVec.Ints()
 		for r := range n {
@@ -4050,7 +4042,7 @@ func populateMigratedSortVec(oldVec, newVec *Vector, n int, from, to ColumnType)
 	return nil
 }
 
-func compactChunkWithWidening(src, dst *Chunk, colTypes []ColumnType) error {
+func compactChunkWithWidening(src, dst *eval.Chunk, colTypes []eval.ColumnType) error {
 	n := src.LogicalLen()
 	for c, dstVec := range dst.Cols {
 		srcVec := src.Cols[c]
@@ -4072,9 +4064,9 @@ func compactChunkWithWidening(src, dst *Chunk, colTypes []ColumnType) error {
 }
 
 func copyWidenedOrNullColumn(
-	src *Chunk,
-	srcVec, dstVec *Vector,
-	target ColumnType,
+	src *eval.Chunk,
+	srcVec, dstVec *eval.Vector,
+	target eval.ColumnType,
 	n int,
 ) error {
 	for i := range n {
@@ -4137,7 +4129,7 @@ func (o *sortOp) materializeAndSort(ctx context.Context) error {
 			inChunk,
 			&o.colTypes,
 			&o.colAllNull,
-			func(col int, from, to ColumnType) error {
+			func(col int, from, to eval.ColumnType) error {
 				delta, mErr := migrateSortChunkColumn(o.dataChunks, col, from, to, o.mem)
 				o.stats.AllocBytes += delta
 				return mErr
@@ -4147,7 +4139,7 @@ func (o *sortOp) materializeAndSort(ctx context.Context) error {
 			return err
 		}
 
-		matChunk, err := NewChunk(o.colTypes, n, o.mem)
+		matChunk, err := eval.NewChunk(o.colTypes, n, o.mem)
 		if err != nil {
 			o.releaseStorage()
 			return err
@@ -4199,7 +4191,7 @@ func (o *sortOp) materializeAndSort(ctx context.Context) error {
 			return 0
 		}
 		for i, k := range o.tmpl.keys {
-			var vaVec, vbVec *Vector
+			var vaVec, vbVec *eval.Vector
 			if k.directColIdx >= 0 {
 				vaVec = o.dataChunks[a.batchIdx].Cols[k.directColIdx]
 				vbVec = o.dataChunks[b.batchIdx].Cols[k.directColIdx]
@@ -4207,7 +4199,7 @@ func (o *sortOp) materializeAndSort(ctx context.Context) error {
 				vaVec = o.keyVecs[a.batchIdx][i]
 				vbVec = o.keyVecs[b.batchIdx][i]
 			}
-			c, err := compareVectorRows(vaVec, int(a.rowIdx), vbVec, int(b.rowIdx), valcmp.OrderOptions{
+			c, err := eval.CompareVectorRows(vaVec, int(a.rowIdx), vbVec, int(b.rowIdx), valcmp.OrderOptions{
 				Desc:        k.desc,
 				NullsFirst:  false,
 				LeftEnumID:  k.enumID,
@@ -4231,7 +4223,7 @@ func (o *sortOp) materializeAndSort(ctx context.Context) error {
 	// Keys are no longer needed once refs are sorted.
 	o.releaseKeys()
 
-	outCh, err := NewChunk(o.colTypes, min(len(o.refs), DefaultBatchSize), o.mem)
+	outCh, err := eval.NewChunk(o.colTypes, min(len(o.refs), eval.DefaultBatchSize), o.mem)
 	if err != nil {
 		o.releaseStorage()
 		return err
@@ -4241,7 +4233,7 @@ func (o *sortOp) materializeAndSort(ctx context.Context) error {
 	return nil
 }
 
-func (o *sortOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *sortOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -4264,7 +4256,7 @@ func (o *sortOp) Next(ctx context.Context) (*Chunk, error) {
 	}
 
 	o.outChunk.Reset()
-	end := min(o.emitPos+DefaultBatchSize, len(o.refs))
+	end := min(o.emitPos+eval.DefaultBatchSize, len(o.refs))
 	for o.emitPos < end {
 		ref := o.refs[o.emitPos]
 		src := o.dataChunks[ref.batchIdx]
@@ -4297,13 +4289,13 @@ func (o *sortOp) Close() error {
 	return o.child.Close()
 }
 
-func (o *sortOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *sortOp) Children() []Operator { return []Operator{o.child} }
+func (o *sortOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *sortOp) Children() []Operator      { return []Operator{o.child} }
 func (o *sortOp) Explain() ExplainNode {
 	return o.buildExplain("Sort", o.tmpl.explainStr, []Operator{o.child})
 }
 func (o *sortOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *sortOp) Rebind(params Params) error {
+func (o *sortOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)
 	o.childClosed = false
@@ -4350,9 +4342,9 @@ func compileTopNNode(n *plan.PhysicalTopN) (*compiledTopN, error) {
 	}, nil
 }
 
-func (c *compiledTopN) schema() []ColumnType    { return c.input.schema() }
-func (c *compiledTopN) prqlSchema() []ir.Column { return c.input.prqlSchema() }
-func (c *compiledTopN) instantiate(env *execEnv, params Params) (Operator, error) {
+func (c *compiledTopN) schema() []eval.ColumnType { return c.input.schema() }
+func (c *compiledTopN) prqlSchema() []ir.Column   { return c.input.prqlSchema() }
+func (c *compiledTopN) instantiate(env *execEnv, params eval.Params) (Operator, error) {
 	child, err := c.input.instantiate(env, params)
 	if err != nil {
 		return nil, err
@@ -4408,13 +4400,13 @@ type topNOp struct {
 	tmpl           *compiledTopN
 	child          Operator
 	heap           []topNEntry
-	memBatch       MemoryBatcher
+	memBatch       eval.MemoryBatcher
 	evalSlots      []int
 	evalKeyCount   int
 	evalSlotsReady bool
-	colTypes       []ColumnType
+	colTypes       []eval.ColumnType
 	colAllNull     []bool
-	outChunk       *Chunk
+	outChunk       *eval.Chunk
 	emitPos        int
 	materialized   bool
 	childClosed    bool
@@ -4553,9 +4545,9 @@ func (o *topNOp) siftDown(idx int) error {
 
 func (o *topNOp) populateRowEntryInto(
 	dst *topNEntry,
-	inChunk *Chunk,
+	inChunk *eval.Chunk,
 	physRow int,
-	kVecs []*Vector,
+	kVecs []*eval.Vector,
 	logicalRow int,
 	seq int64,
 ) {
@@ -4593,9 +4585,9 @@ func (o *topNOp) populateRowEntryInto(
 }
 
 func (o *topNOp) considerRow(
-	inChunk *Chunk,
+	inChunk *eval.Chunk,
 	physRow int,
-	kVecs []*Vector,
+	kVecs []*eval.Vector,
 	logicalRow int,
 	seq int64,
 ) error {
@@ -4612,7 +4604,7 @@ func (o *topNOp) considerRow(
 
 	c := 0
 	for i, k := range o.tmpl.keys {
-		var kv *Vector
+		var kv *eval.Vector
 		var kRow int
 		if k.directColIdx >= 0 {
 			kv = inChunk.Cols[k.directColIdx]
@@ -4622,7 +4614,7 @@ func (o *topNOp) considerRow(
 			kRow = logicalRow
 		}
 		var err error
-		c, err = compareVectorRowToValue(kv, kRow, o.entryKeyVal(&o.heap[0], i), valcmp.OrderOptions{
+		c, err = eval.CompareVectorRowToValue(kv, kRow, o.entryKeyVal(&o.heap[0], i), valcmp.OrderOptions{
 			Desc:        k.desc,
 			NullsFirst:  false,
 			LeftEnumID:  k.enumID,
@@ -4675,7 +4667,7 @@ func (o *topNOp) materializeTopN(ctx context.Context) error {
 			inChunk,
 			&o.colTypes,
 			&o.colAllNull,
-			func(col int, from, to ColumnType) error {
+			func(col int, from, to eval.ColumnType) error {
 				if from.Type == record.TypeInt && to.Type == record.TypeFloat {
 					for idx := range o.heap {
 						v := o.heap[idx].vals[col]
@@ -4737,7 +4729,7 @@ func (o *topNOp) materializeTopN(ctx context.Context) error {
 	}
 
 	rem := len(o.heap) - int(o.tmpl.offset)
-	outCh, err := NewChunk(o.colTypes, min(rem, DefaultBatchSize), o.mem)
+	outCh, err := eval.NewChunk(o.colTypes, min(rem, eval.DefaultBatchSize), o.mem)
 	if err != nil {
 		o.releaseStorage()
 		return err
@@ -4747,7 +4739,7 @@ func (o *topNOp) materializeTopN(ctx context.Context) error {
 	return nil
 }
 
-func (o *topNOp) Next(ctx context.Context) (*Chunk, error) {
+func (o *topNOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if o.env != nil && o.env.collectStats {
 		start := time.Now()
 		defer func() { o.stats.Duration += time.Since(start) }()
@@ -4770,7 +4762,7 @@ func (o *topNOp) Next(ctx context.Context) (*Chunk, error) {
 	}
 
 	o.outChunk.Reset()
-	end := min(o.emitPos+DefaultBatchSize, len(o.heap))
+	end := min(o.emitPos+eval.DefaultBatchSize, len(o.heap))
 	for o.emitPos < end {
 		prevBytes := o.outChunk.EstimatedBytes()
 		if err := o.outChunk.AppendRow(o.heap[o.emitPos].vals); err != nil {
@@ -4798,13 +4790,13 @@ func (o *topNOp) Close() error {
 	return o.child.Close()
 }
 
-func (o *topNOp) Schema() []ColumnType { return cloneColumnTypes(o.outSchema) }
-func (o *topNOp) Children() []Operator { return []Operator{o.child} }
+func (o *topNOp) Schema() []eval.ColumnType { return cloneColumnTypes(o.outSchema) }
+func (o *topNOp) Children() []Operator      { return []Operator{o.child} }
 func (o *topNOp) Explain() ExplainNode {
 	return o.buildExplain("TopN", o.tmpl.explainStr, []Operator{o.child})
 }
 func (o *topNOp) Stats() OperatorStats { return o.snapshotStats() }
-func (o *topNOp) Rebind(params Params) error {
+func (o *topNOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)
 	o.childClosed = false

@@ -7,6 +7,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
@@ -216,7 +217,7 @@ func TestExec_ScanLimitHintAndTruncCheck(t *testing.T) {
 		`from docs | filter body > $1 | take 5 | select { id }`,
 		`from docs | filter body > $1 | take 5 | select { id, v }`,
 	} {
-		rowsTrunc, _, physTrunc := runQuery(t, tdb, qTrunc, exec.Params{record.TextValue(longBound)})
+		rowsTrunc, _, physTrunc := runQuery(t, tdb, qTrunc, eval.Params{record.TextValue(longBound)})
 		if len(rowsTrunc) != 5 || rowsTrunc[0][0].Int64() != 16 || rowsTrunc[4][0].Int64() != 20 {
 			t.Fatalf("%s truncCheck take 5 got %v, want ids 16..20\nplan:\n%s",
 				qTrunc, rowsTrunc, physTrunc.Explain())
@@ -233,7 +234,7 @@ func TestExec_ScanLimitHintAndTruncCheck(t *testing.T) {
 			op, oerr := cp.NewExecution(&exec.ExecContext{
 				PageReader: rtx,
 				Catalog:    cat,
-				Mem:        exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil),
+				Mem:        eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil),
 			})
 			if oerr != nil {
 				return oerr

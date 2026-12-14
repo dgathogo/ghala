@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/catalog"
-	"ghala.dev/internal/exec"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/prql/ir"
@@ -45,7 +45,7 @@ func TestDML_IndexKeyTooLargeTextHintVsBlob(t *testing.T) {
 			if perr != nil {
 				return perr
 			}
-			sctx := &stmt.StmtContext{RW: rw, WCat: wcat, Mem: exec.NewMemoryAccount(0, nil), Params: exec.Params(args)}
+			sctx := &stmt.StmtContext{RW: rw, WCat: wcat, Mem: eval.NewMemoryAccount(0, nil), Params: eval.Params(args)}
 			for _, astStmt := range stmts {
 				irStmt, lerr := comp.Lower(astStmt, wcat.Current())
 				if lerr != nil {

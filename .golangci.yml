@@ -71,6 +71,8 @@ linters:
               desc: "the language front-end must not depend on fts/storage"
             - pkg: ghala.dev/internal/plan
               desc: "the language front-end must not depend on the backend"
+            - pkg: ghala.dev/internal/eval
+              desc: "the language front-end must not depend on the backend"
             - pkg: ghala.dev/internal/exec
               desc: "the language front-end must not depend on the backend"
             - pkg: ghala.dev/internal/stmt
@@ -95,6 +97,7 @@ linters:
             - "**/internal/btree/**"
             - "**/internal/catalog/**"
             - "**/internal/plan/**"
+            - "**/internal/eval/**"
             - "**/internal/exec/**"
             - "**/internal/stmt/**"
             - "**/internal/db/**"
@@ -250,11 +253,23 @@ linters:
             - ghala.dev/internal/btree
             - ghala.dev/internal/catalog
             - ghala.dev/internal/plan
+            - ghala.dev/internal/eval
             - ghala.dev/internal/prql/ir
             - ghala.dev/internal/prql/token
             - ghala.dev/internal/jsonb
             - ghala.dev/internal/fts
             - ghala.dev/internal/ftsindex
+        eval-layering:
+          list-mode: strict
+          files:
+            - "**/internal/eval/**"
+          allow:
+            - $gostd
+            - ghala.dev/internal/record
+            - ghala.dev/internal/valcmp
+            - ghala.dev/internal/prql/ir
+            - ghala.dev/internal/prql/token
+            - ghala.dev/internal/jsonb
         stmt-layering:
           list-mode: strict
           files:
@@ -269,6 +284,7 @@ linters:
             - ghala.dev/internal/btree
             - ghala.dev/internal/catalog
             - ghala.dev/internal/plan
+            - ghala.dev/internal/eval
             - ghala.dev/internal/exec
             - ghala.dev/internal/prql
             - ghala.dev/internal/prql/ir
@@ -290,6 +306,7 @@ linters:
             - ghala.dev/internal/btree
             - ghala.dev/internal/catalog
             - ghala.dev/internal/plan
+            - ghala.dev/internal/eval
             - ghala.dev/internal/exec
             - ghala.dev/internal/stmt
             - ghala.dev/internal/prql

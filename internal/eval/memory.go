@@ -1,6 +1,6 @@
-// Package exec implements Ghala's vectorized execution runtime primitives,
-// work-memory accounting, and columnar Chunk/Vector storage.
-package exec
+// Package eval implements Ghala's vectorized expression evaluation,
+// columnar Chunk/Vector storage, and work-memory accounting.
+package eval
 
 import (
 	"errors"
@@ -15,7 +15,7 @@ const (
 	DefaultBatchSize    int   = 1024
 )
 
-// Sentinel errors returned by internal/exec.
+// Sentinel errors returned by internal/eval.
 var (
 	ErrMemoryLimitExceeded = errors.New("exec: work memory limit exceeded")
 	ErrInvalidArgument     = errors.New("exec: invalid argument")

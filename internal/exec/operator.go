@@ -9,11 +9,20 @@ import (
 	"time"
 
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/ftsindex"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
+)
+
+// Re-exported runtime sentinels from internal/eval for callers handling execution errors.
+var (
+	ErrInvalidArgument     = eval.ErrInvalidArgument
+	ErrMemoryLimitExceeded = eval.ErrMemoryLimitExceeded
+	ErrUnimplemented       = eval.ErrUnimplemented
+	ErrRowOutOfBounds      = eval.ErrRowOutOfBounds
 )
 
 // OperatorStats tracks per-operator execution counters and resource usage.
@@ -101,7 +110,7 @@ func writeExplainNode(b *strings.Builder, node ExplainNode, depth int, analyze b
 
 // VirtualCursor streams columnar batches from a virtual table (e.g. information_schema.*).
 type VirtualCursor interface {
-	Next(ctx context.Context, dst *Chunk) (bool, error)
+	Next(ctx context.Context, dst *eval.Chunk) (bool, error)
 	Close() error
 }
 
@@ -116,8 +125,8 @@ type VirtualTableProvider interface {
 type ExecContext struct {
 	PageReader    pager.PageReader
 	Catalog       *catalog.Catalog
-	Mem           *MemoryAccount
-	Params        Params
+	Mem           *eval.MemoryAccount
+	Params        eval.Params
 	VirtualTables VirtualTableProvider
 	Now           time.Time
 	MaxValueBytes uint32
@@ -130,19 +139,19 @@ type ExecContext struct {
 // Close is idempotent and releases all MemoryAccount reservations and B+Tree page pins.
 type Operator interface {
 	Open(ctx context.Context) error
-	Next(ctx context.Context) (*Chunk, error)
+	Next(ctx context.Context) (*eval.Chunk, error)
 	Close() error
-	Schema() []ColumnType
+	Schema() []eval.ColumnType
 	Children() []Operator
 	Explain() ExplainNode
 	Stats() OperatorStats
-	Rebind(params Params) error
+	Rebind(params eval.Params) error
 }
 
 type execEnv struct {
 	pageReader    pager.PageReader
 	cat           *catalog.Catalog
-	rootMem       *MemoryAccount
+	rootMem       *eval.MemoryAccount
 	virtualTables VirtualTableProvider
 	now           time.Time
 	maxValueBytes uint32
@@ -151,15 +160,15 @@ type execEnv struct {
 }
 
 type compiledNode interface {
-	schema() []ColumnType
+	schema() []eval.ColumnType
 	prqlSchema() []ir.Column
-	instantiate(env *execEnv, params Params) (Operator, error)
+	instantiate(env *execEnv, params eval.Params) (Operator, error)
 }
 
 // CompiledPlan is an immutable, goroutine-safe physical execution template built from a plan.PhysicalPlan.
 type CompiledPlan struct {
 	root        compiledNode
-	schema      []ColumnType
+	schema      []eval.ColumnType
 	prqlCols    []ir.Column
 	explainText string
 	isExplain   bool
@@ -169,7 +178,7 @@ type CompiledPlan struct {
 // Build validates and compiles p into an immutable, cacheable *CompiledPlan.
 func Build(p *plan.PhysicalPlan) (*CompiledPlan, error) {
 	if p == nil || p.Root == nil {
-		return nil, fmt.Errorf("%w: nil physical plan", ErrInvalidArgument)
+		return nil, fmt.Errorf("%w: nil physical plan", eval.ErrInvalidArgument)
 	}
 	root, err := compilePhysicalNode(p.Root)
 	if err != nil {
@@ -194,7 +203,7 @@ func Build(p *plan.PhysicalPlan) (*CompiledPlan, error) {
 // NewExecution instantiates an isolated per-run Operator tree from cp using ectx.
 func (cp *CompiledPlan) NewExecution(ectx *ExecContext) (Operator, error) {
 	if cp == nil || cp.root == nil {
-		return nil, fmt.Errorf("%w: nil compiled plan", ErrInvalidArgument)
+		return nil, fmt.Errorf("%w: nil compiled plan", eval.ErrInvalidArgument)
 	}
 	var src ExecContext
 	if ectx != nil {
@@ -212,14 +221,14 @@ func (cp *CompiledPlan) NewExecution(ectx *ExecContext) (Operator, error) {
 	} else if maxValBytes > record.MaxAllowedValueBytes {
 		return nil, fmt.Errorf(
 			"%w: maxValueBytes %d exceeds %d",
-			ErrInvalidArgument,
+			eval.ErrInvalidArgument,
 			maxValBytes,
 			record.MaxAllowedValueBytes,
 		)
 	}
 	rootMem := src.Mem
 	if rootMem == nil {
-		rootMem = NewMemoryAccount(DefaultWorkMemBytes, nil)
+		rootMem = eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 	}
 	var ftsCache *ftsindex.SegmentCache
 	if _, isReadTx := src.PageReader.(*pager.ReadTx); isReadTx {
@@ -239,7 +248,7 @@ func (cp *CompiledPlan) NewExecution(ectx *ExecContext) (Operator, error) {
 }
 
 // Schema returns a copy of the output ColumnTypes produced by cp.
-func (cp *CompiledPlan) Schema() []ColumnType {
+func (cp *CompiledPlan) Schema() []eval.ColumnType {
 	if cp == nil || len(cp.schema) == 0 {
 		return nil
 	}
@@ -272,13 +281,13 @@ func (cp *CompiledPlan) IsAnalyze() bool {
 	return cp != nil && cp.isAnalyze
 }
 
-func cloneColumnTypes(cols []ColumnType) []ColumnType {
+func cloneColumnTypes(cols []eval.ColumnType) []eval.ColumnType {
 	if len(cols) == 0 {
 		return nil
 	}
-	out := make([]ColumnType, len(cols))
+	out := make([]eval.ColumnType, len(cols))
 	for i := range cols {
-		out[i] = cols[i].clone()
+		out[i] = cols[i].Clone()
 	}
 	return out
 }
@@ -296,41 +305,41 @@ func clonePRQLCols(cols []ir.Column) []ir.Column {
 	return out
 }
 
-func columnTypesFromPRQL(cols []ir.Column) []ColumnType {
+func columnTypesFromPRQL(cols []ir.Column) []eval.ColumnType {
 	if len(cols) == 0 {
 		return nil
 	}
-	out := make([]ColumnType, len(cols))
+	out := make([]eval.ColumnType, len(cols))
 	for i, c := range cols {
 		out[i] = prqlColumnToColumnType(c)
 	}
 	return out
 }
 
-func prqlColumnToColumnType(c ir.Column) ColumnType {
-	rt := irTypeToRecordType(c.Type)
+func prqlColumnToColumnType(c ir.Column) eval.ColumnType {
+	rt := eval.IRTypeToRecordType(c.Type)
 	if rt == record.TypeStruct {
 		fields := columnTypesFromPRQL(c.Fields)
 		if len(fields) == 0 {
-			return ColumnType{Type: record.TypeBool, Nullable: true}
+			return eval.ColumnType{Type: record.TypeBool, Nullable: true}
 		}
-		return ColumnType{
+		return eval.ColumnType{
 			Type:         record.TypeStruct,
 			Nullable:     true,
 			StructFields: fields,
 		}
 	}
 	if !rt.ValidColumnType() {
-		return ColumnType{Type: record.TypeBool, Nullable: true}
+		return eval.ColumnType{Type: record.TypeBool, Nullable: true}
 	}
-	return ColumnType{
+	return eval.ColumnType{
 		Type:     rt,
 		Nullable: true,
 		EnumID:   c.EnumID,
 	}
 }
 
-func addChunkAllocDelta(ch *Chunk, prevBytes int64, stats *OperatorStats) {
+func addChunkAllocDelta(ch *eval.Chunk, prevBytes int64, stats *OperatorStats) {
 	if ch == nil || stats == nil {
 		return
 	}

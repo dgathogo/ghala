@@ -11,6 +11,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/ftsindex"
 	"ghala.dev/internal/page"
@@ -27,7 +28,7 @@ import (
 type stmtFolder struct{}
 
 func (stmtFolder) FoldConst(expr ir.Expr) (record.Value, bool, error) {
-	return exec.FoldConstant(expr)
+	return eval.FoldConstant(expr)
 }
 
 type harness struct {
@@ -320,7 +321,7 @@ func TestOnConflictDoNothingAndDoUpdateFilterWithTOAST(t *testing.T) {
 			{ id = 1, email = "a@x.com", ver = 10, body = $1, extra = $2 }
 		];
 	`, func(s *stmt.StmtContext) {
-		s.Params = exec.Params{record.TextValue(bigBody1), record.TextValue(bigExtra)}
+		s.Params = eval.Params{record.TextValue(bigBody1), record.TextValue(bigExtra)}
 	})
 
 	// 1. Targeted `on conflict email do nothing` skips email conflict, but MUST reject PK `id` conflict.
@@ -376,7 +377,7 @@ func TestOnConflictDoNothingAndDoUpdateFilterWithTOAST(t *testing.T) {
 			body = excluded.body
 		} filter excluded.ver > ver | returning { id, ver, body, extra };
 	`, func(s *stmt.StmtContext) {
-		s.Params = exec.Params{record.TextValue(bigBody2)}
+		s.Params = eval.Params{record.TextValue(bigBody2)}
 	})
 	if resUpd[0].RowsAffected != 1 || len(retUpd[0]) != 1 {
 		t.Fatalf("applied do update = (%+v, %d), want 1 row", resUpd[0], len(retUpd[0]))
@@ -421,7 +422,7 @@ func TestUpdateCompositeClusteredPKHalloweenAndSelectiveToastFree(t *testing.T) 
 			{ id = 2, x = 20, addr = { city = "LA", zip = 90001 }, bio = $1, notes = $2 }
 		];
 	`, func(s *stmt.StmtContext) {
-		s.Params = exec.Params{record.TextValue(bio1), record.TextValue(notes1)}
+		s.Params = eval.Params{record.TextValue(bio1), record.TextValue(notes1)}
 	})
 
 	// Update composite field `addr.zip`, Halloween `x = x + 1`, and overwrite `bio` while leaving `notes` untouched.
@@ -431,7 +432,7 @@ func TestUpdateCompositeClusteredPKHalloweenAndSelectiveToastFree(t *testing.T) 
 		| update { x = x + 1, addr.zip = 10002, bio = $1 }
 		| returning { id, x, addr.zip, bio, notes };
 	`, func(s *stmt.StmtContext) {
-		s.Params = exec.Params{record.TextValue(bio2)}
+		s.Params = eval.Params{record.TextValue(bio2)}
 	})
 	if res[0].RowsAffected != 1 || len(ret[0]) != 1 {
 		t.Fatalf("update res = %+v, ret = %d", res[0], len(ret[0]))
@@ -479,7 +480,7 @@ func TestAutoSavepointAtomicityInsideWriteTx(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		sctx.Params = exec.Params{record.TextValue(bigPayload)}
+		sctx.Params = eval.Params{record.TextValue(bigPayload)}
 		if _, _, err := stmt.ExecuteDML(t.Context(), sctx, st1[0]); err != nil {
 			return err
 		}
@@ -498,7 +499,7 @@ func TestAutoSavepointAtomicityInsideWriteTx(t *testing.T) {
 		}
 
 		// Statement 3: also fails due to tight WorkMem cap on `| returning`.
-		tightMem := exec.NewMemoryAccount(64, nil)
+		tightMem := eval.NewMemoryAccount(64, nil)
 		st3, err := prql.Compile(
 			`insert seq_t [ { code = "ok3", payload = $1 } ] | returning { id, payload }`,
 			wcat.Current(),
@@ -565,7 +566,7 @@ func TestDeleteAndDDLReclamationZeroPageLeak(t *testing.T) {
 			`insert bigt [ { id = %d, tag = "t%d", a = $1, b = $2 } ]`,
 			i, i,
 		), func(s *stmt.StmtContext) {
-			s.Params = exec.Params{record.TextValue(bigA), record.TextValue(bigB)}
+			s.Params = eval.Params{record.TextValue(bigA), record.TextValue(bigB)}
 		})
 	}
 
@@ -653,7 +654,7 @@ func TestConcurrentReadTxSnapshotIsolationRace(t *testing.T) {
 		create table kv { k = int primary_key, v = text not_null };
 		insert kv [ { k = 1, v = $1 }, { k = 2, v = $1 } ];
 	`, func(s *stmt.StmtContext) {
-		s.Params = exec.Params{record.TextValue(strings.Repeat("x", 10000))}
+		s.Params = eval.Params{record.TextValue(strings.Repeat("x", 10000))}
 	})
 
 	// Open a long-lived snapshot ReadTx BEFORE mutations & DDL.
@@ -765,7 +766,7 @@ func TestIncludeOverflowDDLTypesEnumsViewsAndExprIndex(t *testing.T) {
 			}
 		] | returning { id, role, prof.score, uid, raw };
 	`, func(s *stmt.StmtContext) {
-		s.Params = exec.Params{record.TextValue(u), record.TextValue(bigTag)}
+		s.Params = eval.Params{record.TextValue(u), record.TextValue(bigTag)}
 	})
 	if res[0].RowsAffected != 1 || len(ret[0]) != 1 || ret[0][0][1].Enum() != 1 {
 		t.Fatalf("insert typed row = (%+v, %+v)", res[0], ret[0])
@@ -782,7 +783,7 @@ func TestIncludeOverflowDDLTypesEnumsViewsAndExprIndex(t *testing.T) {
 		insert comp_pk [ { a = 1, b = "k", body = $1 } ];
 		insert comp_pk [ { a = 1, b = "k", body = "new" } ] on conflict { a, b } do update { body = null };
 	`, func(s *stmt.StmtContext) {
-		s.Params = exec.Params{record.TextValue(strings.Repeat("t", 12000))}
+		s.Params = eval.Params{record.TextValue(strings.Repeat("t", 12000))}
 	})
 	compRows := h.query(`from comp_pk | select { a, b, body }`)
 	if len(compRows) != 1 || !compRows[0][2].IsNull() {
@@ -1017,7 +1018,7 @@ func TestStmtCoverageAndBatchEdgeCases(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		sctx := &stmt.StmtContext{RW: rw, WCat: wcat, Now: h.now, Params: exec.Params{record.TextValue(bigVal)}}
+		sctx := &stmt.StmtContext{RW: rw, WCat: wcat, Now: h.now, Params: eval.Params{record.TextValue(bigVal)}}
 		var sb strings.Builder
 		sb.WriteString("insert batch_t [ ")
 		for i := 1; i <= 70; i++ {
@@ -1069,7 +1070,7 @@ func TestStmtCoverageAndBatchEdgeCases(t *testing.T) {
 		if err := op.Rebind(nil); err != nil {
 			return err
 		}
-		if err := op.Rebind(exec.Params{record.IntValue(1)}); err == nil {
+		if err := op.Rebind(eval.Params{record.IntValue(1)}); err == nil {
 			t.Fatal("expected Rebind with params error")
 		}
 		_ = op.Stats()
@@ -1094,7 +1095,7 @@ func TestStmtCoverageAndBatchEdgeCases(t *testing.T) {
 		}
 
 		// Tight WorkMem on Halloween spool.
-		tightCtx := &stmt.StmtContext{RW: rw, WCat: wcat, Mem: exec.NewMemoryAccount(32, nil)}
+		tightCtx := &stmt.StmtContext{RW: rw, WCat: wcat, Mem: eval.NewMemoryAccount(32, nil)}
 		spoolSt, err := prql.Compile(`from pos_dst | update { a = a + 1 }`, wcat.Current())
 		if err != nil {
 			return err
@@ -1252,7 +1253,7 @@ from src | join s2 (src.k == s2.k) | select { src.a, s2.b, src.addr } | filter s
 		if err != nil {
 			return err
 		}
-		mem := exec.NewMemoryAccount(1<<20, nil)
+		mem := eval.NewMemoryAccount(1<<20, nil)
 		sctx := &stmt.StmtContext{RW: rw, WCat: wcat, Mem: mem, Now: h.now}
 		stmts, err := prql.Compile(
 			`from dst | update { b = "updated_long_value" } | returning { a, b }`,
@@ -1275,7 +1276,7 @@ from src | join s2 (src.k == s2.k) | select { src.a, s2.b, src.addr } | filter s
 			return fmt.Errorf("expected memory released after op.Close(), got %d", mem.Used())
 		}
 		// Now set WorkMem limit below peak (but above retUsed) so overlapping spool + returning hits limit.
-		tightMem := exec.NewMemoryAccount(retUsed+1, nil)
+		tightMem := eval.NewMemoryAccount(retUsed+1, nil)
 		tightCtx := &stmt.StmtContext{RW: rw, WCat: wcat, Mem: tightMem, Now: h.now}
 		if _, _, err := stmt.ExecuteDML(t.Context(), tightCtx, stmts[0]); !errors.Is(
 			err,
@@ -1386,7 +1387,7 @@ insert fts_pk [ { id = 1, body = "alpha" } ];
 			RW:   rw,
 			WCat: wcat,
 			Now:  h.now,
-			Params: exec.Params{
+			Params: eval.Params{
 				record.TextValue("late"),
 				record.FloatValue(1.5),
 				record.StructValue([]record.Value{record.TextValue("s"), record.NullValue()}),

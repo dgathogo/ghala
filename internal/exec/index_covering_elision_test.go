@@ -10,6 +10,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
@@ -222,7 +223,7 @@ func TestExec_CoveringAndParamElisionParity(t *testing.T) {
 		query  string
 		oracle string
 		elided bool
-		params []exec.Params
+		params []eval.Params
 	}
 	cases := []paramCase{
 		{
@@ -230,7 +231,7 @@ func TestExec_CoveringAndParamElisionParity(t *testing.T) {
 			query:  `from docs | filter score >= $1 && score <= $2 | select { id, tag }`,
 			oracle: `from docs | filter score + 0 >= $1 && score + 0 <= $2 | select { id, tag }`,
 			elided: true,
-			params: []exec.Params{
+			params: []eval.Params{
 				{record.IntValue(10), record.IntValue(420)},
 				{record.FloatValue(10.5), record.FloatValue(99.5)},
 				{record.IntValue(500), record.IntValue(100)}, // inverted lo > hi
@@ -244,7 +245,7 @@ func TestExec_CoveringAndParamElisionParity(t *testing.T) {
 			query:  `from docs | filter score >= $1 && score <= $2 | sort { -score } | select { id, score }`,
 			oracle: `from docs | filter score + 0 >= $1 && score + 0 <= $2 | sort { -score } | select { id, score }`,
 			elided: true,
-			params: []exec.Params{
+			params: []eval.Params{
 				{record.IntValue(100), record.IntValue(350)},
 				{record.IntValue(1), record.IntValue(numRows)},
 			},
@@ -254,7 +255,7 @@ func TestExec_CoveringAndParamElisionParity(t *testing.T) {
 			query:  `from docs | filter score >= $1 && score <= $2 | select { id, body }`,
 			oracle: `from docs | filter score + 0 >= $1 && score + 0 <= $2 | select { id, body }`,
 			elided: true,
-			params: []exec.Params{
+			params: []eval.Params{
 				{record.IntValue(5), record.IntValue(310)},
 			},
 		},
@@ -263,7 +264,7 @@ func TestExec_CoveringAndParamElisionParity(t *testing.T) {
 			query:  `from docs | filter tag >= $1 | select { id }`,
 			oracle: `from docs | filter f"{tag}" >= $1 | select { id }`,
 			elided: true,
-			params: []exec.Params{
+			params: []eval.Params{
 				{record.TextValue(longBound)},
 				{record.TextValue("t05")},
 				{record.NullValue()},
@@ -274,7 +275,7 @@ func TestExec_CoveringAndParamElisionParity(t *testing.T) {
 			query:  `from docs | filter tag == $1 && tag == $2 | select { id }`,
 			oracle: `from docs | filter f"{tag}" == $1 && f"{tag}" == $2 | select { id }`,
 			elided: false,
-			params: []exec.Params{
+			params: []eval.Params{
 				{record.TextValue("t01"), record.TextValue("t02")},
 				{record.TextValue("t01"), record.TextValue("t01")},
 				{record.TextValue("t01"), record.NullValue()},
@@ -285,7 +286,7 @@ func TestExec_CoveringAndParamElisionParity(t *testing.T) {
 			query:  `from docs | filter id == $1 && id >= 5 | select { id }`,
 			oracle: `from docs | filter id + 0 == $1 && id + 0 >= 5 | select { id }`,
 			elided: false,
-			params: []exec.Params{
+			params: []eval.Params{
 				{record.IntValue(10)},
 				{record.IntValue(2)},
 				{record.NullValue()},
@@ -296,7 +297,7 @@ func TestExec_CoveringAndParamElisionParity(t *testing.T) {
 			query:  `from docs | filter score >= $1 && score <= 100 | select { id }`,
 			oracle: `from docs | filter score + 0 >= $1 && score + 0 <= 100 | select { id }`,
 			elided: true,
-			params: []exec.Params{
+			params: []eval.Params{
 				{record.IntValue(25)},
 				{record.IntValue(120)},
 				{record.NullValue()},
@@ -307,7 +308,7 @@ func TestExec_CoveringAndParamElisionParity(t *testing.T) {
 			query:  `from docs | filter score <= 100 && score >= $1 | select { id }`,
 			oracle: `from docs | filter score + 0 <= 100 && score + 0 >= $1 | select { id }`,
 			elided: true,
-			params: []exec.Params{
+			params: []eval.Params{
 				{record.IntValue(25)},
 				{record.IntValue(120)},
 				{record.NullValue()},
@@ -318,7 +319,7 @@ func TestExec_CoveringAndParamElisionParity(t *testing.T) {
 			query:  `from docs | filter val > $1 | select { id }`,
 			oracle: `from docs | filter val + 0.0 > $1 | select { id }`,
 			elided: false,
-			params: []exec.Params{
+			params: []eval.Params{
 				{record.IntValue(int64(1<<53) - 1)},
 				{record.IntValue(int64(1<<53) + 1)},
 			},

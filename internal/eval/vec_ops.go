@@ -1,4 +1,4 @@
-package exec
+package eval
 
 import (
 	"bytes"
@@ -11,7 +11,7 @@ import (
 	"ghala.dev/internal/valcmp"
 )
 
-func directColIndex(eval *ExprEvaluator) int {
+func DirectColIndex(eval *ExprEvaluator) int {
 	if eval == nil || eval.root == nil {
 		return -1
 	}
@@ -22,7 +22,7 @@ func directColIndex(eval *ExprEvaluator) int {
 	return ref.Index
 }
 
-func evalOrBorrowVector(
+func BorrowOrEvalVector(
 	ctx context.Context,
 	eval *ExprEvaluator,
 	chunk *Chunk,
@@ -73,7 +73,7 @@ func compareVectorNulls(aNull, bNull, nullsFirst bool) (c int, resolved bool) {
 	return 0, false
 }
 
-func compareVectorRows(a *Vector, rowA int, b *Vector, rowB int, opts valcmp.OrderOptions) (int, error) {
+func CompareVectorRows(a *Vector, rowA int, b *Vector, rowB int, opts valcmp.OrderOptions) (int, error) {
 	if c, resolved := compareVectorNulls(a.IsNull(rowA), b.IsNull(rowB), opts.NullsFirst); resolved {
 		return c, nil
 	}
@@ -128,7 +128,7 @@ func compareVectorRows(a *Vector, rowA int, b *Vector, rowB int, opts valcmp.Ord
 		}
 		fieldOpts := valcmp.OrderOptions{Desc: opts.Desc, NullsFirst: opts.NullsFirst}
 		for i := range na {
-			fc, err := compareVectorRows(a.Child(i), rowA, b.Child(i), rowB, fieldOpts)
+			fc, err := CompareVectorRows(a.Child(i), rowA, b.Child(i), rowB, fieldOpts)
 			if err != nil {
 				return 0, err
 			}
@@ -146,7 +146,7 @@ func compareVectorRows(a *Vector, rowA int, b *Vector, rowB int, opts valcmp.Ord
 	return c, nil
 }
 
-func compareVectorRowToValue(a *Vector, rowA int, b record.Value, opts valcmp.OrderOptions) (int, error) {
+func CompareVectorRowToValue(a *Vector, rowA int, b record.Value, opts valcmp.OrderOptions) (int, error) {
 	if c, resolved := compareVectorNulls(a.IsNull(rowA), b.IsNull(), opts.NullsFirst); resolved {
 		return c, nil
 	}
@@ -210,7 +210,7 @@ func compareVectorRowToValue(a *Vector, rowA int, b record.Value, opts valcmp.Or
 		}
 		fieldOpts := valcmp.OrderOptions{Desc: opts.Desc, NullsFirst: opts.NullsFirst}
 		for i := range na {
-			fc, err := compareVectorRowToValue(a.Child(i), rowA, fb[i], fieldOpts)
+			fc, err := CompareVectorRowToValue(a.Child(i), rowA, fb[i], fieldOpts)
 			if err != nil {
 				return 0, err
 			}
@@ -228,7 +228,7 @@ func compareVectorRowToValue(a *Vector, rowA int, b record.Value, opts valcmp.Or
 	return c, nil
 }
 
-func equal3VLVectorRows(a *Vector, rowA int, b *Vector, rowB int, opts valcmp.CompareOptions) (bool, error) {
+func Equal3VLVectorRows(a *Vector, rowA int, b *Vector, rowB int, opts valcmp.CompareOptions) (bool, error) {
 	if a.IsNull(rowA) || b.IsNull(rowB) {
 		return false, nil
 	}
@@ -237,7 +237,7 @@ func equal3VLVectorRows(a *Vector, rowA int, b *Vector, rowB int, opts valcmp.Co
 		eq, err := valcmp.Equal3VL(a.GetValue(rowA), b.GetValue(rowB), opts)
 		return eq == valcmp.TriTrue, err
 	}
-	c, err := compareVectorRows(a, rowA, b, rowB, valcmp.OrderOptions{
+	c, err := CompareVectorRows(a, rowA, b, rowB, valcmp.OrderOptions{
 		LeftEnumID:  opts.LeftEnumID,
 		RightEnumID: opts.RightEnumID,
 	})
@@ -247,7 +247,7 @@ func equal3VLVectorRows(a *Vector, rowA int, b *Vector, rowB int, opts valcmp.Co
 	return c == 0, nil
 }
 
-func hashVectorRow(seed uint64, vec *Vector, row int) (uint64, error) {
+func HashVectorRow(seed uint64, vec *Vector, row int) (uint64, error) {
 	if vec.IsNull(row) {
 		return valcmp.HashNull(valcmp.HashInit(seed)), nil
 	}

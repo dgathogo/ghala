@@ -1,16 +1,16 @@
-package exec_test
+package eval_test
 
 import (
 	"errors"
 	"math"
 	"testing"
 
-	"ghala.dev/internal/exec"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/record"
 )
 
 func TestChunkVector_All12TypesAndNestedStruct(t *testing.T) {
-	colTypes := []exec.ColumnType{
+	colTypes := []eval.ColumnType{
 		{Type: record.TypeBool, Nullable: true},
 		{Type: record.TypeInt, Nullable: true},
 		{Type: record.TypeFloat, Nullable: true},
@@ -25,7 +25,7 @@ func TestChunkVector_All12TypesAndNestedStruct(t *testing.T) {
 		{
 			Type:     record.TypeStruct,
 			Nullable: true,
-			StructFields: []exec.ColumnType{
+			StructFields: []eval.ColumnType{
 				{Type: record.TypeInt, Nullable: true},
 				{Type: record.TypeText, Nullable: true},
 			},
@@ -70,7 +70,7 @@ func TestChunkVector_All12TypesAndNestedStruct(t *testing.T) {
 		record.StructValue([]record.Value{record.NullValue(), record.TextValue("partial")}),
 	}
 
-	chunk, err := exec.NewChunk(colTypes, 2, nil)
+	chunk, err := eval.NewChunk(colTypes, 2, nil)
 	if err != nil {
 		t.Fatalf("NewChunk err: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestChunkVector_All12TypesAndNestedStruct(t *testing.T) {
 		}
 	}
 
-	vStandalone, err := exec.NewVector(exec.ColumnType{Type: record.TypeInt, Nullable: true}, 4, nil)
+	vStandalone, err := eval.NewVector(eval.ColumnType{Type: record.TypeInt, Nullable: true}, 4, nil)
 	if err != nil {
 		t.Fatalf("NewVector err: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestChunkVector_All12TypesAndNestedStruct(t *testing.T) {
 	if !vStandalone.IsNull(0) {
 		t.Fatal("expected IsNull(0) == true after AppendNull")
 	}
-	vMem, err := exec.NewVector(exec.ColumnType{Type: record.TypeText}, 2, exec.NewMemoryAccount(128, nil))
+	vMem, err := eval.NewVector(eval.ColumnType{Type: record.TypeText}, 2, eval.NewMemoryAccount(128, nil))
 	if err != nil {
 		t.Fatalf("NewVector err: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestChunkVector_All12TypesAndNestedStruct(t *testing.T) {
 	if err := chunk.CompactInto(nil); err == nil {
 		t.Fatal("expected error for CompactInto(nil)")
 	}
-	if err := chunk.CompactInto(chunk); !errors.Is(err, exec.ErrInvalidArgument) {
+	if err := chunk.CompactInto(chunk); !errors.Is(err, eval.ErrInvalidArgument) {
 		t.Fatalf("CompactInto(self) = %v, want ErrInvalidArgument", err)
 	}
 
@@ -138,10 +138,10 @@ func TestChunkVector_All12TypesAndNestedStruct(t *testing.T) {
 	if chunk.LogicalLen() != 2 || chunk.RowIndex(0) != 2 || chunk.RowIndex(1) != 0 {
 		t.Fatalf("unexpected selection mapping")
 	}
-	if err := chunk.SetSelection([]uint32{99}); !errors.Is(err, exec.ErrRowOutOfBounds) {
+	if err := chunk.SetSelection([]uint32{99}); !errors.Is(err, eval.ErrRowOutOfBounds) {
 		t.Fatalf("SetSelection OOB = %v, want ErrRowOutOfBounds", err)
 	}
-	compacted, err := exec.NewChunk(colTypes, chunk.LogicalLen(), nil)
+	compacted, err := eval.NewChunk(colTypes, chunk.LogicalLen(), nil)
 	if err != nil {
 		t.Fatalf("NewChunk compacted err: %v", err)
 	}
@@ -158,24 +158,24 @@ func TestChunkVector_All12TypesAndNestedStruct(t *testing.T) {
 }
 
 func TestChunk_ResetZeroAllocsAndCompactInto(t *testing.T) {
-	colTypes := []exec.ColumnType{
+	colTypes := []eval.ColumnType{
 		{Type: record.TypeInt, Nullable: true},
 		{Type: record.TypeText, Nullable: true},
 		{
 			Type:     record.TypeStruct,
 			Nullable: true,
-			StructFields: []exec.ColumnType{
+			StructFields: []eval.ColumnType{
 				{Type: record.TypeFloat, Nullable: true},
 				{Type: record.TypeBlob, Nullable: true},
 			},
 		},
 	}
 
-	src, err := exec.NewChunk(colTypes, 16, nil)
+	src, err := eval.NewChunk(colTypes, 16, nil)
 	if err != nil {
 		t.Fatalf("NewChunk src err: %v", err)
 	}
-	dst, err := exec.NewChunk(colTypes, 16, nil)
+	dst, err := eval.NewChunk(colTypes, 16, nil)
 	if err != nil {
 		t.Fatalf("NewChunk dst err: %v", err)
 	}
@@ -213,13 +213,13 @@ func TestChunk_ResetZeroAllocsAndCompactInto(t *testing.T) {
 }
 
 func TestChunk_WorkMemAccounting(t *testing.T) {
-	colTypes := []exec.ColumnType{
+	colTypes := []eval.ColumnType{
 		{Type: record.TypeInt},
 		{Type: record.TypeText},
 	}
-	mem := exec.NewMemoryAccount(512, nil)
+	mem := eval.NewMemoryAccount(512, nil)
 
-	chunk, err := exec.NewChunk(colTypes, 4, mem)
+	chunk, err := eval.NewChunk(colTypes, 4, mem)
 	if err != nil {
 		t.Fatalf("NewChunk err: %v", err)
 	}
@@ -233,7 +233,7 @@ func TestChunk_WorkMemAccounting(t *testing.T) {
 		[]record.Value{record.IntValue(1), bigText},
 	); !errors.Is(
 		err,
-		exec.ErrMemoryLimitExceeded,
+		eval.ErrMemoryLimitExceeded,
 	) {
 		t.Fatalf("AppendRow huge text = %v, want ErrMemoryLimitExceeded", err)
 	}
@@ -259,9 +259,9 @@ func TestChunk_WorkMemAccounting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSchema err: %v", err)
 	}
-	structTypes := exec.ColumnTypesFromSchema(structSchema)
-	memStruct := exec.NewMemoryAccount(600, nil)
-	sc, err := exec.NewChunk(structTypes, 2, memStruct)
+	structTypes := eval.ColumnTypesFromSchema(structSchema)
+	memStruct := eval.NewMemoryAccount(600, nil)
+	sc, err := eval.NewChunk(structTypes, 2, memStruct)
 	if err != nil {
 		t.Fatalf("NewChunk(struct) err: %v", err)
 	}
@@ -270,7 +270,7 @@ func TestChunk_WorkMemAccounting(t *testing.T) {
 		[]record.Value{record.IntValue(1), bigStruct},
 	); !errors.Is(
 		err,
-		exec.ErrMemoryLimitExceeded,
+		eval.ErrMemoryLimitExceeded,
 	) {
 		t.Fatalf("AppendRow huge struct = %v, want ErrMemoryLimitExceeded", err)
 	}
@@ -299,8 +299,8 @@ func mustSubSchema(t *testing.T) *record.Schema {
 }
 
 func TestVector_ResetAppendNullNoLeak(t *testing.T) {
-	mem := exec.NewMemoryAccount(128, nil)
-	v, err := exec.NewVector(exec.ColumnType{Type: record.TypeInt, Nullable: true}, 4, mem)
+	mem := eval.NewMemoryAccount(128, nil)
+	v, err := eval.NewVector(eval.ColumnType{Type: record.TypeInt, Nullable: true}, 4, mem)
 	if err != nil {
 		t.Fatalf("NewVector err: %v", err)
 	}
@@ -340,27 +340,27 @@ func TestVector_ResetAppendNullNoLeak(t *testing.T) {
 }
 
 func TestChunk_NestedStructRollbackAndLifecycle(t *testing.T) {
-	innerType := exec.ColumnType{
+	innerType := eval.ColumnType{
 		Type:     record.TypeStruct,
 		Nullable: true,
-		StructFields: []exec.ColumnType{
+		StructFields: []eval.ColumnType{
 			{Type: record.TypeInt, Nullable: true},
 			{Type: record.TypeText, Nullable: true},
 		},
 	}
-	outerTypes := []exec.ColumnType{
+	outerTypes := []eval.ColumnType{
 		{Type: record.TypeInt, Nullable: false},
 		{
 			Type:     record.TypeStruct,
 			Nullable: true,
-			StructFields: []exec.ColumnType{
+			StructFields: []eval.ColumnType{
 				{Type: record.TypeText, Nullable: true},
 				innerType,
 			},
 		},
 	}
 
-	c, err := exec.NewChunk(outerTypes, 4, nil)
+	c, err := eval.NewChunk(outerTypes, 4, nil)
 	if err != nil {
 		t.Fatalf("NewChunk outer err: %v", err)
 	}
@@ -390,17 +390,17 @@ func TestChunk_NestedStructRollbackAndLifecycle(t *testing.T) {
 	}
 
 	// CompactInto OOM rollback and double Close safety.
-	mem := exec.NewMemoryAccount(180, nil)
-	dst, err := exec.NewChunk([]exec.ColumnType{{Type: record.TypeInt}, {Type: record.TypeText}}, 2, mem)
+	mem := eval.NewMemoryAccount(180, nil)
+	dst, err := eval.NewChunk([]eval.ColumnType{{Type: record.TypeInt}, {Type: record.TypeText}}, 2, mem)
 	if err != nil {
 		t.Fatalf("NewChunk err: %v", err)
 	}
-	src, err := exec.NewChunk([]exec.ColumnType{{Type: record.TypeInt}, {Type: record.TypeText}}, 2, nil)
+	src, err := eval.NewChunk([]eval.ColumnType{{Type: record.TypeInt}, {Type: record.TypeText}}, 2, nil)
 	if err != nil {
 		t.Fatalf("NewChunk src err: %v", err)
 	}
 	_ = src.AppendRow([]record.Value{record.IntValue(1), record.TextValue(string(make([]byte, 512)))})
-	if err := src.CompactInto(dst); !errors.Is(err, exec.ErrMemoryLimitExceeded) {
+	if err := src.CompactInto(dst); !errors.Is(err, eval.ErrMemoryLimitExceeded) {
 		t.Fatalf("CompactInto OOM = %v, want ErrMemoryLimitExceeded", err)
 	}
 	if dst.Len != 0 || dst.Cols[0].Len() != 0 || dst.Cols[1].Len() != 0 {
@@ -413,8 +413,8 @@ func TestChunk_NestedStructRollbackAndLifecycle(t *testing.T) {
 	}
 
 	// Atomic appendStructValue rollback on child memory failure.
-	memS := exec.NewMemoryAccount(260, nil)
-	sv, err := exec.NewVector(innerType, 2, memS)
+	memS := eval.NewMemoryAccount(260, nil)
+	sv, err := eval.NewVector(innerType, 2, memS)
 	if err != nil {
 		t.Fatalf("NewVector(struct) err: %v", err)
 	}
@@ -424,7 +424,7 @@ func TestChunk_NestedStructRollbackAndLifecycle(t *testing.T) {
 		t.Fatalf("AppendValue err: %v", err)
 	}
 	tooBig := record.StructValue([]record.Value{record.IntValue(99), record.TextValue(string(make([]byte, 512)))})
-	if err := sv.AppendValue(tooBig); !errors.Is(err, exec.ErrMemoryLimitExceeded) {
+	if err := sv.AppendValue(tooBig); !errors.Is(err, eval.ErrMemoryLimitExceeded) {
 		t.Fatalf("AppendValue OOM = %v, want ErrMemoryLimitExceeded", err)
 	}
 	if sv.Len() != 1 {

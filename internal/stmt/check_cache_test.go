@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"ghala.dev/internal/catalog"
-	"ghala.dev/internal/exec"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/record"
@@ -89,7 +89,7 @@ func TestCheckCacheReuseAndDDLInvalidation(t *testing.T) {
 
 	// Table with CHECK compiles once into cache, reuses across calls, enforces 3VL,
 	// and invalidates when DDL changes the table definition.
-	var firstEval *exec.ExprEvaluator
+	var firstEval *eval.ExprEvaluator
 	runDML := func(src string, wantErr error) {
 		t.Helper()
 		err := p.Update(ctx, func(rw pager.PageReadWriter) error {

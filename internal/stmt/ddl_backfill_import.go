@@ -13,6 +13,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
@@ -71,8 +72,8 @@ func addColumnDDL(st *execState, s *ir.AlterTableStmt) error {
 				s.Add.Name,
 			)
 		}
-		ectx := &exec.EvalContext{
-			Row:    exec.SliceRowView(nil),
+		ectx := &eval.EvalContext{
+			Row:    eval.SliceRowView(nil),
 			Params: st.sctx.Params,
 			Now:    st.now,
 			HasNow: true,
@@ -348,8 +349,8 @@ func evaluateNamedCheckPreds(
 	vals []record.Value,
 	targetName string,
 ) error {
-	ectx := &exec.EvalContext{
-		Row:              exec.SliceRowView(vals),
+	ectx := &eval.EvalContext{
+		Row:              eval.SliceRowView(vals),
 		Now:              st.now,
 		HasNow:           true,
 		Schema:           tablePRQL,

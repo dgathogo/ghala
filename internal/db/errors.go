@@ -11,7 +11,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
-	"ghala.dev/internal/exec"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/fts"
 	"ghala.dev/internal/ftsindex"
 	"ghala.dev/internal/jsonb"
@@ -254,7 +254,7 @@ var errorMappingTable = []errMappingRule{
 	},
 	{
 		canonical: ErrMemoryLimitExceeded,
-		targets:   []error{exec.ErrMemoryLimitExceeded},
+		targets:   []error{eval.ErrMemoryLimitExceeded},
 	},
 	{
 		canonical: ErrBufferPoolExhausted,
@@ -310,7 +310,7 @@ var errorMappingTable = []errMappingRule{
 		targets: []error{
 			prql.ErrUnimplemented,
 			stmt.ErrUnimplemented,
-			exec.ErrUnimplemented,
+			eval.ErrUnimplemented,
 		},
 	},
 	{
@@ -347,12 +347,12 @@ var errorMappingTable = []errMappingRule{
 			plan.ErrUnsupported,
 			plan.ErrInvalidPlan,
 			plan.ErrCyclicPlan,
-			exec.ErrInvalidArgument,
-			exec.ErrRowOutOfBounds,
-			exec.ErrDivisionByZero,
-			exec.ErrOverflow,
-			exec.ErrEvalDepth,
-			exec.ErrNonConstant,
+			eval.ErrInvalidArgument,
+			eval.ErrRowOutOfBounds,
+			eval.ErrDivisionByZero,
+			eval.ErrOverflow,
+			eval.ErrEvalDepth,
+			eval.ErrNonConstant,
 			fts.ErrInvalidUTF8,
 			fts.ErrInvalidTokenizer,
 			fts.ErrInvalidQuery,

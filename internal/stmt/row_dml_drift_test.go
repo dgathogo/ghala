@@ -4,14 +4,14 @@ import (
 	"testing"
 	"unsafe"
 
-	"ghala.dev/internal/exec"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 )
 
 func TestStmtInternalDriftGuards(t *testing.T) {
 	// 1. sanitizeReturningType / columnTypeFromValue / isConcreteValue handle empty TypeStruct.
-	san, dyn := sanitizeReturningType(exec.ColumnType{Type: record.TypeStruct})
+	san, dyn := sanitizeReturningType(eval.ColumnType{Type: record.TypeStruct})
 	if !dyn || san.Type != record.TypeBool || !san.Nullable {
 		t.Fatalf("sanitizeReturningType(empty struct) = (%+v, %v), want (bool nullable, true)", san, dyn)
 	}

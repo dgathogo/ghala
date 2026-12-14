@@ -13,6 +13,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
@@ -28,7 +29,7 @@ import (
 type execPlanFolder struct{}
 
 func (execPlanFolder) FoldConst(expr ir.Expr) (record.Value, bool, error) {
-	return exec.FoldConstant(expr)
+	return eval.FoldConstant(expr)
 }
 
 type testDB struct {
@@ -369,14 +370,14 @@ func runQuery(
 	t *testing.T,
 	db *testDB,
 	query string,
-	params exec.Params,
+	params eval.Params,
 ) ([][]record.Value, exec.Operator, *plan.PhysicalPlan) {
 	t.Helper()
 	cp, phys := compileAndBuild(t, db.cat, query)
 	var rows [][]record.Value
 	var op exec.Operator
 	err := db.pager.View(t.Context(), func(rtx *pager.ReadTx) error {
-		mem := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
+		mem := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 		var err error
 		op, err = cp.NewExecution(&exec.ExecContext{
 			PageReader: rtx,
@@ -407,7 +408,7 @@ type mockVirtualCursor struct {
 	idx  int
 }
 
-func (m *mockVirtualCursor) Next(_ context.Context, dst *exec.Chunk) (bool, error) {
+func (m *mockVirtualCursor) Next(_ context.Context, dst *eval.Chunk) (bool, error) {
 	if m.idx >= len(m.rows) {
 		return false, nil
 	}
@@ -498,12 +499,12 @@ func TestExec_TableScanAndTOASTSkipping(t *testing.T) {
 	// Parameterized PK bound + NULL + float narrowing + Rebind!
 	cpParam, _ := compileAndBuild(t, db.cat, `from users | filter id == $1 | select { id }`)
 	if err := db.pager.View(t.Context(), func(rtx *pager.ReadTx) error {
-		mem := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
+		mem := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 		execOp, err := cpParam.NewExecution(&exec.ExecContext{
 			PageReader: rtx,
 			Catalog:    db.cat,
 			Mem:        mem,
-			Params:     exec.Params{record.IntValue(5)},
+			Params:     eval.Params{record.IntValue(5)},
 		})
 		if err != nil {
 			return err
@@ -513,7 +514,7 @@ func TestExec_TableScanAndTOASTSkipping(t *testing.T) {
 			return fmt.Errorf("rebind run 1 = %v, want [5]", got1)
 		}
 		// Rebind to NULL -> 0 rows.
-		if err := execOp.Rebind(exec.Params{record.NullValue()}); err != nil {
+		if err := execOp.Rebind(eval.Params{record.NullValue()}); err != nil {
 			return err
 		}
 		got2 := collectAllRows(t, execOp)
@@ -521,7 +522,7 @@ func TestExec_TableScanAndTOASTSkipping(t *testing.T) {
 			return fmt.Errorf("rebind NULL = %v, want empty", got2)
 		}
 		// Rebind to float 5.5 -> NarrowNumericBound -> 0 rows.
-		if err := execOp.Rebind(exec.Params{record.FloatValue(5.5)}); err != nil {
+		if err := execOp.Rebind(eval.Params{record.FloatValue(5.5)}); err != nil {
 			return err
 		}
 		got3 := collectAllRows(t, execOp)
@@ -529,7 +530,7 @@ func TestExec_TableScanAndTOASTSkipping(t *testing.T) {
 			return fmt.Errorf("rebind float 5.5 = %v, want empty", got3)
 		}
 		// Rebind to float 9.0 -> NarrowNumericBound -> exact row 9.
-		if err := execOp.Rebind(exec.Params{record.FloatValue(9.0)}); err != nil {
+		if err := execOp.Rebind(eval.Params{record.FloatValue(9.0)}); err != nil {
 			return err
 		}
 		got4 := collectAllRows(t, execOp)
@@ -635,7 +636,7 @@ func TestExec_IndexScanAnd16FramePool(t *testing.T) {
 		op, err := cpIdxParam.NewExecution(&exec.ExecContext{
 			PageReader: rtx,
 			Catalog:    db.cat,
-			Params:     exec.Params{record.TextValue("user0007@example.com")},
+			Params:     eval.Params{record.TextValue("user0007@example.com")},
 		})
 		if err != nil {
 			return err
@@ -644,14 +645,14 @@ func TestExec_IndexScanAnd16FramePool(t *testing.T) {
 		if len(r1) != 1 || r1[0][0].Int64() != 7 {
 			return fmt.Errorf("index param run 1 = %v", r1)
 		}
-		if err := op.Rebind(exec.Params{record.NullValue()}); err != nil {
+		if err := op.Rebind(eval.Params{record.NullValue()}); err != nil {
 			return err
 		}
 		r2 := collectAllRows(t, op)
 		if len(r2) != 0 {
 			return fmt.Errorf("index param NULL = %v, want empty", r2)
 		}
-		if err := op.Rebind(exec.Params{record.TextValue("user0399@example.com")}); err != nil {
+		if err := op.Rebind(eval.Params{record.TextValue("user0399@example.com")}); err != nil {
 			return err
 		}
 		r3 := collectAllRows(t, op)
@@ -711,7 +712,7 @@ func TestExec_VirtualValuesFilterProjectLimitEmpty(t *testing.T) {
 	)
 	opVal, err := cpVal.NewExecution(&exec.ExecContext{
 		Catalog: db.cat,
-		Params:  exec.Params{record.TextValue("tag")},
+		Params:  eval.Params{record.TextValue("tag")},
 		Now:     fixedNow,
 	})
 	if err != nil {
@@ -750,7 +751,7 @@ func TestExec_VirtualValuesFilterProjectLimitEmpty(t *testing.T) {
 		op, err := cpLimParam.NewExecution(&exec.ExecContext{
 			PageReader: rtx,
 			Catalog:    db.cat,
-			Params:     exec.Params{record.IntValue(3), record.IntValue(5)},
+			Params:     eval.Params{record.IntValue(3), record.IntValue(5)},
 		})
 		if err != nil {
 			return err
@@ -760,7 +761,7 @@ func TestExec_VirtualValuesFilterProjectLimitEmpty(t *testing.T) {
 			return fmt.Errorf("take $1..$2 = %v", got)
 		}
 		// Negative bound must fail.
-		if err := op.Rebind(exec.Params{record.IntValue(-1), record.IntValue(5)}); err != nil {
+		if err := op.Rebind(eval.Params{record.IntValue(-1), record.IntValue(5)}); err != nil {
 			return err
 		}
 		if err := op.Open(t.Context()); err == nil {
@@ -810,7 +811,7 @@ func TestExec_SortAndTopNWorkMem(t *testing.T) {
 	// 2. Sort under tight WorkMem cap -> ErrMemoryLimitExceeded & full release on Close().
 	cpSort, _ := compileAndBuild(t, db.cat, `from users | sort {-score, id} | select { id, score }`)
 	if err := db.pager.View(t.Context(), func(rtx *pager.ReadTx) error {
-		tightMem := exec.NewMemoryAccount(4096, nil)
+		tightMem := eval.NewMemoryAccount(4096, nil)
 		op, err := cpSort.NewExecution(&exec.ExecContext{
 			PageReader: rtx,
 			Catalog:    db.cat,
@@ -828,7 +829,7 @@ func TestExec_SortAndTopNWorkMem(t *testing.T) {
 		if closeErr != nil {
 			return closeErr
 		}
-		if !errors.Is(nextErr, exec.ErrMemoryLimitExceeded) {
+		if !errors.Is(nextErr, eval.ErrMemoryLimitExceeded) {
 			return fmt.Errorf("expected ErrMemoryLimitExceeded, got %w", nextErr)
 		}
 		if tightMem.Used() != 0 {
@@ -855,7 +856,7 @@ func TestExec_SortAndTopNWorkMem(t *testing.T) {
 
 	var sortPeak, topNPeak, sortChildPeak, topNChildPeak int64
 	if err := db.pager.View(t.Context(), func(rtx *pager.ReadTx) error {
-		memSort := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
+		memSort := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 		opS, err := cpFullSort.NewExecution(&exec.ExecContext{PageReader: rtx, Catalog: db.cat, Mem: memSort})
 		if err != nil {
 			return err
@@ -864,7 +865,7 @@ func TestExec_SortAndTopNWorkMem(t *testing.T) {
 		sortPeak = memSort.Peak()
 		sortChildPeak = opS.Children()[0].Stats().PeakMemBytes
 
-		memTop := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
+		memTop := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 		opT, err := cpTopN.NewExecution(&exec.ExecContext{PageReader: rtx, Catalog: db.cat, Mem: memTop})
 		if err != nil {
 			return err
@@ -914,12 +915,12 @@ func TestExec_ConcurrencyEarlyCloseExplainStats(t *testing.T) {
 			defer wg.Done()
 			org := int64((worker % 5) + 1)
 			err := db.pager.View(t.Context(), func(rtx *pager.ReadTx) error {
-				mem := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
+				mem := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 				op, err := cp.NewExecution(&exec.ExecContext{
 					PageReader: rtx,
 					Catalog:    db.cat,
 					Mem:        mem,
-					Params:     exec.Params{record.IntValue(org)},
+					Params:     eval.Params{record.IntValue(org)},
 				})
 				if err != nil {
 					return err
@@ -965,7 +966,7 @@ func TestExec_ConcurrencyEarlyCloseExplainStats(t *testing.T) {
 	} {
 		cpEarly, _ := compileAndBuild(t, db.cat, q)
 		if err := db.pager.View(t.Context(), func(rtx *pager.ReadTx) error {
-			mem := exec.NewMemoryAccount(exec.DefaultWorkMemBytes, nil)
+			mem := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 			op, err := cpEarly.NewExecution(&exec.ExecContext{
 				PageReader: rtx,
 				Catalog:    db.cat,
@@ -1000,12 +1001,12 @@ func TestExec_ConcurrencyEarlyCloseExplainStats(t *testing.T) {
 	}
 
 	// Build rejects nil plan.
-	if _, err := exec.Build(nil); !errors.Is(err, exec.ErrInvalidArgument) {
+	if _, err := exec.Build(nil); !errors.Is(err, eval.ErrInvalidArgument) {
 		t.Fatalf("Build(nil) err = %v, want ErrInvalidArgument", err)
 	}
 	// NewExecution rejects nil CompiledPlan.
 	var nilCP *exec.CompiledPlan
-	if _, err := nilCP.NewExecution(nil); !errors.Is(err, exec.ErrInvalidArgument) {
+	if _, err := nilCP.NewExecution(nil); !errors.Is(err, eval.ErrInvalidArgument) {
 		t.Fatalf("nilCP.NewExecution err = %v, want ErrInvalidArgument", err)
 	}
 }
@@ -1105,7 +1106,7 @@ func TestExec_EdgeCasesAndMultiBatch(t *testing.T) {
 		op, err := cpLim.NewExecution(&exec.ExecContext{
 			PageReader: rtx,
 			Catalog:    db16.cat,
-			Params:     exec.Params{record.IntValue(1), record.IntValue(0)},
+			Params:     eval.Params{record.IntValue(1), record.IntValue(0)},
 		})
 		if err != nil {
 			return err
@@ -1113,13 +1114,13 @@ func TestExec_EdgeCasesAndMultiBatch(t *testing.T) {
 		if got := collectAllRows(t, op); len(got) != 0 {
 			return fmt.Errorf("take 1..0 = %v, want empty", got)
 		}
-		if err := op.Rebind(exec.Params{record.NullValue(), record.IntValue(5)}); err != nil {
+		if err := op.Rebind(eval.Params{record.NullValue(), record.IntValue(5)}); err != nil {
 			return err
 		}
 		if got := collectAllRows(t, op); len(got) != 0 {
 			return fmt.Errorf("take NULL..5 = %v, want empty", got)
 		}
-		if err := op.Rebind(exec.Params{record.IntValue(10), record.IntValue(5)}); err != nil {
+		if err := op.Rebind(eval.Params{record.IntValue(10), record.IntValue(5)}); err != nil {
 			return err
 		}
 		if got := collectAllRows(t, op); len(got) != 0 {
@@ -1133,7 +1134,7 @@ func TestExec_EdgeCasesAndMultiBatch(t *testing.T) {
 	// 4. TopN tight WorkMem OOM, Offset >= len(rows), and Rebind through TopN -> Filter -> TableScan.
 	cpTopNOOM, _ := compileAndBuild(t, db16.cat, `from users | sort {-age, id} | take 50 | select { id, age }`)
 	if err := db16.pager.View(t.Context(), func(rtx *pager.ReadTx) error {
-		tight := exec.NewMemoryAccount(2048, nil)
+		tight := eval.NewMemoryAccount(2048, nil)
 		op, err := cpTopNOOM.NewExecution(&exec.ExecContext{
 			PageReader: rtx,
 			Catalog:    db16.cat,
@@ -1150,7 +1151,7 @@ func TestExec_EdgeCasesAndMultiBatch(t *testing.T) {
 		if closeErr := op.Close(); closeErr != nil {
 			return closeErr
 		}
-		if !errors.Is(nextErr, exec.ErrMemoryLimitExceeded) {
+		if !errors.Is(nextErr, eval.ErrMemoryLimitExceeded) {
 			return fmt.Errorf("TopN OOM got %w, want ErrMemoryLimitExceeded", nextErr)
 		}
 		if tight.Used() != 0 {
@@ -1174,7 +1175,7 @@ func TestExec_EdgeCasesAndMultiBatch(t *testing.T) {
 		op, err := cpRebindTopN.NewExecution(&exec.ExecContext{
 			PageReader: rtx,
 			Catalog:    db16.cat,
-			Params:     exec.Params{record.IntValue(1)},
+			Params:     eval.Params{record.IntValue(1)},
 		})
 		if err != nil {
 			return err
@@ -1186,7 +1187,7 @@ func TestExec_EdgeCasesAndMultiBatch(t *testing.T) {
 		if len(r1) != 3 || r1[0][1].Int64() != 1 {
 			return fmt.Errorf("rebind TopN run 1 = %v", r1)
 		}
-		if err := op.Rebind(exec.Params{record.IntValue(4)}); err != nil {
+		if err := op.Rebind(eval.Params{record.IntValue(4)}); err != nil {
 			return err
 		}
 		r2 := collectAllRows(t, op)
@@ -1220,7 +1221,7 @@ func TestExec_LongIndexBoundsAndDynamicRebind(t *testing.T) {
 		if err := db.pager.View(t.Context(), func(rtx *pager.ReadTx) error {
 			// Exact >1900B lookup -> 0 rows, no ErrIndexKeyTooLarge.
 			opEq, err := cpEq.NewExecution(&exec.ExecContext{
-				PageReader: rtx, Catalog: db.cat, Params: exec.Params{record.TextValue(longA)},
+				PageReader: rtx, Catalog: db.cat, Params: eval.Params{record.TextValue(longA)},
 			})
 			if err != nil {
 				return err
@@ -1231,7 +1232,7 @@ func TestExec_LongIndexBoundsAndDynamicRebind(t *testing.T) {
 
 			// email > "aaa..."(2000B) -> all 25 "user00XX@example.com" rows.
 			opGt, err := cpGt.NewExecution(&exec.ExecContext{
-				PageReader: rtx, Catalog: db.cat, Params: exec.Params{record.TextValue(longA)},
+				PageReader: rtx, Catalog: db.cat, Params: eval.Params{record.TextValue(longA)},
 			})
 			if err != nil {
 				return err
@@ -1241,7 +1242,7 @@ func TestExec_LongIndexBoundsAndDynamicRebind(t *testing.T) {
 			}
 
 			// email > "user0010@example.com..."(2000B) -> only user0011..user0025 (15 rows!).
-			if err := opGt.Rebind(exec.Params{record.TextValue(longMid)}); err != nil {
+			if err := opGt.Rebind(eval.Params{record.TextValue(longMid)}); err != nil {
 				return err
 			}
 			gotMid := collectAllRows(t, opGt)
@@ -1251,7 +1252,7 @@ func TestExec_LongIndexBoundsAndDynamicRebind(t *testing.T) {
 
 			// email < "zzz..."(2000B) -> all 25 rows.
 			opLt, err := cpLt.NewExecution(&exec.ExecContext{
-				PageReader: rtx, Catalog: db.cat, Params: exec.Params{record.TextValue(longZ)},
+				PageReader: rtx, Catalog: db.cat, Params: eval.Params{record.TextValue(longZ)},
 			})
 			if err != nil {
 				return err
@@ -1261,7 +1262,7 @@ func TestExec_LongIndexBoundsAndDynamicRebind(t *testing.T) {
 			}
 
 			// email < "user0010@example.com..."(2000B) -> user0001..user0010 (10 rows!).
-			if err := opLt.Rebind(exec.Params{record.TextValue(longMid)}); err != nil {
+			if err := opLt.Rebind(eval.Params{record.TextValue(longMid)}); err != nil {
 				return err
 			}
 			gotLtMid := collectAllRows(t, opLt)
@@ -1271,7 +1272,7 @@ func TestExec_LongIndexBoundsAndDynamicRebind(t *testing.T) {
 
 			// Reverse scan with truncated >1900B bound.
 			opRev, err := cpRev.NewExecution(&exec.ExecContext{
-				PageReader: rtx, Catalog: db.cat, Params: exec.Params{record.TextValue(longMid)},
+				PageReader: rtx, Catalog: db.cat, Params: eval.Params{record.TextValue(longMid)},
 			})
 			if err != nil {
 				return err
@@ -1407,14 +1408,14 @@ func TestExec_LongIndexBoundsAndDynamicRebind(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Build dyn Sort: %v", err)
 		}
-		opDynSort, err := cpDynSort.NewExecution(&exec.ExecContext{Params: exec.Params{record.IntValue(42)}})
+		opDynSort, err := cpDynSort.NewExecution(&exec.ExecContext{Params: eval.Params{record.IntValue(42)}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if r1 := collectAllRows(t, opDynSort); len(r1) != 1 || r1[0][0].Int64() != 42 {
 			t.Fatalf("dyn Sort run 1 = %v", r1)
 		}
-		if err := opDynSort.Rebind(exec.Params{record.TextValue("hello")}); err != nil {
+		if err := opDynSort.Rebind(eval.Params{record.TextValue("hello")}); err != nil {
 			t.Fatal(err)
 		}
 		if r2 := collectAllRows(t, opDynSort); len(r2) != 1 || r2[0][0].Text() != "hello" {
@@ -1427,14 +1428,14 @@ func TestExec_LongIndexBoundsAndDynamicRebind(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Build dyn TopN: %v", err)
 		}
-		opDynTopN, err := cpDynTopN.NewExecution(&exec.ExecContext{Params: exec.Params{record.IntValue(7)}})
+		opDynTopN, err := cpDynTopN.NewExecution(&exec.ExecContext{Params: eval.Params{record.IntValue(7)}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if r1 := collectAllRows(t, opDynTopN); len(r1) != 1 || r1[0][0].Int64() != 7 {
 			t.Fatalf("dyn TopN run 1 = %v", r1)
 		}
-		if err := opDynTopN.Rebind(exec.Params{record.TextValue("world")}); err != nil {
+		if err := opDynTopN.Rebind(eval.Params{record.TextValue("world")}); err != nil {
 			t.Fatal(err)
 		}
 		if r2 := collectAllRows(t, opDynTopN); len(r2) != 1 || r2[0][0].Text() != "world" {
@@ -1449,7 +1450,7 @@ func TestExec_LongIndexBoundsAndDynamicRebind(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Build null-first Values: %v", err)
 		}
-		opNullFirst, err := cpNullFirst.NewExecution(&exec.ExecContext{Params: exec.Params{record.NullValue()}})
+		opNullFirst, err := cpNullFirst.NewExecution(&exec.ExecContext{Params: eval.Params{record.NullValue()}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1485,11 +1486,11 @@ func TestExec_LongIndexBoundsAndDynamicRebind(t *testing.T) {
 
 func TestExec_CrossBatchTypesAndEscapedBlobIndex(t *testing.T) {
 	t.Run("multibatch_null_then_int_sort_topn", func(t *testing.T) {
-		rows := make([][]ir.Expr, exec.DefaultBatchSize+1)
-		for i := range exec.DefaultBatchSize {
+		rows := make([][]ir.Expr, eval.DefaultBatchSize+1)
+		for i := range eval.DefaultBatchSize {
 			rows[i] = []ir.Expr{&ir.Literal{Value: nil, Type: ir.TypeNull}}
 		}
-		rows[exec.DefaultBatchSize] = []ir.Expr{&ir.Literal{Value: int64(42), Type: ir.TypeInt}}
+		rows[eval.DefaultBatchSize] = []ir.Expr{&ir.Literal{Value: int64(42), Type: ir.TypeInt}}
 
 		// Sort over 1024 NULLs in batch 0 + int 42 in batch 1.
 		pSort := &ir.Pipeline{
@@ -1514,7 +1515,7 @@ func TestExec_CrossBatchTypesAndEscapedBlobIndex(t *testing.T) {
 			t.Fatal(err)
 		}
 		gotSort := collectAllRows(t, opSort)
-		if len(gotSort) != exec.DefaultBatchSize+1 || gotSort[0][0].Int64() != 42 || !gotSort[1][0].IsNull() {
+		if len(gotSort) != eval.DefaultBatchSize+1 || gotSort[0][0].Int64() != 42 || !gotSort[1][0].IsNull() {
 			t.Fatalf("sort null->int got len=%d first=%v second=%v", len(gotSort), gotSort[0], gotSort[1])
 		}
 
@@ -1545,11 +1546,11 @@ func TestExec_CrossBatchTypesAndEscapedBlobIndex(t *testing.T) {
 	})
 
 	t.Run("multibatch_int_then_float_sort_topn", func(t *testing.T) {
-		rows := make([][]ir.Expr, exec.DefaultBatchSize+1)
-		for i := range exec.DefaultBatchSize {
+		rows := make([][]ir.Expr, eval.DefaultBatchSize+1)
+		for i := range eval.DefaultBatchSize {
 			rows[i] = []ir.Expr{&ir.Literal{Value: int64(i + 10), Type: ir.TypeInt}}
 		}
-		rows[exec.DefaultBatchSize] = []ir.Expr{&ir.Literal{Value: float64(2.5), Type: ir.TypeFloat}}
+		rows[eval.DefaultBatchSize] = []ir.Expr{&ir.Literal{Value: float64(2.5), Type: ir.TypeFloat}}
 
 		pTopN := &ir.Pipeline{
 			Relation: &ir.Relation{
@@ -1580,11 +1581,11 @@ func TestExec_CrossBatchTypesAndEscapedBlobIndex(t *testing.T) {
 	})
 
 	t.Run("multibatch_genuine_bool_then_int_rejected", func(t *testing.T) {
-		rows := make([][]ir.Expr, exec.DefaultBatchSize+1)
-		for i := range exec.DefaultBatchSize {
+		rows := make([][]ir.Expr, eval.DefaultBatchSize+1)
+		for i := range eval.DefaultBatchSize {
 			rows[i] = []ir.Expr{&ir.Literal{Value: false, Type: ir.TypeBool}}
 		}
-		rows[exec.DefaultBatchSize] = []ir.Expr{&ir.Literal{Value: int64(42), Type: ir.TypeInt}}
+		rows[eval.DefaultBatchSize] = []ir.Expr{&ir.Literal{Value: int64(42), Type: ir.TypeInt}}
 
 		p := &ir.Pipeline{
 			Relation: &ir.Relation{
@@ -1736,7 +1737,7 @@ func TestExec_CrossBatchTypesAndEscapedBlobIndex(t *testing.T) {
 
 		if err := p.View(t.Context(), func(rtx *pager.ReadTx) error {
 			opFwd, err := cpFwd.NewExecution(&exec.ExecContext{
-				PageReader: rtx, Catalog: cat, Params: exec.Params{record.BlobValue(longZeroBlob)},
+				PageReader: rtx, Catalog: cat, Params: eval.Params{record.BlobValue(longZeroBlob)},
 			})
 			if err != nil {
 				return err
@@ -1747,7 +1748,7 @@ func TestExec_CrossBatchTypesAndEscapedBlobIndex(t *testing.T) {
 			}
 
 			opRev, err := cpRev.NewExecution(&exec.ExecContext{
-				PageReader: rtx, Catalog: cat, Params: exec.Params{record.BlobValue(longZeroBlob)},
+				PageReader: rtx, Catalog: cat, Params: eval.Params{record.BlobValue(longZeroBlob)},
 			})
 			if err != nil {
 				return err
@@ -2061,8 +2062,8 @@ func TestIndexOnlyScan_ZeroTableReadsAndLosslessDecode(t *testing.T) {
 
 	runNoTableReads := func(
 		query string,
-		params exec.Params,
-		checkRebind exec.Params,
+		params eval.Params,
+		checkRebind eval.Params,
 	) ([][]record.Value, exec.Operator) {
 		t.Helper()
 		cp, phys := compileAndBuild(t, cat, query)
@@ -2127,8 +2128,8 @@ func TestIndexOnlyScan_ZeroTableReadsAndLosslessDecode(t *testing.T) {
 	// 2. Unique exact lookup + Rebind + Reverse + Limit.
 	rows2, _ := runNoTableReads(
 		`from cov_tbl | filter email == $1 | select { id, org_id, email, score }`,
-		exec.Params{record.TextValue("a@x.com")},
-		exec.Params{record.TextValue("c@x.com")},
+		eval.Params{record.TextValue("a@x.com")},
+		eval.Params{record.TextValue("c@x.com")},
 	)
 	if len(rows2) != 1 || rows2[0][0].Int64() != 1 || rows2[0][1].Int64() != 10 {
 		t.Fatalf("unique exact IndexOnlyScan mismatch: %v", rows2)
@@ -2149,7 +2150,7 @@ func TestIndexOnlyScan_ZeroTableReadsAndLosslessDecode(t *testing.T) {
 	longBound := "b" + strings.Repeat("x", 2500)
 	rows4, _ := runNoTableReads(
 		`from cov_tbl | filter email > $1 | select { id, email }`,
-		exec.Params{record.TextValue(longBound)},
+		eval.Params{record.TextValue(longBound)},
 		nil,
 	)
 	if len(rows4) != 1 || rows4[0][1].Text() != "c@x.com" {
@@ -2377,7 +2378,7 @@ func TestExprAndCompositeIndexExecution(t *testing.T) {
 		op, err := cpLow.NewExecution(&exec.ExecContext{
 			PageReader: rtx,
 			Catalog:    cat,
-			Params:     exec.Params{record.TextValue("alice")},
+			Params:     eval.Params{record.TextValue("alice")},
 		})
 		if err != nil {
 			return err
@@ -2387,14 +2388,14 @@ func TestExprAndCompositeIndexExecution(t *testing.T) {
 		if len(r1) != 1 || r1[0][0].Int64() != 1 {
 			return fmt.Errorf("lower(alice) = %v", r1)
 		}
-		if err := op.Rebind(exec.Params{record.TextValue("carol")}); err != nil {
+		if err := op.Rebind(eval.Params{record.TextValue("carol")}); err != nil {
 			return err
 		}
 		r2 := collectAllRows(t, op)
 		if len(r2) != 1 || r2[0][0].Int64() != 3 {
 			return fmt.Errorf("rebind lower(carol) = %v", r2)
 		}
-		if err := op.Rebind(exec.Params{record.TextValue("b" + strings.Repeat("x", 2200))}); err != nil {
+		if err := op.Rebind(eval.Params{record.TextValue("b" + strings.Repeat("x", 2200))}); err != nil {
 			return err
 		}
 		r3 := collectAllRows(t, op)
@@ -2478,13 +2479,13 @@ func TestIndexUnionExecutionAndSafety(t *testing.T) {
 	if !strings.Contains(physParam.Explain(), "IndexUnion(") {
 		t.Fatalf("expected IndexUnion for parameterized OR, got:\n%s", physParam.Explain())
 	}
-	mem := exec.NewMemoryAccount(1<<20, nil)
+	mem := eval.NewMemoryAccount(1<<20, nil)
 	if err := db.pager.View(ctx, func(rtx *pager.ReadTx) error {
 		op, err := cp.NewExecution(&exec.ExecContext{
 			PageReader: rtx,
 			Catalog:    db.cat,
 			Mem:        mem,
-			Params:     exec.Params{record.IntValue(2), record.TextValue("user0005@example.com")},
+			Params:     eval.Params{record.IntValue(2), record.TextValue("user0005@example.com")},
 		})
 		if err != nil {
 			return err
@@ -2500,7 +2501,7 @@ func TestIndexUnionExecutionAndSafety(t *testing.T) {
 			return fmt.Errorf("expected IndexUnion in exec Explain, got:\n%s", exp.String())
 		}
 		// Rebind with new parameters.
-		if err := op.Rebind(exec.Params{record.IntValue(3), record.TextValue("user0001@example.com")}); err != nil {
+		if err := op.Rebind(eval.Params{record.IntValue(3), record.TextValue("user0001@example.com")}); err != nil {
 			_ = op.Close()
 			return err
 		}
@@ -2529,7 +2530,7 @@ func TestIndexUnionExecutionAndSafety(t *testing.T) {
 
 	// 3. WorkMem exhaustion during IndexUnion RowKey dedup returns ErrMemoryLimitExceeded.
 	cpBig, _ := compileAndBuild(t, db.cat, `from users | filter id <= 50 || org_id == 1 | select { id }`)
-	tinyMem := exec.NewMemoryAccount(1600, nil)
+	tinyMem := eval.NewMemoryAccount(1600, nil)
 	if err := db.pager.View(ctx, func(rtx *pager.ReadTx) error {
 		op, err := cpBig.NewExecution(&exec.ExecContext{
 			PageReader: rtx,
@@ -2542,14 +2543,14 @@ func TestIndexUnionExecutionAndSafety(t *testing.T) {
 		defer func() { _ = op.Close() }()
 		if err = op.Open(ctx); err == nil {
 			for {
-				var ch *exec.Chunk
+				var ch *eval.Chunk
 				ch, err = op.Next(ctx)
 				if err != nil || ch == nil {
 					break
 				}
 			}
 		}
-		if !errors.Is(err, exec.ErrMemoryLimitExceeded) {
+		if !errors.Is(err, eval.ErrMemoryLimitExceeded) {
 			return fmt.Errorf("got err = %w, want ErrMemoryLimitExceeded", err)
 		}
 		if err := op.Close(); err != nil {

@@ -11,6 +11,7 @@ import (
 
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/db"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
@@ -403,7 +404,7 @@ func TestProvider_BatchingErrorsCancellationAndRace(t *testing.T) {
 	cur, err := badProv.OpenVirtual(ctx, cat, "information_schema.tables", []uint16{0, 5})
 	if err == nil {
 		vt, _ := catalog.LookupVirtualTable("information_schema.tables")
-		ch, err := exec.NewChunk([]exec.ColumnType{
+		ch, err := eval.NewChunk([]eval.ColumnType{
 			{Type: record.TypeText, Nullable: true},
 			{Type: record.TypeInt, Nullable: true},
 		}, 64, nil)

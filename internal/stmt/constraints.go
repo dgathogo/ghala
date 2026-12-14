@@ -7,7 +7,7 @@ import (
 	"sync"
 
 	"ghala.dev/internal/catalog"
-	"ghala.dev/internal/exec"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
@@ -15,7 +15,7 @@ import (
 
 type compiledCheck struct {
 	name string
-	eval *exec.ExprEvaluator
+	eval *eval.ExprEvaluator
 }
 
 type compiledTableChecks struct {
@@ -187,7 +187,7 @@ func compileTableChecks(cat *catalog.Catalog, tbl *catalog.TableDef) (compiledTa
 			)
 		}
 		collectReferencedCols(flt.Predicate, out.neededCols, &out.needAll)
-		ev, err := exec.NewExprEvaluator(flt.Predicate, nil, tablePRQL)
+		ev, err := eval.NewExprEvaluator(flt.Predicate, nil, tablePRQL)
 		if err != nil {
 			return compiledTableChecks{}, fmt.Errorf(
 				"%w: build check evaluator %q on %s: %w",
@@ -238,8 +238,8 @@ func validateTableChecks(
 		evalRow[i] = resolved
 	}
 
-	ectx := exec.EvalContext{
-		Row:              exec.SliceRowView(evalRow),
+	ectx := eval.EvalContext{
+		Row:              eval.SliceRowView(evalRow),
 		Now:              st.now,
 		HasNow:           true,
 		Schema:           tablePRQL,

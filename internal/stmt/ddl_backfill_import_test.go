@@ -8,7 +8,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
-	"ghala.dev/internal/exec"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
@@ -222,7 +222,7 @@ func TestAlterTableAddColumnValidationAndBackfill(t *testing.T) {
 		t,
 		`alter table solo add tag = text default $1`,
 		catalog.ErrInvalidSchema,
-		func(sc *stmt.StmtContext) { sc.Params = exec.Params{record.TextValue("param-tag")} },
+		func(sc *stmt.StmtContext) { sc.Params = eval.Params{record.TextValue("param-tag")} },
 	)
 	h.execScript(`alter table solo add created_at = timestamp default (date.now)`)
 	paramRows := h.query(`from solo | select { created_at }`)
@@ -297,7 +297,7 @@ func TestCreateIndexBackfillModesAndRollback(t *testing.T) {
 
 	// Mode B (tight WorkMem triggers streaming fallback) on 16-frame cache.
 	h.execScript(`create index idx_name_stream on users { name } include { bio }`, func(sc *stmt.StmtContext) {
-		sc.Mem = exec.NewMemoryAccount(256, nil)
+		sc.Mem = eval.NewMemoryAccount(256, nil)
 	})
 	rows = h.query(`from users | filter name == "User_001" | select { id, bio }`)
 	if len(rows) != 1 || rows[0][0].Int64() != 1 || len(rows[0][1].Text()) != 2400 {
@@ -309,7 +309,7 @@ func TestCreateIndexBackfillModesAndRollback(t *testing.T) {
 		t,
 		`create unique index idx_dup_city_stream on users { loc.city }`,
 		stmt.ErrUniqueViolation,
-		func(sc *stmt.StmtContext) { sc.Mem = exec.NewMemoryAccount(256, nil) },
+		func(sc *stmt.StmtContext) { sc.Mem = eval.NewMemoryAccount(256, nil) },
 	)
 
 	// Oversized text index key (> 1900 bytes) returns ErrIndexKeyTooLarge with create text index hint.

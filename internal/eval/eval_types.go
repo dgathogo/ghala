@@ -1,4 +1,4 @@
-package exec
+package eval
 
 import (
 	"encoding/hex"
@@ -47,7 +47,7 @@ var (
 	fullWeekdayNames  = [7]string{"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"}
 )
 
-func irTypeToRecordType(t ir.Type) record.Type {
+func IRTypeToRecordType(t ir.Type) record.Type {
 	switch t {
 	case ir.TypeNull:
 		return record.TypeNull
@@ -149,6 +149,8 @@ func parseUUIDString(s string) (record.Value, error) {
 }
 
 // EvalLiteral evaluates a pure PRQL literal value without allocating an evaluator tree.
+//
+//nolint:revive // canonical eval entry point name
 func EvalLiteral(lit *ir.Literal) (record.Value, error) {
 	if lit == nil {
 		return record.NullValue(), fmt.Errorf("%w: nil literal", ErrInvalidArgument)
@@ -308,6 +310,8 @@ func evalDynamicLiteral(v any) (record.Value, error) {
 }
 
 // EvalParam evaluates a bound PRQL parameter without compiling an evaluator tree.
+//
+//nolint:revive // canonical eval entry point name
 func EvalParam(p *ir.Param, params Params) (record.Value, error) {
 	if p == nil {
 		return record.NullValue(), fmt.Errorf("%w: nil param", ErrInvalidArgument)
@@ -335,7 +339,7 @@ func coerceParamValue(p *ir.Param, params Params) (record.Value, error) {
 	if p.Type == ir.TypeUnknown || p.Type == ir.TypeNull {
 		return val, nil
 	}
-	target := irTypeToRecordType(p.Type)
+	target := IRTypeToRecordType(p.Type)
 	if val.Type() == target {
 		return val, nil
 	}
@@ -745,7 +749,7 @@ func castToEnum(val record.Value) (record.Value, error) {
 	return record.Value{}, fmt.Errorf("%w: cannot cast %s to enum", record.ErrTypeMismatch, val.Type())
 }
 
-func isStorableColumnType(ct ColumnType) bool {
+func IsStorableColumnType(ct ColumnType) bool {
 	if !ct.Type.ValidColumnType() {
 		return false
 	}
@@ -754,7 +758,7 @@ func isStorableColumnType(ct ColumnType) bool {
 			return false
 		}
 		for _, f := range ct.StructFields {
-			if !isStorableColumnType(f) {
+			if !IsStorableColumnType(f) {
 				return false
 			}
 		}
@@ -765,7 +769,7 @@ func isStorableColumnType(ct ColumnType) bool {
 func inferExprColumnType(expr ir.Expr, inputTypes []ColumnType, schema []ir.Column) ColumnType {
 	switch ex := expr.(type) {
 	case *ir.Literal:
-		rt := irTypeToRecordType(ex.Type)
+		rt := IRTypeToRecordType(ex.Type)
 		if rt == record.TypeNull {
 			return ColumnType{Type: record.TypeNull, Nullable: true}
 		}
@@ -775,7 +779,7 @@ func inferExprColumnType(expr ir.Expr, inputTypes []ColumnType, schema []ir.Colu
 	case *ir.EnumRef:
 		return ColumnType{Type: record.TypeEnum, EnumID: ex.EnumID}
 	case *ir.Param:
-		rt := irTypeToRecordType(ex.Type)
+		rt := IRTypeToRecordType(ex.Type)
 		if rt == record.TypeNull || rt == record.TypeStruct {
 			return ColumnType{Type: record.TypeNull, Nullable: true}
 		}
@@ -788,7 +792,7 @@ func inferExprColumnType(expr ir.Expr, inputTypes []ColumnType, schema []ir.Colu
 		fields := make([]ColumnType, 0, len(ex.Names))
 		for i := range ex.Names {
 			idx := ex.Offset + i
-			if idx >= 0 && idx < len(inputTypes) && isStorableColumnType(inputTypes[idx]) {
+			if idx >= 0 && idx < len(inputTypes) && IsStorableColumnType(inputTypes[idx]) {
 				fields = append(fields, inputTypes[idx])
 			} else {
 				return ColumnType{Type: record.TypeNull, Nullable: true}
@@ -805,7 +809,7 @@ func inferExprColumnType(expr ir.Expr, inputTypes []ColumnType, schema []ir.Colu
 		fields := make([]ColumnType, len(ex.Fields))
 		for i, f := range ex.Fields {
 			ct := inferExprColumnType(f.Value, inputTypes, schema)
-			if !isStorableColumnType(ct) {
+			if !IsStorableColumnType(ct) {
 				ct = ColumnType{Type: record.TypeBool, Nullable: true}
 			}
 			fields[i] = ct
@@ -858,11 +862,11 @@ func inferColRefColumnType(
 				colMeta = nil
 			}
 		}
-		if isStorableColumnType(ct) {
+		if IsStorableColumnType(ct) {
 			return ct
 		}
 	}
-	rt := irTypeToRecordType(irType)
+	rt := IRTypeToRecordType(irType)
 	if rt == record.TypeNull || rt == record.TypeStruct {
 		return ColumnType{Type: record.TypeNull, Nullable: true}
 	}
@@ -889,13 +893,13 @@ func resolveStructFieldIdx(fid, numFields int, colMeta *ir.Column) int {
 }
 
 func combineColumnTypes(a, b ColumnType) ColumnType {
-	if !isStorableColumnType(a) {
-		if isStorableColumnType(b) {
+	if !IsStorableColumnType(a) {
+		if IsStorableColumnType(b) {
 			return b
 		}
 		return ColumnType{Type: record.TypeNull, Nullable: true}
 	}
-	if !isStorableColumnType(b) {
+	if !IsStorableColumnType(b) {
 		return a
 	}
 	if (a.Type == record.TypeInt && b.Type == record.TypeFloat) ||
@@ -921,7 +925,7 @@ func combineColumnTypes(a, b ColumnType) ColumnType {
 			sf := make([]ColumnType, len(a.StructFields))
 			for i := range a.StructFields {
 				f := combineColumnTypes(a.StructFields[i], b.StructFields[i])
-				if !isStorableColumnType(f) {
+				if !IsStorableColumnType(f) {
 					return ColumnType{Type: record.TypeNull, Nullable: true}
 				}
 				sf[i] = f
@@ -972,7 +976,7 @@ func inferCaseColumnType(ex *ir.Case, inputTypes []ColumnType, schema []ir.Colum
 		acc.Nullable = true
 		return acc
 	}
-	if rt := irTypeToRecordType(ex.Type); rt.ValidColumnType() {
+	if rt := IRTypeToRecordType(ex.Type); rt.ValidColumnType() {
 		return ColumnType{Type: rt, Nullable: true}
 	}
 	return ColumnType{Type: record.TypeNull, Nullable: true}
@@ -1026,7 +1030,7 @@ func inferCallColumnType(ex *ir.Call, inputTypes []ColumnType, schema []ir.Colum
 	case "std.json.get":
 		return ColumnType{Type: record.TypeNull, Nullable: true}
 	}
-	if rt := irTypeToRecordType(ex.Type); rt.ValidColumnType() {
+	if rt := IRTypeToRecordType(ex.Type); rt.ValidColumnType() {
 		return ColumnType{Type: rt, Nullable: true}
 	}
 	return ColumnType{Type: record.TypeNull, Nullable: true}
@@ -1047,7 +1051,7 @@ func resolveAsTargetType(call *ir.Call) (record.Type, bool) {
 			}
 		}
 	}
-	if rt := irTypeToRecordType(call.Type); rt.ValidColumnType() {
+	if rt := IRTypeToRecordType(call.Type); rt.ValidColumnType() {
 		return rt, true
 	}
 	return record.TypeNull, false

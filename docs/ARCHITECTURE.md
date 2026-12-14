@@ -7,7 +7,7 @@
 Dependencies are unidirectional: a lower layer never imports a higher one (enforced by `depguard` in `.golangci.yml`):
 
 ```
-cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/stmt → internal/{exec,plan} → internal/{catalog,prql} → internal/{btree,valcmp,record} → internal/{pager,page,vfs}
+cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/stmt → internal/exec → internal/{eval,plan} → internal/{catalog,prql} → internal/{btree,valcmp,record} → internal/{pager,page,vfs}
 ```
 
 | Package | Responsibility |
@@ -21,7 +21,8 @@ cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/st
 | `internal/catalog` | `sys_schema` B+Tree, immutable MVCC `*Catalog` snapshots, and DDL catalog mutations |
 | `internal/prql` | PRQL front-end: `token`, `syntax`, `ir`, `sema`, and the `prql` facade |
 | `internal/plan` | Logical/physical query planner, constant folding, filter pushdown, index selection, and join ordering |
-| `internal/exec` | Columnar `Chunk` runtime, `WorkMem` accounting, expression evaluator, and Volcano operators |
+| `internal/eval` | Columnar `Chunk`/`Vector` runtime, `WorkMem` accounting, and expression evaluator |
+| `internal/exec` | Vectorized Volcano query operators (`Operator`) over `internal/eval` chunks |
 | `internal/stmt` | Transactional DML, `CHECK`/`UNIQUE`/`FK` enforcement, `ON CONFLICT`, `RETURNING`, CSV import, and index builds |
 | `internal/db` | Engine coordinator, `SchemaEpoch`-keyed LRU plan cache, `EXPLAIN [ANALYZE]`, `information_schema.*` virtual tables, telemetry, sessions, canonical errors, and `VerifyDatabase` |
 | `internal/driver` | Thin `database/sql/driver` connector and DSN parser (`ghala` driver); never imports root `ghala.dev` |
@@ -61,7 +62,7 @@ cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/st
 
 ## Package boundaries (enforced by `depguard` in `.golangci.yml`)
 
-- Every internal package uses strict unidirectional `depguard` allow-lists (`token-layering`, `syntax-layering`, `ir-layering`, `sema-layering`, `vfs-stdlib-only`, `page-stdlib-only`, `pager-layering`, `record-layering`, `btree-layering`, `catalog-layering`, `valcmp-layering`, `plan-layering`, `exec-layering`, `stmt-layering`, `db-layering`, `driver-layering`, `ghala-layering`, `cmd-ghala-public-only`).
+- Every internal package uses strict unidirectional `depguard` allow-lists (`token-layering`, `syntax-layering`, `ir-layering`, `sema-layering`, `vfs-stdlib-only`, `page-stdlib-only`, `pager-layering`, `record-layering`, `btree-layering`, `catalog-layering`, `valcmp-layering`, `plan-layering`, `eval-layering`, `exec-layering`, `stmt-layering`, `db-layering`, `driver-layering`, `ghala-layering`, `cmd-ghala-public-only`).
 - `internal/driver` imports only `$gostd`, `ghala.dev/internal/vfs`, and `ghala.dev/internal/db` (never root `ghala.dev`).
 - All JSON encoding/decoding uses `encoding/json/v2` / `encoding/json/jsontext` (`json-v2-only`).
 
