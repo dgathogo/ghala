@@ -230,3 +230,90 @@ func ExampleOpenSQL() {
 	// Output:
 	// 1: ship v1
 }
+
+func ExampleWithTraceHooks() {
+	ctx := context.Background()
+	var events int
+	d, err := ghala.Open(
+		":memory:",
+		ghala.WithTraceHooks(ghala.TraceHooks{
+			OnQueryDone: func(_ context.Context, info ghala.QueryDoneInfo) {
+				if info.Err == nil && info.Rows > 0 {
+					events++
+				}
+			},
+		}),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+
+	if _, err := d.Exec(ctx, `
+		create table pings { id = int primary_key }
+		insert pings [{ id = 1 }, { id = 2 }]
+	`); err != nil {
+		log.Fatal(err)
+	}
+
+	var count int64
+	if err := d.QueryRow(ctx, `from pings | aggregate { n = count id }`).Scan(&count); err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("count=%d traced=%d\n", count, events)
+	// Output:
+	// count=2 traced=1
+}
+
+func ExampleDB_Explain() {
+	ctx := context.Background()
+	d, err := ghala.Open(":memory:")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+
+	if _, err := d.Exec(ctx, `
+		create table users { id = int primary_key, name = text not_null }
+		insert users [{ id = 1, name = "ada" }]
+	`); err != nil {
+		log.Fatal(err)
+	}
+
+	rep, err := d.Explain(ctx, `from users | filter id == $1 | select { name }`,
+		ghala.WithExplainAnalyze(true),
+		ghala.WithExplainArgs(1),
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("analyze=%t rows_out=%d\n", rep.Analyze, rep.Plan.Stats.RowsOut)
+	// Output:
+	// analyze=true rows_out=1
+}
+
+func ExampleDB_StorageStats() {
+	ctx := context.Background()
+	d, err := ghala.Open(":memory:")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+
+	if _, err := d.Exec(ctx, `
+		create table docs { id = int primary_key, body = text not_null }
+		insert docs [{ id = 1, body = "indexed" }]
+	`); err != nil {
+		log.Fatal(err)
+	}
+
+	stats, err := d.StorageStats(ctx, ghala.WithIncludeToast(false))
+	if err != nil {
+		log.Fatal(err)
+	}
+	for _, s := range stats {
+		fmt.Printf("%s:%s pages>=1:%t\n", s.ObjectName, s.Kind, s.PageCount >= 1)
+	}
+	// Output:
+	// docs:table pages>=1:true
+}

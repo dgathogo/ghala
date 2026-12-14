@@ -60,7 +60,7 @@ Open-time options are passed as `ghala.Option` values or DSN query parameters. U
 | `reserved_bytes` | `uint16` per-page reserve | `0` (`40` encrypted default, `28..256`) | `ghala.WithReservedBytes(n)` |
 | `encryption_key` / `key_hex` | 64-char hex 32-byte key | plaintext | `ghala.WithEncryption(key)` |
 
-Native Go options without DSN equivalents include `ghala.WithFS`, `ghala.WithEmbedFS`, `ghala.WithReaderAt`, `ghala.WithCommitHook`, `ghala.WithLogger`, and `ghala.WithNow`. Note that combining `ghala.WithUnlimitedWorkMem()` (or `?work_mem=unlimited`) with `ghala.WithWorkMem(n > 0)` returns `ghala.ErrInvalidArgument` at open, and Go callers disabling background checkpointing should pass `ghala.WithDisableAutoCheckpoint(true)`.
+Native Go options without DSN equivalents include `ghala.WithFS`, `ghala.WithEmbedFS`, `ghala.WithReaderAt`, `ghala.WithCommitHook`, `ghala.WithLogger`, `ghala.WithTraceHooks`, `ghala.WithTrackReaderStacks`, `ghala.WithSlowQueryLog`, and `ghala.WithNow`. Note that combining `ghala.WithUnlimitedWorkMem()` (or `?work_mem=unlimited`) with `ghala.WithWorkMem(n > 0)` returns `ghala.ErrInvalidArgument` at open, and Go callers disabling background checkpointing should pass `ghala.WithDisableAutoCheckpoint(true)`.
 
 ```go
 // Native *ghala.DB (default: process-crash durability).
@@ -114,15 +114,33 @@ Under `process-crash`, a committed transaction becomes durable once a checkpoint
 
 ## Observability & Diagnostics
 
-Ghala exposes zero-dependency local-only telemetry (`db.Stats()` or `information_schema.telemetry`) with zero outbound network calls:
+Ghala exposes zero-dependency local-only telemetry, tracing hooks, structured logging, and forensic diagnostics with zero outbound network calls:
+
+### Live Telemetry & `information_schema`
+
+* **Unified counters & gauges (`db.Stats()` & `information_schema.telemetry`):** Both Go `(*DB).Stats()` and SQL/PRQL `information_schema.telemetry` read live pager counters (`pool_hits_total`, `pool_misses_total`, `pages_evicted_total`, `pages_flushed_total`, `wal_frames_written_total`, `wal_frames_replayed_total`, `wal_size_bytes`, `active_readers`, `oldest_reader_lsn`, `oldest_reader_age_ms`, `checkpoints_completed_total`, `encrypted_page_writes_total`), plan-cache stats, query counters (`queries_total`, `query_errors_total`), transaction accounting (`tx_active`, `tx_committed_total`, `tx_aborted_total`, `tx_group_commit_batches_total`, `tx_update_calls_committed_total`, `tx_savepoint_rollbacks_total`), and background engine errors (`errors_total`).
+* **Per-object storage utilization (`(*DB).StorageStats` & `information_schema.storage`):** Walks B+Tree, overflow/TOAST, and FTS page headers in an MVCC snapshot (`ghala.WithIncludeToast(true|false)`) to report per-table, index, TOAST, and FTS page counts, heights, and fill factors without decoding row payloads.
+* **Active readers (`(*DB).ActiveReaders` & `information_schema.active_readers`):** Lists open `ReadTx` handles pinning snapshots or blocking WAL checkpoints/resets; opt into `ghala.WithTrackReaderStacks(true)` to capture caller stacks cleanly on leak triage (`0` allocation overhead when disabled).
+* **Slow-query & recent-error ring buffer (`ghala.WithSlowQueryLog(threshold, capacity)` & `information_schema.slow_queries`):** Bounds up to 4,096 slow or errored statements by execution active time (excluding caller think-time), automatically replacing inline literals with `?`.
+* **Structured `EXPLAIN` (`(*DB).Explain`):** Returns `ghala.ExplainReport` (`Plan`, `Text`, `Analyze`, `PlanCacheHit`, `CompileDuration`, `WorkMemLimitBytes`, `WorkMemPeakBytes`) via `WithExplainAnalyze`, `WithExplainArgs`, and `WithExplainAllowAnalyze`.
 
 ```prql
 from information_schema.telemetry
-filter metric == "tx_committed_total" || metric == "gate_busy_total"
+filter metric == "pool_hits_total" || metric == "tx_committed_total"
 select { metric, value }
 ```
 
-For offline or embedded integrity checks, `ghala.VerifyFile(ctx, path, opts...)` validates Page 0, freelist chains, `sys_schema`, B+Tree structure, TOAST overflow chains, FTS segments/manifests, and 100% page ownership accounting.
+### Tracing Hooks, `runtime/trace`, & Structured Logging
+
+* **Zero-overhead trace callbacks (`ghala.WithTraceHooks(TraceHooks)`):** Emits `context.Context`-propagating hooks across `OnQueryStart`/`OnQueryDone` (two-phase streaming `*Rows` timing separating active work from caller think-time), `OnWriteTxStart`/`OnWriteTxDone`, `OnCommit` (invoked under the write lock — do not block or re-enter writes), `OnReadTxStart`/`OnReadTxDone`, and `OnLifecycleStart`/`OnLifecycleDone` (`Open`, `Checkpoint`, `Vacuum`, `Backup`), plus guarded `runtime/trace` regions (`trace.IsEnabled()`).
+* **Structured logging (`ghala.WithLogger(*slog.Logger)`):** Emits redacted `Info` (recovery, vacuum), `Warn` (WAL backpressure, stalled readers, latched 80%/95% encryption nonce warnings, background checkpoint errors), and `Debug` (slow queries with inline literals redacted to `?`, redacted statement error categories). Never logs bound parameters, encryption keys, `KDFSalt`, or row payloads.
+
+### Integrity Verification, Offline Inspection, Live Socket Server & `doctor`
+
+* **Structural verification (`VerifyFile`, `DB.Verify`, `ReadTx.Verify`, `WriteTx.Verify`):** Validates Page 0, freelist chains, `sys_schema`, B+Tree structure, TOAST chains, FTS manifests/segments, and 100% page accounting — preserving any partial `VerifyReport` counts collected before an error.
+* **Offline read-only forensic inspector (`InspectHeader`, `InspectWAL`, `InspectPage`, `InspectFreelist`):** Acquires shared locks read-only without WAL replay or file mutation, supporting `.vacuum-tmp` precedence (`WithInspectRawBase`), WAL-aware vs base-only reads (`WithInspectBaseOnly`), and keyless vs keyed (`WithInspectKey`) inspection.
+* **Live Unix-socket diagnostics (`ghala.dev/diag`):** Embed `diag.NewHandler(db, opts...)`, `diag.StartUnix(ctx, db, sockPath, opts...)`, or `diag.ListenUnix(...)` to serve strictly read-only endpoints (`GET /stats`, `/telemetry`, `/readers`, `/slow-queries`, `/storage`, and `POST /explain`) over a `0600` Unix domain socket when an owning process holds `LockExclusive`. Restrict analyze execution with `diag.WithAllowExplainAnalyze(false)`.
+* **Support bundle (`ghala doctor`):** Generates a JSON/JSONL triage report combining offline Page 0/WAL/freelist/verify/storage probes with optional live `--socket` capture. Forces read-only mode, degrades gracefully across locked/corrupt/keyless errors, redacts file/socket paths, reader stack directory prefixes, and `DBSalt` by default (`--no-redact` opts out), and never exposes keys, `KDFSalt`, or row data.
 
 ---
 
@@ -134,11 +152,20 @@ Build or install the CLI with `CGO_ENABLED=0 go install ghala.dev/cmd/ghala@late
 # Execute DDL/DML and query with streaming formats (table, csv, json, jsonl)
 ghala exec --db ./data.ghala 'create table notes { id = int primary_key, body = text }; insert notes [{ id = 1, body = "hello" }];'
 ghala query --db ./data.ghala --read-only --format jsonl 'from notes | sort id'
-ghala explain --db ./data.ghala --analyze 'from notes | filter id == 1'
+ghala explain --db ./data.ghala --analyze --format json 'from notes | filter id == 1'
 ghala schema --db ./data.ghala
 
+# Live & offline diagnostics
+ghala stats --db ./data.ghala --tables --format json
+ghala stats --socket /var/run/ghala-diag.sock --tables
+ghala explain --socket /var/run/ghala-diag.sock --analyze 'from notes'
+ghala inspect header --db ./data.ghala --format json
+ghala inspect wal --db ./data.ghala
+ghala inspect page --db ./data.ghala --id 1 --base-only
+ghala inspect freelist --db ./data.ghala
+ghala doctor --db ./data.ghala --socket /var/run/ghala-diag.sock --out bundle.json
+
 # Database operations & maintenance
-ghala stats --db ./data.ghala --format json
 ghala verify --db ./data.ghala
 ghala backup --db ./data.ghala ./data.backup.ghala
 ghala vacuum --db ./data.ghala
