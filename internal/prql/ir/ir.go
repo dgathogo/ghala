@@ -481,6 +481,146 @@ func (*RowRef) exprNode()      {}
 func (*EnumRef) exprNode()     {}
 func (*Case) exprNode()        {}
 
+// WalkExpr visits e and its children in pre-order. Returning false from fn stops traversal immediately.
+func WalkExpr(e Expr, fn func(Expr) bool) bool {
+	if e == nil {
+		return true
+	}
+	if !fn(e) {
+		return false
+	}
+	switch ex := e.(type) {
+	case *Unary:
+		return WalkExpr(ex.Expr, fn)
+	case *IsNull:
+		return WalkExpr(ex.Expr, fn)
+	case *Binary:
+		return WalkExpr(ex.Left, fn) && WalkExpr(ex.Right, fn)
+	case *Call:
+		for _, a := range ex.Args {
+			if !WalkExpr(a.Value, fn) {
+				return false
+			}
+		}
+	case *FString:
+		for _, p := range ex.Parts {
+			if !WalkExpr(p.Expr, fn) {
+				return false
+			}
+		}
+	case *Array:
+		for _, it := range ex.Items {
+			if !WalkExpr(it, fn) {
+				return false
+			}
+		}
+	case *Tuple:
+		for _, f := range ex.Fields {
+			if !WalkExpr(f.Value, fn) {
+				return false
+			}
+		}
+	case *Range:
+		return WalkExpr(ex.Start, fn) && WalkExpr(ex.End, fn)
+	case *Case:
+		for _, br := range ex.Branches {
+			if !WalkExpr(br.Condition, fn) || !WalkExpr(br.Value, fn) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ExprType returns the resolved IR type of e.
+func ExprType(e Expr) Type {
+	switch ex := e.(type) {
+	case *ColumnRef:
+		return ex.Type
+	case *ExcludedRef:
+		return ex.Type
+	case *Literal:
+		return ex.Type
+	case *BlobLit:
+		return ex.Type
+	case *Param:
+		return ex.Type
+	case *Unary:
+		return ex.Type
+	case *Binary:
+		return ex.Type
+	case *IsNull:
+		return TypeBool
+	case *Call:
+		return ex.Type
+	case *Range:
+		if ex.Type != TypeUnknown {
+			return ex.Type
+		}
+		return TypeRange
+	case *RowRef:
+		if ex.Type != TypeUnknown {
+			return ex.Type
+		}
+		return TypeTuple
+	case *FString:
+		if ex.Type != TypeUnknown {
+			return ex.Type
+		}
+		return TypeText
+	case *EnumRef:
+		return ex.Type
+	case *Case:
+		return ex.Type
+	case *Array:
+		return ex.Type
+	case *Tuple:
+		return ex.Type
+	default:
+		return TypeUnknown
+	}
+}
+
+// ExprEnumID returns the resolved enum identity of e, or 0 if not an enum value.
+func ExprEnumID(e Expr) int {
+	switch ex := e.(type) {
+	case *ColumnRef:
+		return ex.EnumID
+	case *ExcludedRef:
+		return ex.EnumID
+	case *EnumRef:
+		return ex.EnumID
+	case *Param:
+		return ex.EnumID
+	default:
+		return 0
+	}
+}
+
+var stdBinaryOps = map[string]token.Type{
+	"std.add":          token.TokenPlus,
+	"std.sub":          token.TokenMinus,
+	"std.mul":          token.TokenStar,
+	"std.div_i":        token.TokenIntDiv,
+	"std.div_f":        token.TokenSlash,
+	"std.mod":          token.TokenPercent,
+	"std.eq":           token.TokenEq,
+	"std.ne":           token.TokenNeq,
+	"std.gt":           token.TokenGt,
+	"std.lt":           token.TokenLt,
+	"std.gte":          token.TokenGte,
+	"std.lte":          token.TokenLte,
+	"std.and":          token.TokenAnd,
+	"std.or":           token.TokenOr,
+	"std.regex_search": token.TokenRegex,
+}
+
+// StdBinaryOp maps std binary function names (e.g. "std.eq") to their operator token.
+func StdBinaryOp(fn string) (token.Type, bool) {
+	op, ok := stdBinaryOps[fn]
+	return op, ok
+}
+
 // -------------------------------------------------------------------------
 // Statements
 // -------------------------------------------------------------------------

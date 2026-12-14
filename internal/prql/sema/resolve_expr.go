@@ -68,6 +68,187 @@ func (s *scope) isShadowedFunc(name string) bool {
 	return len(s.shadowedFuncs) > 0 && s.shadowedFuncs[strings.ToLower(name)]
 }
 
+func rewriteASTChildrenWithWeight(
+	e syntax.Expr,
+	budget *int,
+	fn func(syntax.Expr, *int) (syntax.Expr, int, error),
+) (syntax.Expr, int, error) {
+	switch ex := e.(type) {
+	case *syntax.CallExpr:
+		changed := false
+		totalW := 1
+		args := make([]syntax.CallArg, len(ex.Args))
+		for i, a := range ex.Args {
+			v, w, err := fn(a.Value, budget)
+			if err != nil {
+				return nil, 0, err
+			}
+			totalW += w
+			if v != a.Value {
+				changed = true
+			}
+			a.Value = v
+			args[i] = a
+		}
+		if !changed {
+			return ex, totalW, nil
+		}
+		cp := *ex
+		cp.Args = args
+		return &cp, totalW, nil
+	case *syntax.FieldAccessExpr:
+		p, w, err := fn(ex.Parent, budget)
+		if err != nil {
+			return nil, 0, err
+		}
+		if p == ex.Parent {
+			return ex, 1 + w, nil
+		}
+		cp := *ex
+		cp.Parent = p
+		return &cp, 1 + w, nil
+	case *syntax.UnaryExpr:
+		sub, w, err := fn(ex.Expr, budget)
+		if err != nil {
+			return nil, 0, err
+		}
+		if sub == ex.Expr {
+			return ex, 1 + w, nil
+		}
+		cp := *ex
+		cp.Expr = sub
+		return &cp, 1 + w, nil
+	case *syntax.BinaryExpr:
+		l, lw, err := fn(ex.Left, budget)
+		if err != nil {
+			return nil, 0, err
+		}
+		r, rw, err := fn(ex.Right, budget)
+		if err != nil {
+			return nil, 0, err
+		}
+		if l == ex.Left && r == ex.Right {
+			return ex, 1 + lw + rw, nil
+		}
+		cp := *ex
+		cp.Left = l
+		cp.Right = r
+		return &cp, 1 + lw + rw, nil
+	case *syntax.RangeExpr:
+		st, sw, err := fn(ex.Start, budget)
+		if err != nil {
+			return nil, 0, err
+		}
+		en, ew, err := fn(ex.End, budget)
+		if err != nil {
+			return nil, 0, err
+		}
+		if st == ex.Start && en == ex.End {
+			return ex, 1 + sw + ew, nil
+		}
+		cp := *ex
+		cp.Start = st
+		cp.End = en
+		return &cp, 1 + sw + ew, nil
+	case *syntax.CaseExpr:
+		changed := false
+		totalW := 1
+		branches := make([]syntax.CaseBranch, len(ex.Branches))
+		for i, br := range ex.Branches {
+			c, cw, err := fn(br.Condition, budget)
+			if err != nil {
+				return nil, 0, err
+			}
+			v, vw, err := fn(br.Value, budget)
+			if err != nil {
+				return nil, 0, err
+			}
+			totalW += cw + vw
+			if c != br.Condition || v != br.Value {
+				changed = true
+			}
+			branches[i] = syntax.CaseBranch{Condition: c, Value: v}
+		}
+		if !changed {
+			return ex, totalW, nil
+		}
+		cp := *ex
+		cp.Branches = branches
+		return &cp, totalW, nil
+	case *syntax.TupleExpr:
+		changed := false
+		totalW := 1
+		fields := make([]syntax.TupleField, len(ex.Fields))
+		for i, f := range ex.Fields {
+			v, w, err := fn(f.Value, budget)
+			if err != nil {
+				return nil, 0, err
+			}
+			totalW += w
+			if v != f.Value {
+				changed = true
+			}
+			f.Value = v
+			fields[i] = f
+		}
+		if !changed {
+			return ex, totalW, nil
+		}
+		cp := *ex
+		cp.Fields = fields
+		return &cp, totalW, nil
+	case *syntax.ArrayExpr:
+		changed := false
+		totalW := 1
+		items := make([]syntax.Expr, len(ex.Items))
+		for i, it := range ex.Items {
+			v, w, err := fn(it, budget)
+			if err != nil {
+				return nil, 0, err
+			}
+			totalW += w
+			if v != it {
+				changed = true
+			}
+			items[i] = v
+		}
+		if !changed {
+			return ex, totalW, nil
+		}
+		cp := *ex
+		cp.Items = items
+		return &cp, totalW, nil
+	case *syntax.FStringExpr:
+		changed := false
+		totalW := 1
+		parts := make([]syntax.FStringPart, len(ex.Parts))
+		for i, p := range ex.Parts {
+			if p.Expr != nil {
+				v, w, err := fn(p.Expr, budget)
+				if err != nil {
+					return nil, 0, err
+				}
+				totalW += w
+				if v != p.Expr {
+					changed = true
+				}
+				p.Expr = v
+			} else {
+				totalW++
+			}
+			parts[i] = p
+		}
+		if !changed {
+			return ex, totalW, nil
+		}
+		cp := *ex
+		cp.Parts = parts
+		return &cp, totalW, nil
+	default:
+		return e, 1, nil
+	}
+}
+
 func (s *scope) expandUserFuncsASTWithWeight(e syntax.Expr, budget *int) (syntax.Expr, int, error) {
 	if e == nil {
 		return nil, 0, nil
@@ -113,183 +294,7 @@ func (s *scope) expandUserFuncsASTWithWeight(e syntax.Expr, budget *int) (syntax
 				return child.expandUserFuncsASTWithWeight(body, budget)
 			}
 		}
-		changed := false
-		totalW := 1
-		newArgs := make([]syntax.CallArg, len(ex.Args))
-		for i, a := range ex.Args {
-			v, w, err := s.expandUserFuncsASTWithWeight(a.Value, budget)
-			if err != nil {
-				return nil, 0, err
-			}
-			totalW += w
-			if v != a.Value {
-				changed = true
-			}
-			a.Value = v
-			newArgs[i] = a
-		}
-		if !changed {
-			return ex, totalW, nil
-		}
-		cp := *ex
-		cp.Args = newArgs
-		return &cp, totalW, nil
-
-	case *syntax.FieldAccessExpr:
-		p, w, err := s.expandUserFuncsASTWithWeight(ex.Parent, budget)
-		if err != nil {
-			return nil, 0, err
-		}
-		if p == ex.Parent {
-			return ex, 1 + w, nil
-		}
-		cp := *ex
-		cp.Parent = p
-		return &cp, 1 + w, nil
-
-	case *syntax.BinaryExpr:
-		l, lw, err := s.expandUserFuncsASTWithWeight(ex.Left, budget)
-		if err != nil {
-			return nil, 0, err
-		}
-		r, rw, err := s.expandUserFuncsASTWithWeight(ex.Right, budget)
-		if err != nil {
-			return nil, 0, err
-		}
-		if l == ex.Left && r == ex.Right {
-			return ex, 1 + lw + rw, nil
-		}
-		cp := *ex
-		cp.Left = l
-		cp.Right = r
-		return &cp, 1 + lw + rw, nil
-
-	case *syntax.UnaryExpr:
-		sub, w, err := s.expandUserFuncsASTWithWeight(ex.Expr, budget)
-		if err != nil {
-			return nil, 0, err
-		}
-		if sub == ex.Expr {
-			return ex, 1 + w, nil
-		}
-		cp := *ex
-		cp.Expr = sub
-		return &cp, 1 + w, nil
-
-	case *syntax.RangeExpr:
-		st, sw, err := s.expandUserFuncsASTWithWeight(ex.Start, budget)
-		if err != nil {
-			return nil, 0, err
-		}
-		en, ew, err := s.expandUserFuncsASTWithWeight(ex.End, budget)
-		if err != nil {
-			return nil, 0, err
-		}
-		if st == ex.Start && en == ex.End {
-			return ex, 1 + sw + ew, nil
-		}
-		cp := *ex
-		cp.Start = st
-		cp.End = en
-		return &cp, 1 + sw + ew, nil
-
-	case *syntax.CaseExpr:
-		changed := false
-		totalW := 1
-		branches := make([]syntax.CaseBranch, len(ex.Branches))
-		for i, br := range ex.Branches {
-			c, cw, err := s.expandUserFuncsASTWithWeight(br.Condition, budget)
-			if err != nil {
-				return nil, 0, err
-			}
-			v, vw, err := s.expandUserFuncsASTWithWeight(br.Value, budget)
-			if err != nil {
-				return nil, 0, err
-			}
-			totalW += cw + vw
-			if c != br.Condition || v != br.Value {
-				changed = true
-			}
-			branches[i] = syntax.CaseBranch{Condition: c, Value: v}
-		}
-		if !changed {
-			return ex, totalW, nil
-		}
-		cp := *ex
-		cp.Branches = branches
-		return &cp, totalW, nil
-
-	case *syntax.TupleExpr:
-		changed := false
-		totalW := 1
-		fields := make([]syntax.TupleField, len(ex.Fields))
-		for i, f := range ex.Fields {
-			v, w, err := s.expandUserFuncsASTWithWeight(f.Value, budget)
-			if err != nil {
-				return nil, 0, err
-			}
-			totalW += w
-			if v != f.Value {
-				changed = true
-			}
-			f.Value = v
-			fields[i] = f
-		}
-		if !changed {
-			return ex, totalW, nil
-		}
-		cp := *ex
-		cp.Fields = fields
-		return &cp, totalW, nil
-
-	case *syntax.ArrayExpr:
-		changed := false
-		totalW := 1
-		items := make([]syntax.Expr, len(ex.Items))
-		for i, it := range ex.Items {
-			v, w, err := s.expandUserFuncsASTWithWeight(it, budget)
-			if err != nil {
-				return nil, 0, err
-			}
-			totalW += w
-			if v != it {
-				changed = true
-			}
-			items[i] = v
-		}
-		if !changed {
-			return ex, totalW, nil
-		}
-		cp := *ex
-		cp.Items = items
-		return &cp, totalW, nil
-
-	case *syntax.FStringExpr:
-		changed := false
-		totalW := 1
-		parts := make([]syntax.FStringPart, len(ex.Parts))
-		for i, p := range ex.Parts {
-			if p.Expr != nil {
-				v, w, err := s.expandUserFuncsASTWithWeight(p.Expr, budget)
-				if err != nil {
-					return nil, 0, err
-				}
-				totalW += w
-				if v != p.Expr {
-					changed = true
-				}
-				p.Expr = v
-			} else {
-				totalW++
-			}
-			parts[i] = p
-		}
-		if !changed {
-			return ex, totalW, nil
-		}
-		cp := *ex
-		cp.Parts = parts
-		return &cp, totalW, nil
+		return rewriteASTChildrenWithWeight(ex, budget, s.expandUserFuncsASTWithWeight)
 
 	case *syntax.FuncExpr:
 		child := *s
@@ -335,7 +340,7 @@ func (s *scope) expandUserFuncsASTWithWeight(e syntax.Expr, budget *int) (syntax
 		return e, 1, nil
 
 	default:
-		return e, 1, nil
+		return rewriteASTChildrenWithWeight(e, budget, s.expandUserFuncsASTWithWeight)
 	}
 }
 
@@ -364,176 +369,6 @@ func substituteParamsASTWithWeight(
 			return rep, w, nil
 		}
 		return ex, 1, nil
-	case *syntax.FieldAccessExpr:
-		p, w, err := substituteParamsASTWithWeight(ex.Parent, subst, weights, budget)
-		if err != nil {
-			return nil, 0, err
-		}
-		if p == ex.Parent {
-			return ex, 1 + w, nil
-		}
-		cp := *ex
-		cp.Parent = p
-		return &cp, 1 + w, nil
-	case *syntax.UnaryExpr:
-		sub, w, err := substituteParamsASTWithWeight(ex.Expr, subst, weights, budget)
-		if err != nil {
-			return nil, 0, err
-		}
-		if sub == ex.Expr {
-			return ex, 1 + w, nil
-		}
-		cp := *ex
-		cp.Expr = sub
-		return &cp, 1 + w, nil
-	case *syntax.BinaryExpr:
-		l, lw, err := substituteParamsASTWithWeight(ex.Left, subst, weights, budget)
-		if err != nil {
-			return nil, 0, err
-		}
-		r, rw, err := substituteParamsASTWithWeight(ex.Right, subst, weights, budget)
-		if err != nil {
-			return nil, 0, err
-		}
-		if l == ex.Left && r == ex.Right {
-			return ex, 1 + lw + rw, nil
-		}
-		cp := *ex
-		cp.Left = l
-		cp.Right = r
-		return &cp, 1 + lw + rw, nil
-	case *syntax.CallExpr:
-		args := make([]syntax.CallArg, len(ex.Args))
-		changed := false
-		totalW := 1
-		for i, a := range ex.Args {
-			v, w, err := substituteParamsASTWithWeight(a.Value, subst, weights, budget)
-			if err != nil {
-				return nil, 0, err
-			}
-			totalW += w
-			if v != a.Value {
-				changed = true
-			}
-			a.Value = v
-			args[i] = a
-		}
-		if !changed {
-			return ex, totalW, nil
-		}
-		cp := *ex
-		cp.Args = args
-		return &cp, totalW, nil
-	case *syntax.TupleExpr:
-		fields := make([]syntax.TupleField, len(ex.Fields))
-		changed := false
-		totalW := 1
-		for i, f := range ex.Fields {
-			v, w, err := substituteParamsASTWithWeight(f.Value, subst, weights, budget)
-			if err != nil {
-				return nil, 0, err
-			}
-			totalW += w
-			if v != f.Value {
-				changed = true
-			}
-			f.Value = v
-			fields[i] = f
-		}
-		if !changed {
-			return ex, totalW, nil
-		}
-		cp := *ex
-		cp.Fields = fields
-		return &cp, totalW, nil
-	case *syntax.ArrayExpr:
-		items := make([]syntax.Expr, len(ex.Items))
-		changed := false
-		totalW := 1
-		for i, it := range ex.Items {
-			v, w, err := substituteParamsASTWithWeight(it, subst, weights, budget)
-			if err != nil {
-				return nil, 0, err
-			}
-			totalW += w
-			if v != it {
-				changed = true
-			}
-			items[i] = v
-		}
-		if !changed {
-			return ex, totalW, nil
-		}
-		cp := *ex
-		cp.Items = items
-		return &cp, totalW, nil
-	case *syntax.RangeExpr:
-		st, sw, err := substituteParamsASTWithWeight(ex.Start, subst, weights, budget)
-		if err != nil {
-			return nil, 0, err
-		}
-		en, ew, err := substituteParamsASTWithWeight(ex.End, subst, weights, budget)
-		if err != nil {
-			return nil, 0, err
-		}
-		if st == ex.Start && en == ex.End {
-			return ex, 1 + sw + ew, nil
-		}
-		cp := *ex
-		cp.Start = st
-		cp.End = en
-		return &cp, 1 + sw + ew, nil
-	case *syntax.CaseExpr:
-		branches := make([]syntax.CaseBranch, len(ex.Branches))
-		changed := false
-		totalW := 1
-		for i, br := range ex.Branches {
-			c, cw, err := substituteParamsASTWithWeight(br.Condition, subst, weights, budget)
-			if err != nil {
-				return nil, 0, err
-			}
-			v, vw, err := substituteParamsASTWithWeight(br.Value, subst, weights, budget)
-			if err != nil {
-				return nil, 0, err
-			}
-			totalW += cw + vw
-			if c != br.Condition || v != br.Value {
-				changed = true
-			}
-			branches[i] = syntax.CaseBranch{Condition: c, Value: v}
-		}
-		if !changed {
-			return ex, totalW, nil
-		}
-		cp := *ex
-		cp.Branches = branches
-		return &cp, totalW, nil
-	case *syntax.FStringExpr:
-		parts := make([]syntax.FStringPart, len(ex.Parts))
-		changed := false
-		totalW := 1
-		for i, p := range ex.Parts {
-			if p.Expr != nil {
-				v, w, err := substituteParamsASTWithWeight(p.Expr, subst, weights, budget)
-				if err != nil {
-					return nil, 0, err
-				}
-				totalW += w
-				if v != p.Expr {
-					changed = true
-				}
-				p.Expr = v
-			} else {
-				totalW++
-			}
-			parts[i] = p
-		}
-		if !changed {
-			return ex, totalW, nil
-		}
-		cp := *ex
-		cp.Parts = parts
-		return &cp, totalW, nil
 	case *syntax.FuncExpr:
 		filtered := make(map[string]syntax.Expr, len(subst))
 		maps.Copy(filtered, subst)
@@ -554,67 +389,22 @@ func substituteParamsASTWithWeight(
 		cp.Body = b
 		return &cp, 1 + w, nil
 	default:
-		return e, 1, nil
+		return rewriteASTChildrenWithWeight(e, budget, func(sub syntax.Expr, b *int) (syntax.Expr, int, error) {
+			return substituteParamsASTWithWeight(sub, subst, weights, b)
+		})
 	}
 }
 
 func chargeIRExpr(e ir.Expr, budget *int) error {
-	if e == nil || budget == nil {
+	if budget == nil {
 		return nil
 	}
-	if err := chargeBudget(budget, 1); err != nil {
-		return err
-	}
-	switch ex := e.(type) {
-	case *ir.Unary:
-		return chargeIRExpr(ex.Expr, budget)
-	case *ir.Binary:
-		if err := chargeIRExpr(ex.Left, budget); err != nil {
-			return err
-		}
-		return chargeIRExpr(ex.Right, budget)
-	case *ir.IsNull:
-		return chargeIRExpr(ex.Expr, budget)
-	case *ir.Call:
-		for _, a := range ex.Args {
-			if err := chargeIRExpr(a.Value, budget); err != nil {
-				return err
-			}
-		}
-	case *ir.FString:
-		for _, p := range ex.Parts {
-			if err := chargeIRExpr(p.Expr, budget); err != nil {
-				return err
-			}
-		}
-	case *ir.Array:
-		for _, it := range ex.Items {
-			if err := chargeIRExpr(it, budget); err != nil {
-				return err
-			}
-		}
-	case *ir.Tuple:
-		for _, f := range ex.Fields {
-			if err := chargeIRExpr(f.Value, budget); err != nil {
-				return err
-			}
-		}
-	case *ir.Range:
-		if err := chargeIRExpr(ex.Start, budget); err != nil {
-			return err
-		}
-		return chargeIRExpr(ex.End, budget)
-	case *ir.Case:
-		for _, br := range ex.Branches {
-			if err := chargeIRExpr(br.Condition, budget); err != nil {
-				return err
-			}
-			if err := chargeIRExpr(br.Value, budget); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	var err error
+	ir.WalkExpr(e, func(ir.Expr) bool {
+		err = chargeBudget(budget, 1)
+		return err == nil
+	})
+	return err
 }
 
 // inlineFunc resolves a call to a user-defined function by substituting its
@@ -889,7 +679,7 @@ func (s *scope) resolveBuiltinCallWith(
 			)
 		}
 		// The result keeps the column's temporal type.
-		return &ir.Call{Func: fn.Name, Args: args, Type: exprType(args[1].Value)}, nil
+		return &ir.Call{Func: fn.Name, Args: args, Type: ir.ExprType(args[1].Value)}, nil
 	case "std.date.diff":
 		args, err := s.resolveDateDiffArgsWith(ex, resolveChild)
 		if err != nil {
@@ -1085,7 +875,7 @@ func (s *scope) resolveMathCallWith(
 		)
 	}
 	if typ == ir.TypeUnknown && arity == 1 {
-		typ = exprType(args[0].Value)
+		typ = ir.ExprType(args[0].Value)
 	}
 	return &ir.Call{Func: name, Args: args, Type: typ}, nil
 }
@@ -1236,7 +1026,7 @@ func (s *scope) unifyCaseBranches(branches []ir.CaseBranch) (ir.Type, error) {
 	}
 	if anchorType == ir.TypeUnknown {
 		if len(branches) > 0 {
-			return exprType(branches[0].Value), nil
+			return ir.ExprType(branches[0].Value), nil
 		}
 		return ir.TypeUnknown, nil
 	}
@@ -1399,15 +1189,6 @@ func (s *scope) resolveBinaryWith(
 	}, nil
 }
 
-func isBuiltinPrefix(name string) bool {
-	switch strings.ToLower(name) {
-	case "date", "math", "prql", "std":
-		return true
-	default:
-		return false
-	}
-}
-
 func isDeclaredEnum(provider SchemaProvider, name string) bool {
 	if provider == nil {
 		return false
@@ -1420,7 +1201,7 @@ func segsNeedsRootQuoted(segs []string, provider SchemaProvider) bool {
 	if len(segs) < 2 {
 		return false
 	}
-	return isBuiltinPrefix(segs[0]) || isDeclaredEnum(provider, segs[0])
+	return ir.IsBuiltinPrefix(segs[0]) || isDeclaredEnum(provider, segs[0])
 }
 
 func pathNeedsRootQuoted(idents []syntax.Ident, provider SchemaProvider) bool {
@@ -1428,7 +1209,7 @@ func pathNeedsRootQuoted(idents []syntax.Ident, provider SchemaProvider) bool {
 		return false
 	}
 	root := idents[0]
-	return root.Quoted || isBuiltinPrefix(root.Name) || isDeclaredEnum(provider, root.Name)
+	return root.Quoted || ir.IsBuiltinPrefix(root.Name) || isDeclaredEnum(provider, root.Name)
 }
 
 // resolveColumnIdents resolves discrete identifier segments against the scope.

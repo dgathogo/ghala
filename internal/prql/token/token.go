@@ -237,3 +237,82 @@ func LookupKeyword(ident string) Type {
 	}
 	return TokenIdentifier
 }
+
+// Operator precedence levels shared by parser and formatter.
+const (
+	PrecLowest int = iota
+	PrecArrow
+	PrecPipe
+	PrecFuncApply
+	PrecOr
+	PrecAnd
+	PrecCoalesce
+	PrecCompare
+	PrecAdditive
+	PrecMultiplicative
+	PrecPow
+	PrecRange
+	PrecUnary
+	PrecMember
+)
+
+// BinaryOpInfo returns the PRQL operator symbol, binding precedence, and
+// right-associativity for a binary operator token.
+func BinaryOpInfo(op Type) (sym string, prec int, rightAssoc, ok bool) {
+	switch op {
+	case TokenOr:
+		return "||", PrecOr, false, true
+	case TokenAnd:
+		return "&&", PrecAnd, false, true
+	case TokenCoalesce:
+		return "??", PrecCoalesce, false, true
+	case TokenEq:
+		return "==", PrecCompare, false, true
+	case TokenNeq:
+		return "!=", PrecCompare, false, true
+	case TokenLt:
+		return "<", PrecCompare, false, true
+	case TokenLte:
+		return "<=", PrecCompare, false, true
+	case TokenGt:
+		return ">", PrecCompare, false, true
+	case TokenGte:
+		return ">=", PrecCompare, false, true
+	case TokenRegex:
+		return "~=", PrecCompare, false, true
+	case TokenTilde:
+		return "~", PrecCompare, false, true
+	case TokenPlus:
+		return "+", PrecAdditive, false, true
+	case TokenMinus:
+		return "-", PrecAdditive, false, true
+	case TokenStar:
+		return "*", PrecMultiplicative, false, true
+	case TokenSlash:
+		return "/", PrecMultiplicative, false, true
+	case TokenIntDiv:
+		return "//", PrecMultiplicative, false, true
+	case TokenPercent:
+		return "%", PrecMultiplicative, false, true
+	case TokenPow:
+		return "**", PrecPow, true, true
+	default:
+		return "", 0, false, false
+	}
+}
+
+// FlipCompare returns the comparison operator with swapped operand sides.
+func FlipCompare(op Type) Type {
+	switch op {
+	case TokenLt:
+		return TokenGt
+	case TokenLte:
+		return TokenGte
+	case TokenGt:
+		return TokenLt
+	case TokenGte:
+		return TokenLte
+	default:
+		return op
+	}
+}

@@ -57,7 +57,8 @@ func needsIdentQuoting(ident string) bool {
 	return contextualKeywords[ident]
 }
 
-func isBuiltinPrefix(name string) bool {
+// IsBuiltinPrefix reports whether name is a reserved PRQL stdlib/module root.
+func IsBuiltinPrefix(name string) bool {
 	switch strings.ToLower(name) {
 	case "date", "math", "prql", "std":
 		return true
@@ -284,7 +285,7 @@ func formatColumnDef(b *strings.Builder, col ColumnDef, inlinePK bool) error {
 	}
 	if col.Default != nil {
 		b.WriteString(" default (")
-		if err := formatExpr(b, col.Default, precLowest, 0); err != nil {
+		if err := formatExpr(b, col.Default, token.PrecLowest, 0); err != nil {
 			return err
 		}
 		b.WriteByte(')')
@@ -406,7 +407,7 @@ func formatIndexKeys(b *strings.Builder, st *CreateIndexStmt) error {
 			b.WriteByte(')')
 		case k.Expr != nil:
 			b.WriteByte('(')
-			if err := formatExpr(b, k.Expr, precLowest, 0); err != nil {
+			if err := formatExpr(b, k.Expr, token.PrecLowest, 0); err != nil {
 				return err
 			}
 			b.WriteByte(')')

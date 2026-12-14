@@ -357,7 +357,7 @@ func (p *Parser) parseConflictClause() (*ConflictClause, error) {
 		}
 		if isUnquotedWord(p.cur(), "filter") {
 			p.advance() // consume 'filter'
-			filterExpr, err = p.ParseExpression(precPipe)
+			filterExpr, err = p.ParseExpression(token.PrecPipe)
 			if err != nil {
 				return nil, err
 			}
@@ -447,7 +447,7 @@ func (p *Parser) parseRowValue() (RowValue, error) {
 		}
 		p.advance() // consume '='
 
-		val, err := p.ParseExpression(precPipe)
+		val, err := p.ParseExpression(token.PrecPipe)
 		if err != nil {
 			return RowValue{}, err
 		}
@@ -652,7 +652,7 @@ func (p *Parser) parseUpdateAssignment() (Assignment, error) {
 	}
 	p.advance() // consume '='
 
-	val, err := p.ParseExpression(precPipe)
+	val, err := p.ParseExpression(token.PrecPipe)
 	if err != nil {
 		return Assignment{}, err
 	}

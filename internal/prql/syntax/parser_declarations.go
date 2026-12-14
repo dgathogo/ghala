@@ -29,7 +29,7 @@ func (p *Parser) parseLet() (*LetStmt, error) {
 	}
 	p.advance() // consume '='
 
-	val, err := p.ParseExpression(precLowest)
+	val, err := p.ParseExpression(token.PrecLowest)
 	if err != nil {
 		return nil, err
 	}

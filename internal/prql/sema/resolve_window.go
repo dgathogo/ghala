@@ -310,7 +310,7 @@ func (s *scope) lowerWindowCall(fn Func, args []syntax.CallArg) (ir.Expr, error)
 		return &ir.Call{
 			Func: fn.Name,
 			Args: []ir.CallArg{{Value: arg}},
-			Type: exprType(arg),
+			Type: ir.ExprType(arg),
 		}, nil
 	case "std.rank", "std.rank_dense":
 		if len(args) != 0 {

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"ghala.dev/internal/prql/token"
 )
 
 // FormatPipeline formats a resolved IR pipeline into deterministic, self-contained
@@ -109,7 +111,7 @@ func formatRelation(b *strings.Builder, rel *Relation, aliasPrefix string, depth
 				b.WriteString(colName)
 				b.WriteString(" = ")
 			}
-			if err := formatExpr(b, val, precPipe, depth+1); err != nil {
+			if err := formatExpr(b, val, token.PrecPipe, depth+1); err != nil {
 				return err
 			}
 		}
@@ -126,7 +128,7 @@ func formatTransform(b *strings.Builder, tr Transform, source string, depth int)
 	switch t := tr.(type) {
 	case *Filter:
 		b.WriteString("filter ")
-		return formatExpr(b, t.Predicate, precPipe, depth+1)
+		return formatExpr(b, t.Predicate, token.PrecPipe, depth+1)
 	case *Select:
 		return formatSelect(b, t, source, depth)
 	case *Derive:
@@ -201,7 +203,7 @@ func formatSelect(b *strings.Builder, s *Select, source string, depth int) error
 			b.WriteString(lhs)
 			b.WriteString(" = ")
 		}
-		if err := formatExpr(b, f, precPipe, depth+1); err != nil {
+		if err := formatExpr(b, f, token.PrecPipe, depth+1); err != nil {
 			return err
 		}
 	}
@@ -242,7 +244,7 @@ func formatAssignments(b *strings.Builder, assigns []Assignment, depth int) erro
 			b.WriteString(lhs)
 			b.WriteString(" = ")
 		}
-		if err := formatExpr(b, a.Value, precPipe, depth+1); err != nil {
+		if err := formatExpr(b, a.Value, token.PrecPipe, depth+1); err != nil {
 			return err
 		}
 	}
@@ -258,11 +260,11 @@ func formatSort(b *strings.Builder, s *Sort, depth int) error {
 		}
 		if f.Desc {
 			b.WriteByte('-')
-			if err := formatExpr(b, f.Expr, precUnary+1, depth+1); err != nil {
+			if err := formatExpr(b, f.Expr, token.PrecUnary+1, depth+1); err != nil {
 				return err
 			}
 		} else {
-			if err := formatExpr(b, f.Expr, precPipe, depth+1); err != nil {
+			if err := formatExpr(b, f.Expr, token.PrecPipe, depth+1); err != nil {
 				return err
 			}
 		}
@@ -277,13 +279,13 @@ func formatTake(b *strings.Builder, t *Take, depth int) error {
 		return formatCallArgValue(b, t.End, depth+1)
 	}
 	if t.Start != nil {
-		if err := formatExpr(b, t.Start, precRange+1, depth+1); err != nil {
+		if err := formatExpr(b, t.Start, token.PrecRange+1, depth+1); err != nil {
 			return err
 		}
 	}
 	b.WriteString("..")
 	if t.End != nil {
-		if err := formatExpr(b, t.End, precRange+1, depth+1); err != nil {
+		if err := formatExpr(b, t.End, token.PrecRange+1, depth+1); err != nil {
 			return err
 		}
 	}
@@ -331,7 +333,7 @@ func formatJoin(b *strings.Builder, j *Join, depth int) error {
 		b.WriteString(tStr)
 	}
 	b.WriteString(" (")
-	if err := formatExpr(b, j.On, precLowest, depth+1); err != nil {
+	if err := formatExpr(b, j.On, token.PrecLowest, depth+1); err != nil {
 		return err
 	}
 	b.WriteByte(')')

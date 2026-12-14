@@ -99,19 +99,19 @@ func TestSema_SourcePrefixDoesNotMatchJoinedColumns(t *testing.T) {
 }
 
 func TestSema_ExprTypeCoversFStringAndCase(t *testing.T) {
-	if got := exprType(&ir.FString{Type: ir.TypeText}); got != ir.TypeText {
-		t.Errorf("exprType(FString) = %v, want TypeText", got)
+	if got := ir.ExprType(&ir.FString{Type: ir.TypeText}); got != ir.TypeText {
+		t.Errorf("ExprType(FString) = %v, want TypeText", got)
 	}
-	if got := exprType(&ir.Case{Type: ir.TypeInt}); got != ir.TypeInt {
-		t.Errorf("exprType(Case) = %v, want TypeInt", got)
+	if got := ir.ExprType(&ir.Case{Type: ir.TypeInt}); got != ir.TypeInt {
+		t.Errorf("ExprType(Case) = %v, want TypeInt", got)
 	}
-	if got := exprType(&ir.EnumRef{Type: ir.TypeEnum}); got != ir.TypeEnum {
-		t.Errorf("exprType(EnumRef) = %v, want TypeEnum", got)
+	if got := ir.ExprType(&ir.EnumRef{Type: ir.TypeEnum}); got != ir.TypeEnum {
+		t.Errorf("ExprType(EnumRef) = %v, want TypeEnum", got)
 	}
-	if got := exprType(&ir.Array{Type: ir.TypeArray}); got != ir.TypeArray {
-		t.Errorf("exprType(Array) = %v, want TypeArray", got)
+	if got := ir.ExprType(&ir.Array{Type: ir.TypeArray}); got != ir.TypeArray {
+		t.Errorf("ExprType(Array) = %v, want TypeArray", got)
 	}
-	if got := exprType(&ir.Tuple{Type: ir.TypeTuple}); got != ir.TypeTuple {
-		t.Errorf("exprType(Tuple) = %v, want TypeTuple", got)
+	if got := ir.ExprType(&ir.Tuple{Type: ir.TypeTuple}); got != ir.TypeTuple {
+		t.Errorf("ExprType(Tuple) = %v, want TypeTuple", got)
 	}
 }

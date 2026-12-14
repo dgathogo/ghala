@@ -568,7 +568,7 @@ func (p *Parser) parseImportTable(
 	id Ident,
 	ifNotExists bool,
 ) (*ImportTableStmt, error) {
-	source, err := p.ParseExpression(precPipe)
+	source, err := p.ParseExpression(token.PrecPipe)
 	if err != nil {
 		return nil, err
 	}
@@ -725,7 +725,7 @@ func (p *Parser) parseColumnDef() (ColumnDef, error) {
 			p.advance()
 		case "default":
 			p.advance() // consume 'default'
-			def, err := p.ParseExpression(precUnary)
+			def, err := p.ParseExpression(token.PrecUnary)
 			if err != nil {
 				return ColumnDef{}, err
 			}

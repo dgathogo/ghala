@@ -13,30 +13,13 @@ import (
 	"ghala.dev/internal/prql/token"
 )
 
-const (
-	precLowest int = iota
-	precArrow
-	precPipe
-	precFuncApply
-	precOr
-	precAnd
-	precCoalesce
-	precCompare
-	precAdditive
-	precMultiplicative
-	precPow
-	precRange
-	precUnary
-	precMember
-)
-
 // FormatExpr formats a resolved IR expression into deterministic PRQL source text.
 func FormatExpr(expr Expr) (string, error) {
 	if expr == nil {
 		return "", errors.New("format: nil expression")
 	}
 	var b strings.Builder
-	if err := formatExpr(&b, expr, precLowest, 0); err != nil {
+	if err := formatExpr(&b, expr, token.PrecLowest, 0); err != nil {
 		return "", err
 	}
 	return b.String(), nil
@@ -133,7 +116,7 @@ func formatColumnRef(b *strings.Builder, segs []string, fallback string, rootQuo
 		b.WriteString(rest)
 		return nil
 	}
-	if len(segs) >= 2 && isBuiltinPrefix(segs[0]) {
+	if len(segs) >= 2 && IsBuiltinPrefix(segs[0]) {
 		rootQuoted = true
 	}
 	formatted, err := formatSegmentsChecked(segs, rootQuoted)
@@ -209,7 +192,7 @@ func formatLiteral(b *strings.Builder, lit *Literal, minPrec int) error {
 func writeSignedNumber(b *strings.Builder, s string, neg bool, minPrec int) error {
 	// Negative literals need parens in unary/range/call-arg positions so `-`
 	// cannot bind as binary subtraction or collide with `--` / `..`.
-	needParen := neg && minPrec >= precRange
+	needParen := neg && minPrec >= token.PrecRange
 	if needParen {
 		b.WriteByte('(')
 	}
@@ -351,15 +334,15 @@ func formatUnary(b *strings.Builder, u *Unary, minPrec, depth int) error {
 	default:
 		return fmt.Errorf("format: unsupported unary op %s", u.Op)
 	}
-	needParen := minPrec > precUnary || (u.Op == token.TokenMinus && minPrec >= precRange)
+	needParen := minPrec > token.PrecUnary || (u.Op == token.TokenMinus && minPrec >= token.PrecRange)
 	if needParen {
 		b.WriteByte('(')
 	}
 	b.WriteString(op)
-	childMin := precUnary
+	childMin := token.PrecUnary
 	if u.Op == token.TokenMinus {
 		// Prevent `--x` or `-(-5)` ambiguity by forcing parens on nested unary minus/negative literal.
-		childMin = precUnary + 1
+		childMin = token.PrecUnary + 1
 	}
 	if err := formatExpr(b, u.Expr, childMin, depth+1); err != nil {
 		return err
@@ -370,51 +353,8 @@ func formatUnary(b *strings.Builder, u *Unary, minPrec, depth int) error {
 	return nil
 }
 
-func binaryOpInfo(op token.Type) (sym string, prec int, rightAssoc, ok bool) {
-	switch op {
-	case token.TokenOr:
-		return "||", precOr, false, true
-	case token.TokenAnd:
-		return "&&", precAnd, false, true
-	case token.TokenCoalesce:
-		return "??", precCoalesce, false, true
-	case token.TokenEq:
-		return "==", precCompare, false, true
-	case token.TokenNeq:
-		return "!=", precCompare, false, true
-	case token.TokenLt:
-		return "<", precCompare, false, true
-	case token.TokenLte:
-		return "<=", precCompare, false, true
-	case token.TokenGt:
-		return ">", precCompare, false, true
-	case token.TokenGte:
-		return ">=", precCompare, false, true
-	case token.TokenRegex:
-		return "~=", precCompare, false, true
-	case token.TokenTilde:
-		return "~", precCompare, false, true
-	case token.TokenPlus:
-		return "+", precAdditive, false, true
-	case token.TokenMinus:
-		return "-", precAdditive, false, true
-	case token.TokenStar:
-		return "*", precMultiplicative, false, true
-	case token.TokenSlash:
-		return "/", precMultiplicative, false, true
-	case token.TokenIntDiv:
-		return "//", precMultiplicative, false, true
-	case token.TokenPercent:
-		return "%", precMultiplicative, false, true
-	case token.TokenPow:
-		return "**", precPow, true, true
-	default:
-		return "", 0, false, false
-	}
-}
-
 func formatBinary(b *strings.Builder, bin *Binary, minPrec, depth int) error {
-	sym, prec, rightAssoc, ok := binaryOpInfo(bin.Op)
+	sym, prec, rightAssoc, ok := token.BinaryOpInfo(bin.Op)
 	if !ok {
 		return fmt.Errorf("format: unsupported binary op %s", bin.Op)
 	}
@@ -444,11 +384,11 @@ func formatBinary(b *strings.Builder, bin *Binary, minPrec, depth int) error {
 }
 
 func formatIsNull(b *strings.Builder, n *IsNull, minPrec, depth int) error {
-	needParen := precCompare < minPrec
+	needParen := token.PrecCompare < minPrec
 	if needParen {
 		b.WriteByte('(')
 	}
-	if err := formatExpr(b, n.Expr, precCompare+1, depth+1); err != nil {
+	if err := formatExpr(b, n.Expr, token.PrecCompare+1, depth+1); err != nil {
 		return err
 	}
 	if n.Not {
@@ -476,7 +416,7 @@ func formatCall(b *strings.Builder, c *Call, minPrec, depth int) error {
 		b.WriteString(formattedName)
 		return nil
 	}
-	needParen := precFuncApply < minPrec
+	needParen := token.PrecFuncApply < minPrec
 	if needParen {
 		b.WriteByte('(')
 	}
@@ -506,13 +446,13 @@ func formatCall(b *strings.Builder, c *Call, minPrec, depth int) error {
 func formatCallArgValue(b *strings.Builder, v Expr, depth int) error {
 	if _, isRange := v.(*Range); isRange {
 		b.WriteByte('(')
-		if err := formatExpr(b, v, precLowest, depth+1); err != nil {
+		if err := formatExpr(b, v, token.PrecLowest, depth+1); err != nil {
 			return err
 		}
 		b.WriteByte(')')
 		return nil
 	}
-	return formatExpr(b, v, precRange, depth+1)
+	return formatExpr(b, v, token.PrecRange, depth+1)
 }
 
 func formatArray(b *strings.Builder, arr *Array, depth int) error {
@@ -521,7 +461,7 @@ func formatArray(b *strings.Builder, arr *Array, depth int) error {
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		if err := formatExpr(b, item, precPipe, depth+1); err != nil {
+		if err := formatExpr(b, item, token.PrecPipe, depth+1); err != nil {
 			return err
 		}
 	}
@@ -550,7 +490,7 @@ func formatTuple(b *strings.Builder, tup *Tuple, depth int) error {
 			b.WriteString(s)
 			b.WriteString(" = ")
 		}
-		if err := formatExpr(b, f.Value, precPipe, depth+1); err != nil {
+		if err := formatExpr(b, f.Value, token.PrecPipe, depth+1); err != nil {
 			return err
 		}
 	}
@@ -559,18 +499,18 @@ func formatTuple(b *strings.Builder, tup *Tuple, depth int) error {
 }
 
 func formatRange(b *strings.Builder, r *Range, minPrec, depth int) error {
-	needParen := precRange < minPrec
+	needParen := token.PrecRange < minPrec
 	if needParen {
 		b.WriteByte('(')
 	}
 	if r.Start != nil {
-		if err := formatExpr(b, r.Start, precRange+1, depth+1); err != nil {
+		if err := formatExpr(b, r.Start, token.PrecRange+1, depth+1); err != nil {
 			return err
 		}
 	}
 	b.WriteString("..")
 	if r.End != nil {
-		if err := formatExpr(b, r.End, precRange+1, depth+1); err != nil {
+		if err := formatExpr(b, r.End, token.PrecRange+1, depth+1); err != nil {
 			return err
 		}
 	}
@@ -592,7 +532,7 @@ func formatFString(b *strings.Builder, fs *FString, depth int) error {
 			b.WriteString(seg)
 		} else {
 			var sub strings.Builder
-			if err := formatExpr(&sub, p.Expr, precLowest, depth+1); err != nil {
+			if err := formatExpr(&sub, p.Expr, token.PrecLowest, depth+1); err != nil {
 				return err
 			}
 			var esc strings.Builder
@@ -648,11 +588,11 @@ func formatCase(b *strings.Builder, c *Case, depth int) error {
 		if i > 0 {
 			b.WriteString(", ")
 		}
-		if err := formatExpr(b, br.Condition, precLowest, depth+1); err != nil {
+		if err := formatExpr(b, br.Condition, token.PrecLowest, depth+1); err != nil {
 			return err
 		}
 		b.WriteString(" => ")
-		if err := formatExpr(b, br.Value, precLowest, depth+1); err != nil {
+		if err := formatExpr(b, br.Value, token.PrecLowest, depth+1); err != nil {
 			return err
 		}
 	}

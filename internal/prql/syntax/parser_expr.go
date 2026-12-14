@@ -21,29 +21,13 @@ func (e *ParseError) Error() string {
 	return fmt.Sprintf("syntax error at line %d, column %d: %s", e.Pos.Line, e.Pos.Column, e.Msg)
 }
 
-// Precedence levels, loosest first, matching PRQL's operator table. Function
-// application binds loosest of all, so `sum a + b` is `sum (a + b)` and a nested
+// Precedence levels, loosest first, matching PRQL's operator table (defined in package token).
+// Function application binds loosest of all, so `sum a + b` is `sum (a + b)` and a nested
 // call must be parenthesized: `f (g x)`, not `f g x`. An expression-level pipe
 // (`x | in coll`) binds looser still, so it is only reachable where a full
 // expression is expected (inside parentheses or a transform argument). All
 // comparisons share one level, `**` is right-associative, and `..` binds tighter
 // than `**` but looser than unary.
-const (
-	precLowest         int = iota // entry sentinel: parse a full expression
-	precArrow                     // -> (function definition)
-	precPipe                      // | (expression-level pipe)
-	precFuncApply                 // whitespace function application
-	precOr                        // ||
-	precAnd                       // &&
-	precCoalesce                  // ??
-	precCompare                   // == != < <= > >= ~= ~
-	precAdditive                  // + -
-	precMultiplicative            // * / // %
-	precPow                       // ** (right-associative)
-	precRange                     // ..
-	precUnary                     // - + ! ==
-	precMember                    // .
-)
 
 const (
 	// MaxASTDepth is the maximum expression, parenthesized group, and type
@@ -121,13 +105,13 @@ func (p *Parser) peek() token.Token {
 func (p *Parser) precedenceOf(tok token.Token) int {
 	switch tok.Type {
 	case token.TokenPipe:
-		return precPipe
+		return token.PrecPipe
 	case token.TokenOr:
-		return precOr
+		return token.PrecOr
 	case token.TokenAnd:
-		return precAnd
+		return token.PrecAnd
 	case token.TokenCoalesce:
-		return precCoalesce
+		return token.PrecCoalesce
 	case token.TokenEq,
 		token.TokenNeq,
 		token.TokenLt,
@@ -136,22 +120,22 @@ func (p *Parser) precedenceOf(tok token.Token) int {
 		token.TokenGte,
 		token.TokenRegex,
 		token.TokenTilde:
-		return precCompare
+		return token.PrecCompare
 	case token.TokenPlus, token.TokenMinus:
-		return precAdditive
+		return token.PrecAdditive
 	case token.TokenStar, token.TokenSlash, token.TokenIntDiv, token.TokenPercent:
-		return precMultiplicative
+		return token.PrecMultiplicative
 	case token.TokenPow:
-		return precPow
+		return token.PrecPow
 	case token.TokenRange:
-		return precRange
+		return token.PrecRange
 	case token.TokenDot:
-		return precMember
+		return token.PrecMember
 	}
 	if startsExpr(tok) {
-		return precFuncApply
+		return token.PrecFuncApply
 	}
-	return precLowest
+	return token.PrecLowest
 }
 
 // startsExpr reports whether tok can begin an expression, and therefore whether
@@ -246,7 +230,7 @@ func ParseExpr(input string) (Expr, error) {
 	}
 	p := newParser(tokens, input)
 	p.resetParams()
-	expr, err := p.ParseExpression(precLowest)
+	expr, err := p.ParseExpression(token.PrecLowest)
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +262,7 @@ func (p *Parser) ParseExpression(precedence int) (Expr, error) {
 	// Function definition: `x y -> body` (and `low:0 high x -> body`). The
 	// parameter list is not a normal expression, so it is parsed directly when a
 	// top-level `->` lies ahead.
-	if precedence <= precArrow && p.lambdaAhead() {
+	if precedence <= token.PrecArrow && p.lambdaAhead() {
 		return p.parseLambda()
 	}
 
@@ -435,7 +419,7 @@ func (p *Parser) parsePrefix() (Expr, error) {
 
 	case token.TokenPlus, token.TokenMinus, token.TokenNot, token.TokenEq:
 		p.advance()
-		sub, err := p.ParseExpression(precUnary)
+		sub, err := p.ParseExpression(token.PrecUnary)
 		if err != nil {
 			return nil, err
 		}
@@ -469,7 +453,7 @@ func (p *Parser) parseParenBody(closeMsg string) (Expr, int, int, error) {
 		return nil, 0, 0, &ParseError{Pos: p.cur().Pos, Msg: "empty parenthesized expression"}
 	}
 	start := int(p.cur().Pos.Offset)
-	sub, err := p.ParseExpression(precLowest)
+	sub, err := p.ParseExpression(token.PrecLowest)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -483,7 +467,7 @@ func (p *Parser) parseParenBody(closeMsg string) (Expr, int, int, error) {
 			dotDepth = 0
 			pipePos := p.advance().Pos
 			p.skipNewlines()
-			rhs, err := p.ParseExpression(precPipe)
+			rhs, err := p.ParseExpression(token.PrecPipe)
 			if err != nil {
 				return nil, 0, 0, err
 			}
@@ -497,7 +481,7 @@ func (p *Parser) parseParenBody(closeMsg string) (Expr, int, int, error) {
 			break
 		}
 		if isInfixContinuation(p.cur()) {
-			sub, err = p.parseInfixLoopDepth(sub, precLowest, &dotDepth)
+			sub, err = p.parseInfixLoopDepth(sub, token.PrecLowest, &dotDepth)
 			if err != nil {
 				return nil, 0, 0, err
 			}
@@ -506,7 +490,7 @@ func (p *Parser) parseParenBody(closeMsg string) (Expr, int, int, error) {
 		if startsExpr(p.cur()) {
 			dotDepth = 0
 			nlPos := p.cur().Pos
-			rhs, err := p.ParseExpression(precPipe)
+			rhs, err := p.ParseExpression(token.PrecPipe)
 			if err != nil {
 				return nil, 0, 0, err
 			}
@@ -561,7 +545,7 @@ func (p *Parser) parseInfix(left Expr) (Expr, error) {
 	// argument, matching PRQL's pipeline semantics.
 	if tok.Type == token.TokenPipe {
 		p.advance() // consume '|'
-		rhs, err := p.ParseExpression(precPipe)
+		rhs, err := p.ParseExpression(token.PrecPipe)
 		if err != nil {
 			return nil, err
 		}
@@ -582,7 +566,7 @@ func (p *Parser) parseInfix(left Expr) (Expr, error) {
 		if p.spaceAfter() || !startsExpr(p.cur()) {
 			return &RangeExpr{Start: left, Position: tok.Pos}, nil
 		}
-		end, err := p.ParseExpression(precRange)
+		end, err := p.ParseExpression(token.PrecRange)
 		if err != nil {
 			return nil, err
 		}
@@ -623,7 +607,7 @@ func (p *Parser) parseRangePrefix() (Expr, error) {
 	if p.spaceAfter() || !startsExpr(p.cur()) {
 		return &RangeExpr{Position: pos}, nil
 	}
-	end, err := p.ParseExpression(precRange)
+	end, err := p.ParseExpression(token.PrecRange)
 	if err != nil {
 		return nil, err
 	}
@@ -651,7 +635,7 @@ func applyPipe(left, right Expr, pos token.Pos) (Expr, error) {
 }
 
 // parseCall parses the whitespace-separated argument list of a function call.
-// Arguments are parsed at precFuncApply, so a nested call must be parenthesized
+// Arguments are parsed at token.PrecFuncApply, so a nested call must be parenthesized
 // (`f (g x)`, not `f g x`). A named argument is `name:value`; a positional
 // argument may carry an alias (`name = value`), as in `from e = employees`.
 func (p *Parser) parseCall(name string, segs []Ident, pos token.Pos) (Expr, error) {
@@ -661,7 +645,7 @@ func (p *Parser) parseCall(name string, segs []Ident, pos token.Pos) (Expr, erro
 			p.peek().Type == token.TokenColon {
 			tok := p.advance()
 			p.advance() // consume ':'
-			val, err := p.ParseExpression(precFuncApply)
+			val, err := p.ParseExpression(token.PrecFuncApply)
 			if err != nil {
 				return nil, err
 			}
@@ -673,7 +657,7 @@ func (p *Parser) parseCall(name string, segs []Ident, pos token.Pos) (Expr, erro
 			continue
 		}
 		if aliasSegs, alias, ok := p.tryDottedAssign(); ok {
-			val, err := p.ParseExpression(precFuncApply)
+			val, err := p.ParseExpression(token.PrecFuncApply)
 			if err != nil {
 				return nil, err
 			}
@@ -686,7 +670,7 @@ func (p *Parser) parseCall(name string, segs []Ident, pos token.Pos) (Expr, erro
 			})
 			continue
 		}
-		val, err := p.ParseExpression(precFuncApply)
+		val, err := p.ParseExpression(token.PrecFuncApply)
 		if err != nil {
 			return nil, err
 		}
@@ -703,7 +687,7 @@ func (p *Parser) parseArrayLiteral() (Expr, error) {
 		if p.cur().Type == token.TokenEOF {
 			return nil, &ParseError{Pos: pos, Msg: "unclosed '[' in array literal"}
 		}
-		item, err := p.ParseExpression(precPipe)
+		item, err := p.ParseExpression(token.PrecPipe)
 		if err != nil {
 			return nil, err
 		}
@@ -749,7 +733,7 @@ func (p *Parser) parseTupleLiteral() (Expr, error) {
 // or a bare expression (positional).
 func (p *Parser) parseTupleField() (TupleField, error) {
 	if segs, name, ok := p.tryDottedAssign(); ok {
-		val, err := p.ParseExpression(precPipe)
+		val, err := p.ParseExpression(token.PrecPipe)
 		if err != nil {
 			return TupleField{}, err
 		}
@@ -761,7 +745,7 @@ func (p *Parser) parseTupleField() (TupleField, error) {
 			Value:      val,
 		}, nil
 	}
-	val, err := p.ParseExpression(precPipe)
+	val, err := p.ParseExpression(token.PrecPipe)
 	if err != nil {
 		return TupleField{}, err
 	}
@@ -876,7 +860,7 @@ func (p *Parser) parseLambda() (Expr, error) {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '->' in function definition"}
 	}
 	p.advance() // consume '->'
-	body, err := p.ParseExpression(precLowest)
+	body, err := p.ParseExpression(token.PrecLowest)
 	if err != nil {
 		return nil, err
 	}
@@ -894,7 +878,7 @@ func (p *Parser) parseFuncExpr() (Expr, error) {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '->' in function definition"}
 	}
 	p.advance() // consume '->'
-	body, err := p.ParseExpression(precLowest)
+	body, err := p.ParseExpression(token.PrecLowest)
 	if err != nil {
 		return nil, err
 	}
@@ -934,7 +918,7 @@ func (p *Parser) parseFuncParams() ([]FuncParam, error) {
 		if p.cur().Type == token.TokenColon {
 			p.advance() // consume ':'
 			var err error
-			def, err = p.ParseExpression(precFuncApply)
+			def, err = p.ParseExpression(token.PrecFuncApply)
 			if err != nil {
 				return nil, err
 			}
@@ -962,7 +946,7 @@ func (p *Parser) parseCaseExpr() (Expr, error) {
 		if p.cur().Type == token.TokenEOF {
 			return nil, &ParseError{Pos: pos, Msg: "unclosed '[' in case expression"}
 		}
-		cond, err := p.ParseExpression(precLowest)
+		cond, err := p.ParseExpression(token.PrecLowest)
 		if err != nil {
 			return nil, err
 		}
@@ -970,7 +954,7 @@ func (p *Parser) parseCaseExpr() (Expr, error) {
 			return nil, &ParseError{Pos: p.cur().Pos, Msg: "expected '=>' in case branch"}
 		}
 		p.advance() // consume '=>'
-		val, err := p.ParseExpression(precLowest)
+		val, err := p.ParseExpression(token.PrecLowest)
 		if err != nil {
 			return nil, err
 		}
@@ -1018,7 +1002,7 @@ func (p *Parser) parseFStringParts(body string, pos token.Pos, kind string) ([]F
 				return nil, &ParseError{Pos: pos, Msg: "empty interpolation in " + kind}
 			}
 			flush()
-			if isPlainIdent(inner) {
+			if IsPlainInterpIdent(inner) {
 				parts = append(parts, FStringPart{Expr: &IdentExpr{Name: inner, Position: pos}})
 			} else {
 				expr, err := p.parseInterpolatedExpr(inner, pos)
@@ -1067,7 +1051,7 @@ func (p *Parser) parseInterpolatedExpr(inner string, pos token.Pos) (Expr, error
 		numericParam: p.numericParam,
 		namedParam:   p.namedParam,
 	}
-	expr, err := child.ParseExpression(precLowest)
+	expr, err := child.ParseExpression(token.PrecLowest)
 	if err != nil {
 		return nil, err
 	}
@@ -1114,8 +1098,8 @@ func scanFStringInterpolationEnd(body string, start int) (int, bool) {
 			}
 			i++
 		case '\'', '"':
-			raw := isRawInterpPrefix(body, i)
-			next, ok := skipInterpString(body, i, body[i], raw)
+			raw := IsRawStringPrefix(body, i)
+			next, ok := SkipQuotedString(body, i, body[i], raw)
 			if !ok {
 				return 0, false
 			}
@@ -1128,18 +1112,23 @@ func scanFStringInterpolationEnd(body string, start int) (int, bool) {
 	return 0, false
 }
 
-func isRawInterpPrefix(s string, quoteIdx int) bool {
+// IsRawStringPrefix reports whether s[quoteIdx] is immediately preceded by a
+// standalone `r` raw-string prefix rather than the trailing `r` of an identifier.
+func IsRawStringPrefix[T ~string | ~[]byte](s T, quoteIdx int) bool {
 	if quoteIdx == 0 || s[quoteIdx-1] != 'r' {
 		return false
 	}
 	if quoteIdx == 1 {
 		return true
 	}
-	r, _ := utf8.DecodeLastRuneInString(s[:quoteIdx-1])
+	start := max(0, quoteIdx-1-utf8.UTFMax)
+	r, _ := utf8.DecodeLastRuneInString(string(s[start : quoteIdx-1]))
 	return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
 }
 
-func skipInterpString(s string, start int, q byte, raw bool) (int, bool) {
+// SkipQuotedString advances past a single/multi-quote raw or escaped string literal
+// starting at start (on opening quote q) inside an interpolated or raw string scan.
+func SkipQuotedString(s string, start int, q byte, raw bool) (int, bool) {
 	delim := 0
 	for start+delim < len(s) && s[start+delim] == q {
 		delim++
@@ -1177,9 +1166,9 @@ func skipInterpString(s string, start int, q byte, raw bool) (int, bool) {
 	return 0, false
 }
 
-// isPlainIdent reports whether s is a plain identifier suitable for the fast
-// path of f-string interpolation parsing (excluding literal/row keywords).
-func isPlainIdent(s string) bool {
+// IsPlainInterpIdent reports whether s is a bare non-keyword identifier
+// eligible for plain column/identifier handling inside f-string interpolation.
+func IsPlainInterpIdent(s string) bool {
 	switch strings.ToLower(s) {
 	case "", "true", "false", "null", "this", "that":
 		return false

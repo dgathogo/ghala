@@ -30,7 +30,7 @@ func TestV1LimitsAndPools(t *testing.T) {
 		{Type: token.TokenRParen, Literal: ")"},
 	}
 	p := NewParserWithLimit(tokens, 2)
-	if _, err := p.ParseExpression(precLowest); err == nil {
+	if _, err := p.ParseExpression(token.PrecLowest); err == nil {
 		t.Error("expected NewParserWithLimit(tokens, 2) to reject depth 3")
 	}
 

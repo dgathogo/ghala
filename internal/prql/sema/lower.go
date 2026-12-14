@@ -840,10 +840,10 @@ func lowerCreateIndex(
 			if err != nil {
 				return nil, err
 			}
-			if st.Text && exprType(resolved) != ir.TypeText {
+			if st.Text && ir.ExprType(resolved) != ir.TypeText {
 				return nil, fmt.Errorf(
 					"%w: text index key column %q must have text type, got %s",
-					ErrTypeMismatch, joinStrings(segs), exprType(resolved),
+					ErrTypeMismatch, joinStrings(segs), ir.ExprType(resolved),
 				)
 			}
 		}
@@ -1271,7 +1271,7 @@ func (s *scope) lowerConflictWhere(
 	if err != nil {
 		return nil, err
 	}
-	if t := exprType(resolved); t != ir.TypeBool && t != ir.TypeUnknown && t != ir.TypeNull {
+	if t := ir.ExprType(resolved); t != ir.TypeBool && t != ir.TypeUnknown && t != ir.TypeNull {
 		return nil, fmt.Errorf(
 			"%w: on conflict filter must be boolean, got %s",
 			ErrInvalidArgument, t,
@@ -1633,7 +1633,7 @@ func validateColumnCheck(col syntax.ColumnDef, checkCols []ir.Column, provider S
 			ErrInvalidArgument, col.Name, err,
 		)
 	}
-	if t := exprType(resolved); t != ir.TypeBool && t != ir.TypeUnknown && t != ir.TypeNull {
+	if t := ir.ExprType(resolved); t != ir.TypeBool && t != ir.TypeUnknown && t != ir.TypeNull {
 		return "", fmt.Errorf(
 			"%w: check constraint on column %q must be boolean, got %s",
 			ErrInvalidArgument, col.Name, t,

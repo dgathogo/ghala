@@ -163,8 +163,8 @@ func (s *StatementScanner) skipLeadingTrivia() error {
 		case ' ', '\t', '\r', '\n', ';':
 			s.pos += size
 		case '#':
-			s.pos += size
-			if err := s.skipCommentBytes(); err != nil {
+			s.pos, err = s.skipLineComment(s.pos+size, false)
+			if err != nil {
 				return err
 			}
 		default:
@@ -176,16 +176,21 @@ func (s *StatementScanner) skipLeadingTrivia() error {
 	}
 }
 
-func (s *StatementScanner) skipCommentBytes() error {
+func (s *StatementScanner) skipLineComment(pos int, enforceLimit bool) (int, error) {
 	for {
-		r, size, ok, err := s.peekRuneAt(s.pos)
+		if enforceLimit {
+			if err := s.checkLimit(pos); err != nil {
+				return 0, err
+			}
+		}
+		r, size, ok, err := s.peekRuneAt(pos)
 		if err != nil || !ok {
-			return err
+			return pos, err
 		}
 		if r == '\n' {
-			return nil
+			return pos, nil
 		}
-		s.pos += size
+		pos += size
 	}
 }
 
@@ -286,19 +291,12 @@ func (s *StatementScanner) scanOneStatement() (string, error) {
 }
 
 func (s *StatementScanner) scanComment(st *stmtScanState) error {
-	for {
-		if err := s.checkLimit(st.cur); err != nil {
-			return err
-		}
-		r, size, ok, err := s.peekRuneAt(st.cur)
-		if err != nil || !ok {
-			return err
-		}
-		if r == '\n' {
-			return nil
-		}
-		st.cur += size
+	next, err := s.skipLineComment(st.cur, true)
+	if err != nil {
+		return err
 	}
+	st.cur = next
+	return nil
 }
 
 func (s *StatementScanner) scanIdentOrPrefix(st *stmtScanState, firstRune rune, firstSize int) error {
@@ -379,23 +377,22 @@ func (s *StatementScanner) scanIdentOrPrefix(st *stmtScanState, firstRune rune, 
 	return nil
 }
 
-func (s *StatementScanner) scanFString(pos int) (int, error) {
+func (s *StatementScanner) scanOpeningQuoteDelim(pos int) (q rune, delim, bodyPos int, err error) {
 	q, qSize, ok, err := s.peekRuneAt(pos)
 	if err != nil {
-		return 0, err
+		return 0, 0, 0, err
 	}
 	if !ok {
-		return 0, syntax.ErrUnterminatedString
+		return 0, 0, 0, syntax.ErrUnterminatedString
 	}
-	delim := 0
 	scan := pos
 	for {
 		if err := s.checkLimit(scan); err != nil {
-			return 0, err
+			return 0, 0, 0, err
 		}
 		r, sz, ok, err := s.peekRuneAt(scan)
 		if err != nil {
-			return 0, err
+			return 0, 0, 0, err
 		}
 		if !ok || r != q {
 			break
@@ -404,10 +401,15 @@ func (s *StatementScanner) scanFString(pos int) (int, error) {
 		scan += sz
 	}
 	if delim%2 == 0 {
-		delim = 1
-		pos += qSize
-	} else {
-		pos = scan
+		return q, 1, pos + qSize, nil
+	}
+	return q, delim, scan, nil
+}
+
+func (s *StatementScanner) scanFString(pos int) (int, error) {
+	q, delim, pos, err := s.scanOpeningQuoteDelim(pos)
+	if err != nil {
+		return 0, err
 	}
 
 	depth := 0
@@ -465,19 +467,9 @@ func (s *StatementScanner) scanFString(pos int) (int, error) {
 			depth--
 			pos += size
 		case '#':
-			pos += size
-			for {
-				if err := s.checkLimit(pos); err != nil {
-					return 0, err
-				}
-				cr, csz, ok, err := s.peekRuneAt(pos)
-				if err != nil {
-					return 0, err
-				}
-				if !ok || cr == '\n' {
-					break
-				}
-				pos += csz
+			pos, err = s.skipLineComment(pos+size, true)
+			if err != nil {
+				return 0, err
 			}
 		case '`':
 			pos, err = s.scanBacktickIdent(pos)
@@ -485,7 +477,7 @@ func (s *StatementScanner) scanFString(pos int) (int, error) {
 				return 0, err
 			}
 		case '\'', '"':
-			raw := isScannerRawPrefix(s.buf, pos)
+			raw := syntax.IsRawStringPrefix(s.buf, pos)
 			pos, err = s.scanQuotedString(pos, raw)
 			if err != nil {
 				return 0, err
@@ -522,17 +514,6 @@ func (s *StatementScanner) countRunAt(pos int, q rune, limit int) (int, int, err
 		pos += sz
 	}
 	return run, pos, nil
-}
-
-func isScannerRawPrefix(buf []byte, quotePos int) bool {
-	if quotePos == 0 || buf[quotePos-1] != 'r' {
-		return false
-	}
-	if quotePos == 1 {
-		return true
-	}
-	prev, _ := utf8.DecodeLastRune(buf[:quotePos-1])
-	return !isScannerIdentPart(prev)
 }
 
 func (s *StatementScanner) scanOuterEscapedNested(pos int, outerQ, nestedQ rune) (int, error) {
@@ -620,34 +601,9 @@ func (s *StatementScanner) decodeEscapeAt(pos int) (string, int, error) {
 }
 
 func (s *StatementScanner) scanQuotedString(pos int, raw bool) (int, error) {
-	q, qSize, ok, err := s.peekRuneAt(pos)
+	q, delim, pos, err := s.scanOpeningQuoteDelim(pos)
 	if err != nil {
 		return 0, err
-	}
-	if !ok {
-		return 0, syntax.ErrUnterminatedString
-	}
-	delim := 0
-	scan := pos
-	for {
-		if err := s.checkLimit(scan); err != nil {
-			return 0, err
-		}
-		r, sz, ok, err := s.peekRuneAt(scan)
-		if err != nil {
-			return 0, err
-		}
-		if !ok || r != q {
-			break
-		}
-		delim++
-		scan += sz
-	}
-	if delim%2 == 0 {
-		delim = 1
-		pos += qSize
-	} else {
-		pos = scan
 	}
 
 	for {
@@ -665,18 +621,9 @@ func (s *StatementScanner) scanQuotedString(pos int, raw bool) (int, error) {
 			return 0, syntax.ErrUnterminatedString
 		}
 		if r == q {
-			run := 0
-			runPos := pos
-			for run < delim {
-				rr, rsz, ok, err := s.peekRuneAt(runPos)
-				if err != nil {
-					return 0, err
-				}
-				if !ok || rr != q {
-					break
-				}
-				run++
-				runPos += rsz
+			run, runPos, err := s.countRunAt(pos, q, delim)
+			if err != nil {
+				return 0, err
 			}
 			if run == delim {
 				return runPos, nil
@@ -850,15 +797,7 @@ func popBracket(st *stmtScanState, closeCh byte) error {
 }
 
 func isStatementStartWord(word string) bool {
-	switch word {
-	case "let", "create", "alter", "drop", "explain", "insert",
-		"checkpoint", "backup", "vacuum",
-		"begin", "commit", "rollback", "savepoint", "release",
-		"from":
-		return true
-	default:
-		return false
-	}
+	return syntax.IsStatementStartWord(word)
 }
 
 func isScannerIdentStart(r rune) bool {

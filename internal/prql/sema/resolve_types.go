@@ -262,45 +262,6 @@ func parseIntLiteral(digits string, base int, orig string) (ir.Expr, error) {
 	return &ir.Literal{Value: i, Type: ir.TypeInt}, nil
 }
 
-func exprType(e ir.Expr) ir.Type {
-	switch ex := e.(type) {
-	case *ir.ColumnRef:
-		return ex.Type
-	case *ir.Literal:
-		return ex.Type
-	case *ir.BlobLit:
-		return ex.Type
-	case *ir.Param:
-		return ex.Type
-	case *ir.Unary:
-		return ex.Type
-	case *ir.Binary:
-		return ex.Type
-	case *ir.IsNull:
-		return ir.TypeBool
-	case *ir.Call:
-		return ex.Type
-	case *ir.Range:
-		return ir.TypeRange
-	case *ir.RowRef:
-		return ir.TypeTuple
-	case *ir.EnumRef:
-		return ex.Type
-	case *ir.FString:
-		return ex.Type
-	case *ir.Case:
-		return ex.Type
-	case *ir.ExcludedRef:
-		return ex.Type
-	case *ir.Array:
-		return ex.Type
-	case *ir.Tuple:
-		return ex.Type
-	default:
-		return ir.TypeUnknown
-	}
-}
-
 func exprTypeIdentity(e ir.Expr) (ir.Type, string, int) {
 	switch ex := e.(type) {
 	case *ir.ColumnRef:
@@ -341,7 +302,7 @@ func exprTypeIdentity(e ir.Expr) (ir.Type, string, int) {
 		}
 		return ex.Type, "", 0
 	default:
-		return exprType(e), "", 0
+		return ir.ExprType(e), "", 0
 	}
 }
 
@@ -350,7 +311,7 @@ func unaryType(op token.Type, operand ir.Expr) ir.Type {
 	case token.TokenNot:
 		return ir.TypeBool
 	case token.TokenMinus:
-		return exprType(operand)
+		return ir.ExprType(operand)
 	default:
 		return ir.TypeUnknown
 	}
@@ -370,14 +331,14 @@ func binaryType(op token.Type, left, right ir.Expr) ir.Type {
 		token.TokenTilde:
 		return ir.TypeBool
 	case token.TokenCoalesce:
-		lt, rt := exprType(left), exprType(right)
+		lt, rt := ir.ExprType(left), ir.ExprType(right)
 		if lt != ir.TypeNull && lt != ir.TypeUnknown {
 			return lt
 		}
 		return rt
 	case token.TokenPlus, token.TokenMinus, token.TokenStar, token.TokenSlash, token.TokenPercent,
 		token.TokenIntDiv, token.TokenPow:
-		lt, rt := exprType(left), exprType(right)
+		lt, rt := ir.ExprType(left), ir.ExprType(right)
 		if lt == rt {
 			return lt
 		}
@@ -410,7 +371,7 @@ func (s *scope) coerceMatch(left, right ir.Expr) (ir.Expr, ir.Expr, error) {
 		cp.Type = ir.TypeText
 		right = &cp
 	}
-	lt, rt := exprType(left), exprType(right)
+	lt, rt := ir.ExprType(left), ir.ExprType(right)
 	if lt != ir.TypeUnknown && lt != ir.TypeNull && lt != ir.TypeText {
 		return nil, nil, fmt.Errorf("%w: text match requires text operands, got %s", ErrTypeMismatch, lt)
 	}
@@ -446,7 +407,7 @@ func (s *scope) coerceComparison(op token.Type, left, right ir.Expr) (ir.Expr, i
 		return s.coerceCoalesce(left, right)
 	}
 	if isArithmeticOp(op) {
-		lt, rt := exprType(left), exprType(right)
+		lt, rt := ir.ExprType(left), ir.ExprType(right)
 		if !isArithmeticOperandType(lt) || !isArithmeticOperandType(rt) {
 			return nil, nil, fmt.Errorf(
 				"%w: arithmetic operator %s requires numeric operands, got %s and %s",

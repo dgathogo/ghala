@@ -100,19 +100,10 @@ func computeRenameEdits(text, oldName, newName string, wrapped bool) ([]textEdit
 }
 
 func (r *exprRenamer) replacement(isFieldRoot bool) string {
-	if isFieldRoot && isBuiltinPrefixName(r.newName) {
+	if isFieldRoot && ir.IsBuiltinPrefix(r.newName) {
 		return "`" + r.newName + "`"
 	}
 	return ir.FormatIdent(r.newName)
-}
-
-func isBuiltinPrefixName(name string) bool {
-	switch strings.ToLower(name) {
-	case "date", "math", "prql", "std":
-		return true
-	default:
-		return false
-	}
 }
 
 func isNullaryBuiltinPath(fa *syntax.FieldAccessExpr) bool {
@@ -313,7 +304,7 @@ func (r *exprRenamer) rewriteFString(fs *syntax.FStringExpr, shadowed map[string
 		return fmt.Errorf("prql: malformed f-string at offset %d", fs.Position.Offset)
 	}
 	newInterp := ir.FormatIdent(r.newName)
-	if isPlainFStringRenameIdent(r.newName) {
+	if syntax.IsPlainInterpIdent(r.newName) {
 		newInterp = r.newName
 	}
 	rewrittenBody, changed, err := r.rewriteFStringBody(raw[bodyStart:bodyEnd], outerQuote, newInterp, shadowed)
@@ -359,7 +350,7 @@ func (r *exprRenamer) rewriteFStringBody(
 			if closeIdx >= 0 {
 				inner := raw[i+1 : closeIdx]
 				trimmed := strings.TrimSpace(inner)
-				if isPlainFStringColumnIdent(trimmed) {
+				if syntax.IsPlainInterpIdent(trimmed) {
 					if !shadowed[strings.ToLower(trimmed)] && strings.EqualFold(trimmed, r.oldName) {
 						b.WriteByte('{')
 						b.WriteString(newInterp)
@@ -416,55 +407,6 @@ func (r *exprRenamer) rewriteFStringBody(
 	return b.String(), changed, nil
 }
 
-func isRawInterpPrefix(s string, quoteIdx int) bool {
-	if quoteIdx == 0 || s[quoteIdx-1] != 'r' {
-		return false
-	}
-	if quoteIdx == 1 {
-		return true
-	}
-	prev, _ := utf8.DecodeLastRuneInString(s[:quoteIdx-1])
-	return prev != '_' && !unicode.IsLetter(prev) && !unicode.IsDigit(prev)
-}
-
-func skipNestedRawQuote(s string, start int, q byte, raw bool) (int, bool) {
-	delim := 0
-	for start+delim < len(s) && s[start+delim] == q {
-		delim++
-	}
-	if delim%2 == 0 {
-		delim = 1
-	}
-	i := start + delim
-	for i < len(s) {
-		c := s[i]
-		if raw && (c == '\n' || c == '\r') {
-			return 0, false
-		}
-		if c == q {
-			run := 0
-			for i+run < len(s) && s[i+run] == q && run < delim {
-				run++
-			}
-			if run == delim {
-				return i + delim, true
-			}
-		}
-		if !raw && c == '\\' {
-			i++
-			if i >= len(s) {
-				return 0, false
-			}
-			_, w := utf8.DecodeRuneInString(s[i:])
-			i += w
-			continue
-		}
-		_, w := utf8.DecodeRuneInString(s[i:])
-		i += w
-	}
-	return 0, false
-}
-
 func skipOuterEscapedQuoteString(s string, start int, outerQ, nestedQ byte) (int, bool) {
 	i := start
 	innerEsc := false
@@ -517,7 +459,7 @@ func findRawInterpolationClose(raw string, start int, outerQuote byte) int {
 			}
 			i += end + 2
 		case '\'', '"':
-			next, ok := skipNestedRawQuote(raw, i, raw[i], isRawInterpPrefix(raw, i))
+			next, ok := syntax.SkipQuotedString(raw, i, raw[i], syntax.IsRawStringPrefix(raw, i))
 			if !ok {
 				return -1
 			}
@@ -576,7 +518,7 @@ func decodeFStringOuterInterpWithMap(inner string, outerQuote byte) (string, []i
 			continue
 		}
 		if c == '\'' || c == '"' {
-			next, ok := skipNestedRawQuote(inner, i, c, isRawInterpPrefix(inner, i))
+			next, ok := syntax.SkipQuotedString(inner, i, c, syntax.IsRawStringPrefix(inner, i))
 			if !ok {
 				appendSpan(i, len(inner))
 				break
@@ -642,41 +584,6 @@ func decodeFStringOuterInterpWithMap(inner string, outerQuote byte) (string, []i
 	return b.String(), origOffsets
 }
 
-func isPlainFStringIdentRaw(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i, rn := range s {
-		if i == 0 {
-			if rn != '_' && !unicode.IsLetter(rn) {
-				return false
-			}
-			continue
-		}
-		if rn != '_' && !unicode.IsLetter(rn) && !unicode.IsDigit(rn) {
-			return false
-		}
-	}
-	return true
-}
-
-func isFStringValueKeyword(s string) bool {
-	switch strings.ToLower(s) {
-	case "true", "false", "null", "this", "that":
-		return true
-	default:
-		return false
-	}
-}
-
-func isPlainFStringColumnIdent(s string) bool {
-	return isPlainFStringIdentRaw(s) && !isFStringValueKeyword(s)
-}
-
-func isPlainFStringRenameIdent(s string) bool {
-	return isPlainFStringIdentRaw(s) && !isFStringValueKeyword(s)
-}
-
 func findFStringLiteralEnd(text string, start int) (end int, quote byte, delim int, ok bool) {
 	if start < 0 || start+2 > len(text) || text[start] != 'f' {
 		return 0, 0, 0, false
@@ -694,85 +601,42 @@ func findFStringLiteralEnd(text string, start int) (end int, quote byte, delim i
 		delim = 1
 		pos = start + 2
 	}
-	depth := 0
 	for pos < len(text) {
-		if depth == 0 {
-			if text[pos] == '\\' {
-				_, nextPos, err := syntax.DecodeEscape(text, pos)
-				if err != nil {
-					return 0, 0, 0, false
-				}
-				pos = nextPos
-				continue
-			}
-			if text[pos] == quote {
-				run := 0
-				p := pos
-				for p < len(text) && text[p] == quote && run < delim {
-					run++
-					p++
-				}
-				if run == delim {
-					return p, quote, delim, true
-				}
-			}
-			if text[pos] == '{' || text[pos] == '}' {
-				ch := text[pos]
-				pos++
-				if pos < len(text) && text[pos] == ch {
-					pos++
-				} else if ch == '{' {
-					depth = 1
-				}
-				continue
-			}
-			_, w := utf8.DecodeRuneInString(text[pos:])
-			pos += w
-			continue
-		}
-
-		switch text[pos] {
-		case '{':
-			depth++
-			pos++
-		case '}':
-			depth--
-			pos++
-		case '#':
-			nl := strings.IndexByte(text[pos:], '\n')
-			if nl < 0 {
-				return 0, 0, 0, false
-			}
-			pos += nl + 1
-		case '`':
-			endBT := strings.IndexByte(text[pos+1:], '`')
-			if endBT < 0 {
-				return 0, 0, 0, false
-			}
-			pos += endBT + 2
-		case '\'', '"':
-			next, sok := skipNestedRawQuote(text, pos, text[pos], isRawInterpPrefix(text, pos))
-			if !sok {
-				return 0, 0, 0, false
-			}
-			pos = next
-		case '\\':
-			dec, nextPos, err := syntax.DecodeEscape(text, pos)
+		if text[pos] == '\\' {
+			_, nextPos, err := syntax.DecodeEscape(text, pos)
 			if err != nil {
 				return 0, 0, 0, false
 			}
 			pos = nextPos
-			if dec == `"` || dec == `'` {
-				next, sok := skipOuterEscapedQuoteString(text, pos, quote, dec[0])
-				if !sok {
+			continue
+		}
+		if text[pos] == quote {
+			run := 0
+			p := pos
+			for p < len(text) && text[p] == quote && run < delim {
+				run++
+				p++
+			}
+			if run == delim {
+				return p, quote, delim, true
+			}
+		}
+		if text[pos] == '{' || text[pos] == '}' {
+			ch := text[pos]
+			pos++
+			if pos < len(text) && text[pos] == ch {
+				pos++
+			} else if ch == '{' {
+				closeIdx := findRawInterpolationClose(text, pos, quote)
+				if closeIdx < 0 {
 					return 0, 0, 0, false
 				}
-				pos = next
+				pos = closeIdx + 1
 			}
-		default:
-			_, w := utf8.DecodeRuneInString(text[pos:])
-			pos += w
+			continue
 		}
+		_, w := utf8.DecodeRuneInString(text[pos:])
+		pos += w
 	}
 	return 0, 0, 0, false
 }

@@ -190,7 +190,7 @@ func resolveJoinCondition(onScope *scope, cond syntax.Expr) (ir.Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	if t := exprType(on); t != ir.TypeBool && t != ir.TypeUnknown {
+	if t := ir.ExprType(on); t != ir.TypeBool && t != ir.TypeUnknown {
 		return nil, fmt.Errorf("%w: join condition must be boolean, got %s", ErrInvalidArgument, t)
 	}
 	return on, nil
@@ -796,7 +796,7 @@ func (s *scope) lowerAggregateCall(fn Func, args []syntax.CallArg) (ir.Expr, err
 		// `average`/`stddev` always yield a float and `count_distinct` an int;
 		// `sum` is an int only over an int argument and a float otherwise;
 		// `min`/`max` keep the argument's type.
-		typ := exprType(arg)
+		typ := ir.ExprType(arg)
 		switch fn.Name {
 		case "std.average", "std.stddev":
 			typ = ir.TypeFloat
@@ -1031,7 +1031,7 @@ func (s *scope) resolveSearch(call *syntax.CallExpr) (ir.Transform, *scope, erro
 		cp.Type = ir.TypeText
 		qExpr = &cp
 	}
-	if qt := exprType(qExpr); qt != ir.TypeText && qt != ir.TypeUnknown {
+	if qt := ir.ExprType(qExpr); qt != ir.TypeText && qt != ir.TypeUnknown {
 		return nil, nil, fmt.Errorf("%w: `search` query must be text, got %s", ErrTypeMismatch, qt)
 	}
 

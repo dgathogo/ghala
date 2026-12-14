@@ -651,7 +651,7 @@ func TestResolveBinaryTypes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve %q: %v", tt.expr, err)
 		}
-		if got := exprType(r); got != tt.typ {
+		if got := ir.ExprType(r); got != tt.typ {
 			t.Errorf("expr %q: type = %v, want %v", tt.expr, got, tt.typ)
 		}
 	}
@@ -687,7 +687,7 @@ func TestResolveExprLiteralsAndTypes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve %q: %v", tt.expr, err)
 		}
-		if got := exprType(r); got != tt.typ {
+		if got := ir.ExprType(r); got != tt.typ {
 			t.Errorf("expr %q: type = %v, want %v", tt.expr, got, tt.typ)
 		}
 	}

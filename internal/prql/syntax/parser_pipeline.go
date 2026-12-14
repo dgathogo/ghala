@@ -80,7 +80,7 @@ func (p *Parser) parsePipeline(stop token.Type, stopDML bool) (*PipelineStmt, er
 
 	stmt := &PipelineStmt{Position: p.cur().Pos}
 	for !p.atDMLTerminator(stopDML) {
-		elem, err := p.ParseExpression(precPipe)
+		elem, err := p.ParseExpression(token.PrecPipe)
 		if err != nil {
 			return nil, err
 		}
@@ -114,17 +114,24 @@ func (p *Parser) parsePipeline(stop token.Type, stopDML bool) (*PipelineStmt, er
 	return stmt, nil
 }
 
+// IsStatementStartWord reports whether a lowercased keyword/word begins a top-level statement.
+func IsStatementStartWord(word string) bool {
+	switch word {
+	case "let", "create", "alter", "drop", "explain", "insert",
+		"checkpoint", "backup", "vacuum",
+		"begin", "commit", "rollback", "savepoint", "release",
+		"from":
+		return true
+	default:
+		return false
+	}
+}
+
 // startsStatement reports whether tok begins a new top-level statement, so a
 // line break before it ends the current pipeline rather than piping into it.
 func startsStatement(tok token.Token) bool {
 	if tok.Type == token.TokenKeyword {
-		switch tok.Literal {
-		case "let", "create", "alter", "drop", "explain", "insert",
-			"checkpoint", "backup", "vacuum",
-			"begin", "commit", "rollback", "savepoint", "release":
-			return true
-		}
-		return false
+		return tok.Literal != "from" && IsStatementStartWord(tok.Literal)
 	}
 	// `from` is not a keyword; it is resolved by sema.
 	return tok.Type == token.TokenIdentifier && tok.Literal == "from"
