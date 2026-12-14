@@ -47,7 +47,7 @@ func TestEncodeRowWithTOASTTo_ParityAndZeroAllocInline(t *testing.T) {
 	var dstInline, dstRich []byte
 	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 		var werr error
-		wantInline, _, werr = EncodeRowWithTOAST(ctx, rw, scalarSchema, inlineVals, DefaultInlineTargetBytes)
+		wantInline, _, werr = EncodeRowWithTOASTTo(ctx, rw, scalarSchema, inlineVals, DefaultInlineTargetBytes, nil)
 		if werr != nil {
 			return werr
 		}
@@ -58,7 +58,7 @@ func TestEncodeRowWithTOASTTo_ParityAndZeroAllocInline(t *testing.T) {
 			return werr
 		}
 
-		wantRich, _, werr = EncodeRowWithTOAST(ctx, rw, richSchema, richVals, DefaultInlineTargetBytes)
+		wantRich, _, werr = EncodeRowWithTOASTTo(ctx, rw, richSchema, richVals, DefaultInlineTargetBytes, nil)
 		if werr != nil {
 			return werr
 		}

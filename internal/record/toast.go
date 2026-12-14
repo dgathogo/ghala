@@ -52,13 +52,9 @@ func crc32String(s string) uint32 {
 	return crc
 }
 
-// WriteToast writes raw to a KindOverflow page chain using DefaultMaxValueBytes.
-func WriteToast(ctx context.Context, rw pager.PageReadWriter, raw []byte) (ToastPointer, error) {
-	return WriteToastWithLimit(ctx, rw, raw, DefaultMaxValueBytes)
-}
-
-// WriteToastWithLimit writes raw to a KindOverflow page chain bounded by maxValueBytes.
-func WriteToastWithLimit(
+// WriteToast writes raw to a KindOverflow page chain bounded by maxValueBytes
+// (0 uses DefaultMaxValueBytes).
+func WriteToast(
 	ctx context.Context,
 	rw pager.PageReadWriter,
 	raw []byte,
@@ -468,19 +464,8 @@ func compactTimeLen(u uint64) int {
 	return n
 }
 
-// EncodeRowWithTOAST encodes vals, iteratively TOASTing eligible columns > 20 B until
-// the encoded row fits maxInlineBytes (and uint16 EndOffsets).
-func EncodeRowWithTOAST(
-	ctx context.Context,
-	rw pager.PageReadWriter,
-	schema *Schema,
-	vals []Value,
-	maxInlineBytes int,
-) ([]byte, []ToastPointer, error) {
-	return EncodeRowWithTOASTTo(ctx, rw, schema, vals, maxInlineBytes, nil)
-}
-
-// EncodeRowWithTOASTTo behaves like EncodeRowWithTOAST and appends the encoded row to dst[:0].
+// EncodeRowWithTOASTTo encodes vals into dst[:0], iteratively TOASTing eligible columns > 20 B
+// until the encoded row fits maxInlineBytes (and uint16 EndOffsets).
 func EncodeRowWithTOASTTo(
 	ctx context.Context,
 	rw pager.PageReadWriter,
@@ -772,47 +757,6 @@ func DecodeRowWithTOAST(
 			continue
 		}
 		resolved, err := DetoastValue(ctx, r, schema.cols[i], vals[i], maxValueBytes)
-		if err != nil {
-			return nil, err
-		}
-		vals[i] = resolved
-	}
-	return vals, nil
-}
-
-// ReadTOASTColumns projects colIdxs from rowBytes and resolves any TOASTed columns via ReadToast.
-func ReadTOASTColumns(
-	ctx context.Context,
-	r pager.PageReader,
-	rowBytes []byte,
-	schema *Schema,
-	colIdxs []int,
-	maxValueBytes uint32,
-) ([]Value, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if r == nil {
-		return nil, ErrInvalidArgument
-	}
-	if _, err := validateOverflowRW(r.UsableSize()); err != nil {
-		return nil, err
-	}
-	if _, err := resolveMaxValueBytes(maxValueBytes); err != nil {
-		return nil, err
-	}
-	if schema == nil {
-		return nil, ErrSchemaMismatch
-	}
-	vals, err := ProjectColumns(rowBytes, schema, colIdxs, make([]Value, 0, len(colIdxs)))
-	if err != nil {
-		return nil, err
-	}
-	for i, colIdx := range colIdxs {
-		if !vals[i].IsToast() {
-			continue
-		}
-		resolved, err := DetoastValue(ctx, r, schema.cols[colIdx], vals[i], maxValueBytes)
 		if err != nil {
 			return nil, err
 		}

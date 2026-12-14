@@ -262,7 +262,7 @@ func (b *TableBulkLoader) Add(ctx context.Context, key int64, row []byte) error 
 	cellData := row
 	var ptrBuf [record.ToastPointerSize]byte
 	if len(row) > MaxInlineCellSize {
-		ptr, err := record.WriteToastWithLimit(ctx, b.base.rw, row, b.base.maxValBytes)
+		ptr, err := record.WriteToast(ctx, b.base.rw, row, b.base.maxValBytes)
 		if err != nil {
 			return b.base.fail(ctx, err)
 		}
@@ -415,17 +415,12 @@ func writeTableInteriorLevelPage(
 	return writeInteriorCellsFromSlices(w, keys, children)
 }
 
-// Abort rolls back all pages written by this bulk loader.
-func (b *TableBulkLoader) Abort() error {
+// Close rolls back the bulk load if Finish has not succeeded; otherwise it is a no-op.
+func (b *TableBulkLoader) Close() error {
 	if b == nil || b.base == nil {
 		return nil
 	}
 	return b.base.abort()
-}
-
-// Close rolls back the bulk load if Finish has not succeeded; otherwise it is a no-op.
-func (b *TableBulkLoader) Close() error {
-	return b.Abort()
 }
 
 // IndexBulkLoader builds an Index B+Tree bottom-up from strictly ascending entries.
@@ -509,7 +504,7 @@ func (b *IndexBulkLoader) Add(
 	cellInc := include
 	var ptrBuf [record.ToastPointerSize]byte
 	if len(include) > 0 && indexLeafCellHeaderSize+len(key)+len(include) > MaxInlineCellSize {
-		ptr, err := record.WriteToastWithLimit(ctx, b.base.rw, include, b.base.maxValBytes)
+		ptr, err := record.WriteToast(ctx, b.base.rw, include, b.base.maxValBytes)
 		if err != nil {
 			return b.base.fail(ctx, err)
 		}
@@ -676,15 +671,10 @@ func writeIndexInteriorLevelPage(
 	return writeIndexInteriorCellsFromSlices(w, seps, children)
 }
 
-// Abort rolls back all pages written by this bulk loader.
-func (b *IndexBulkLoader) Abort() error {
+// Close rolls back the bulk load if Finish has not succeeded; otherwise it is a no-op.
+func (b *IndexBulkLoader) Close() error {
 	if b == nil || b.base == nil {
 		return nil
 	}
 	return b.base.abort()
-}
-
-// Close rolls back the bulk load if Finish has not succeeded; otherwise it is a no-op.
-func (b *IndexBulkLoader) Close() error {
-	return b.Abort()
 }

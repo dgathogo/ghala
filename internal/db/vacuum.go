@@ -353,7 +353,7 @@ func (e *Engine) vacuumCopyTable(
 	abortTbl := true
 	defer func() {
 		if abortTbl {
-			_ = tblLoader.Abort()
+			_ = tblLoader.Close()
 		}
 	}()
 
@@ -387,8 +387,8 @@ func (e *Engine) vacuumCopyTable(
 			if derr != nil {
 				return derr
 			}
-			dstRow, _, derr = record.EncodeRowWithTOAST(
-				ctx, dstRW, recSchema, decoded, record.DefaultInlineTargetBytes,
+			dstRow, _, derr = record.EncodeRowWithTOASTTo(
+				ctx, dstRW, recSchema, decoded, record.DefaultInlineTargetBytes, nil,
 			)
 			if derr != nil {
 				return derr
@@ -460,7 +460,7 @@ func vacuumCopyIndex(
 	abort := true
 	defer func() {
 		if abort {
-			_ = loader.Abort()
+			_ = loader.Close()
 		}
 	}()
 

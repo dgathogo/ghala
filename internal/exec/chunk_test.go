@@ -70,7 +70,10 @@ func TestChunkVector_All12TypesAndNestedStruct(t *testing.T) {
 		record.StructValue([]record.Value{record.NullValue(), record.TextValue("partial")}),
 	}
 
-	chunk := exec.NewChunk(colTypes, 2)
+	chunk, err := exec.NewChunk(colTypes, 2, nil)
+	if err != nil {
+		t.Fatalf("NewChunk err: %v", err)
+	}
 	for _, r := range [][]record.Value{row0, row1, row2} {
 		if err := chunk.AppendRow(r); err != nil {
 			t.Fatalf("AppendRow err: %v", err)
@@ -136,16 +139,19 @@ func TestChunkVector_All12TypesAndNestedStruct(t *testing.T) {
 	if err := chunk.Cols[4].SetValue(0, record.BlobValue([]byte{0xAB, 0xCD})); err != nil {
 		t.Fatalf("SetValue blob err: %v", err)
 	}
-	vStandalone := exec.NewVector(exec.ColumnType{Type: record.TypeInt, Nullable: true}, 4)
+	vStandalone, err := exec.NewVector(exec.ColumnType{Type: record.TypeInt, Nullable: true}, 4, nil)
+	if err != nil {
+		t.Fatalf("NewVector err: %v", err)
+	}
 	if err := vStandalone.AppendNull(); err != nil {
 		t.Fatalf("AppendNull err: %v", err)
 	}
 	if !vStandalone.IsNull(0) {
 		t.Fatal("expected IsNull(0) == true after AppendNull")
 	}
-	vMem, err := exec.NewVectorWithMemory(exec.ColumnType{Type: record.TypeText}, 2, exec.NewMemoryAccount(128, nil))
+	vMem, err := exec.NewVector(exec.ColumnType{Type: record.TypeText}, 2, exec.NewMemoryAccount(128, nil))
 	if err != nil {
-		t.Fatalf("NewVectorWithMemory err: %v", err)
+		t.Fatalf("NewVector err: %v", err)
 	}
 	vMem.Close()
 	if err := chunk.CompactInto(nil); err == nil {
@@ -184,7 +190,13 @@ func TestChunkVector_All12TypesAndNestedStruct(t *testing.T) {
 	if err := chunk.SetSelection([]uint32{99}); !errors.Is(err, exec.ErrRowOutOfBounds) {
 		t.Fatalf("SetSelection OOB = %v, want ErrRowOutOfBounds", err)
 	}
-	compacted := chunk.Compact()
+	compacted, err := exec.NewChunk(colTypes, chunk.LogicalLen(), nil)
+	if err != nil {
+		t.Fatalf("NewChunk compacted err: %v", err)
+	}
+	if err := chunk.CompactInto(compacted); err != nil {
+		t.Fatalf("CompactInto err: %v", err)
+	}
 	if compacted.Len != 2 || compacted.HasSel {
 		t.Fatalf("compacted Len=%d HasSel=%v, want 2/false", compacted.Len, compacted.HasSel)
 	}
@@ -208,8 +220,14 @@ func TestChunk_ResetZeroAllocsAndCompactInto(t *testing.T) {
 		},
 	}
 
-	src := exec.NewChunk(colTypes, 16)
-	dst := exec.NewChunk(colTypes, 16)
+	src, err := exec.NewChunk(colTypes, 16, nil)
+	if err != nil {
+		t.Fatalf("NewChunk src err: %v", err)
+	}
+	dst, err := exec.NewChunk(colTypes, 16, nil)
+	if err != nil {
+		t.Fatalf("NewChunk dst err: %v", err)
+	}
 	row := []record.Value{
 		record.IntValue(10),
 		record.TextValue("abcdef"),
@@ -250,9 +268,9 @@ func TestChunk_WorkMemAccounting(t *testing.T) {
 	}
 	mem := exec.NewMemoryAccount(512, nil)
 
-	chunk, err := exec.NewChunkWithMemory(colTypes, 4, mem)
+	chunk, err := exec.NewChunk(colTypes, 4, mem)
 	if err != nil {
-		t.Fatalf("NewChunkWithMemory err: %v", err)
+		t.Fatalf("NewChunk err: %v", err)
 	}
 	if mem.Used() <= 0 || mem.Used() != chunk.EstimatedBytes() {
 		t.Fatalf("mem.Used()=%d chunk.EstimatedBytes()=%d", mem.Used(), chunk.EstimatedBytes())
@@ -292,9 +310,9 @@ func TestChunk_WorkMemAccounting(t *testing.T) {
 	}
 	structTypes := exec.ColumnTypesFromSchema(structSchema)
 	memStruct := exec.NewMemoryAccount(600, nil)
-	sc, err := exec.NewChunkWithMemory(structTypes, 2, memStruct)
+	sc, err := exec.NewChunk(structTypes, 2, memStruct)
 	if err != nil {
-		t.Fatalf("NewChunkWithMemory(struct) err: %v", err)
+		t.Fatalf("NewChunk(struct) err: %v", err)
 	}
 	bigStruct := record.StructValue([]record.Value{record.IntValue(7), record.TextValue(string(make([]byte, 1024)))})
 	if err := sc.AppendRow(
@@ -331,9 +349,9 @@ func mustSubSchema(t *testing.T) *record.Schema {
 
 func TestVector_ResetAppendNullNoLeak(t *testing.T) {
 	mem := exec.NewMemoryAccount(128, nil)
-	v, err := exec.NewVectorWithMemory(exec.ColumnType{Type: record.TypeInt, Nullable: true}, 4, mem)
+	v, err := exec.NewVector(exec.ColumnType{Type: record.TypeInt, Nullable: true}, 4, mem)
 	if err != nil {
-		t.Fatalf("NewVectorWithMemory err: %v", err)
+		t.Fatalf("NewVector err: %v", err)
 	}
 	defer v.Close()
 
@@ -391,7 +409,10 @@ func TestChunk_NestedStructRollbackAndLifecycle(t *testing.T) {
 		},
 	}
 
-	c := exec.NewChunk(outerTypes, 4)
+	c, err := exec.NewChunk(outerTypes, 4, nil)
+	if err != nil {
+		t.Fatalf("NewChunk outer err: %v", err)
+	}
 	row := []record.Value{
 		record.IntValue(1),
 		record.StructValue([]record.Value{
@@ -419,11 +440,14 @@ func TestChunk_NestedStructRollbackAndLifecycle(t *testing.T) {
 
 	// CompactInto OOM rollback and double Close safety.
 	mem := exec.NewMemoryAccount(180, nil)
-	dst, err := exec.NewChunkWithMemory([]exec.ColumnType{{Type: record.TypeInt}, {Type: record.TypeText}}, 2, mem)
+	dst, err := exec.NewChunk([]exec.ColumnType{{Type: record.TypeInt}, {Type: record.TypeText}}, 2, mem)
 	if err != nil {
-		t.Fatalf("NewChunkWithMemory err: %v", err)
+		t.Fatalf("NewChunk err: %v", err)
 	}
-	src := exec.NewChunk([]exec.ColumnType{{Type: record.TypeInt}, {Type: record.TypeText}}, 2)
+	src, err := exec.NewChunk([]exec.ColumnType{{Type: record.TypeInt}, {Type: record.TypeText}}, 2, nil)
+	if err != nil {
+		t.Fatalf("NewChunk src err: %v", err)
+	}
 	_ = src.AppendRow([]record.Value{record.IntValue(1), record.TextValue(string(make([]byte, 512)))})
 	if err := src.CompactInto(dst); !errors.Is(err, exec.ErrMemoryLimitExceeded) {
 		t.Fatalf("CompactInto OOM = %v, want ErrMemoryLimitExceeded", err)
@@ -439,9 +463,9 @@ func TestChunk_NestedStructRollbackAndLifecycle(t *testing.T) {
 
 	// Atomic setStructValue rollback on child memory failure.
 	memS := exec.NewMemoryAccount(260, nil)
-	sv, err := exec.NewVectorWithMemory(innerType, 2, memS)
+	sv, err := exec.NewVector(innerType, 2, memS)
 	if err != nil {
-		t.Fatalf("NewVectorWithMemory(struct) err: %v", err)
+		t.Fatalf("NewVector(struct) err: %v", err)
 	}
 	defer sv.Close()
 	orig := record.StructValue([]record.Value{record.IntValue(7), record.TextValue("ok")})

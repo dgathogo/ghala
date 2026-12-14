@@ -132,7 +132,7 @@ func TestVectorOps_HashAndCompareParityAllTypes(t *testing.T) {
 			{Type: record.TypeInt, Nullable: true},
 		}},
 	}
-	ch, err := NewChunkWithMemory(schema, 4, mem)
+	ch, err := NewChunk(schema, 4, mem)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,10 @@ func TestSortTopNHashAgg_UnboxedLowAllocAndWorkMemDensity(t *testing.T) {
 		{Name: "flag", Type: prql.TypeBool},
 	}
 
-	srcChunk := NewChunk(inCols, 600)
+	srcChunk, err := NewChunk(inCols, 600, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer srcChunk.Close()
 
 	tags := []string{"t0", "t1", "t2", "t3", "t4"}
@@ -265,17 +268,17 @@ func TestSortTopNHashAgg_UnboxedLowAllocAndWorkMemDensity(t *testing.T) {
 	srcNode := &testSliceSource{chunks: []*Chunk{srcChunk}, cols: inCols, prql: inPRQL}
 
 	// 1. Compact HashAggregate covering count, sum, average, min/max int/float/text, stddev, any/all, count_distinct, concat_array.
-	keyEval, err := NewExprEvaluatorWithSchema(&prql.ColumnRef{Name: "tag", Index: 1}, inCols, inPRQL)
+	keyEval, err := NewExprEvaluator(&prql.ColumnRef{Name: "tag", Index: 1}, inCols, inPRQL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	valRef := &prql.ColumnRef{Name: "val", Index: 3}
 	lblRef := &prql.ColumnRef{Name: "label", Index: 2}
 	flgRef := &prql.ColumnRef{Name: "flag", Index: 4}
-	valEval, _ := NewExprEvaluatorWithSchema(valRef, inCols, inPRQL)
-	lblEval, _ := NewExprEvaluatorWithSchema(lblRef, inCols, inPRQL)
-	flgEval, _ := NewExprEvaluatorWithSchema(flgRef, inCols, inPRQL)
-	idEval, _ := NewExprEvaluatorWithSchema(&prql.ColumnRef{Name: "id", Index: 0}, inCols, inPRQL)
+	valEval, _ := NewExprEvaluator(valRef, inCols, inPRQL)
+	lblEval, _ := NewExprEvaluator(lblRef, inCols, inPRQL)
+	flgEval, _ := NewExprEvaluator(flgRef, inCols, inPRQL)
+	idEval, _ := NewExprEvaluator(&prql.ColumnRef{Name: "id", Index: 0}, inCols, inPRQL)
 
 	mkSpec := func(k aggKind, ev *ExprEvaluator, t record.Type, null bool, fn string) compiledAggSpec {
 		return compiledAggSpec{
@@ -307,7 +310,7 @@ func TestSortTopNHashAgg_UnboxedLowAllocAndWorkMemDensity(t *testing.T) {
 	}
 	postEvals := make([]*ExprEvaluator, len(intermCols))
 	for i := range intermCols {
-		postEvals[i], err = NewExprEvaluatorWithSchema(&prql.ColumnRef{Index: i}, intermCols, intermPRQL)
+		postEvals[i], err = NewExprEvaluator(&prql.ColumnRef{Index: i}, intermCols, intermPRQL)
 		if err != nil {
 			t.Fatal(err)
 		}

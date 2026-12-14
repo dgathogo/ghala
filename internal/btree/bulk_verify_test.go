@@ -229,7 +229,7 @@ func TestTableBulkLoaderAndIndexBulkLoader(t *testing.T) {
 					beforeTotal, rw.Superblock().TotalPages, beforeFree, rw.Superblock().FreeListTotalPages)
 			}
 
-			// Unique index duplicate & Abort
+			// Unique index duplicate & Close
 			ib, err := NewIndexBulkLoader(ctx, rw, true)
 			if err != nil {
 				return err
@@ -251,7 +251,7 @@ func TestTableBulkLoaderAndIndexBulkLoader(t *testing.T) {
 				t.Fatalf("Finish after failed Add succeeded")
 			}
 
-			// Explicit Abort rolls back cleanly
+			// Explicit Close before Finish rolls back cleanly
 			ib2, err := NewIndexBulkLoader(ctx, rw, false)
 			if err != nil {
 				return err
@@ -259,11 +259,11 @@ func TestTableBulkLoaderAndIndexBulkLoader(t *testing.T) {
 			if err := ib2.Add(ctx, []byte("k"), false, 1, makeRowPayload(1, 3000)); err != nil {
 				return err
 			}
-			if err := ib2.Abort(); err != nil {
+			if err := ib2.Close(); err != nil {
 				return err
 			}
 			if rw.Superblock().TotalPages != beforeTotal || rw.Superblock().FreeListTotalPages != beforeFree {
-				t.Fatalf("Abort leaked pages")
+				t.Fatalf("Close leaked pages")
 			}
 
 			// WithBulkRoot on pre-created empty root

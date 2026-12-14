@@ -148,11 +148,11 @@ func TestSegmentCache_HitParityAndZeroReDecodeAllocs(t *testing.T) {
 
 		// Trigram intersection parity.
 		tris := []string{"cha", "han", "ann"}
-		wantTri, err := IntersectTrigrams(ctx, rtx, triID, tris, 25)
+		wantTri, err := IntersectTrigrams(ctx, rtx, triID, tris, TrigramOptions{Limit: 25})
 		if err != nil {
 			return fmt.Errorf("uncached IntersectTrigrams: %w", err)
 		}
-		gotTri, err := IntersectTrigramsWithOptions(ctx, rtx, triID, tris, TrigramOptions{
+		gotTri, err := IntersectTrigrams(ctx, rtx, triID, tris, TrigramOptions{
 			Limit: 25,
 			Cache: cache,
 		})
@@ -211,13 +211,13 @@ func TestSegmentCache_HitParityAndZeroReDecodeAllocs(t *testing.T) {
 	}
 
 	uncachedTriAllocs := testing.AllocsPerRun(5, func() {
-		keys, terr := IntersectTrigrams(ctx, rtx, triID, []string{"cha", "han", "ann"}, 25)
+		keys, terr := IntersectTrigrams(ctx, rtx, triID, []string{"cha", "han", "ann"}, TrigramOptions{Limit: 25})
 		if terr != nil || len(keys) == 0 {
 			t.Fatalf("uncached IntersectTrigrams failed: (%d, %v)", len(keys), terr)
 		}
 	})
 	triAllocs := testing.AllocsPerRun(25, func() {
-		keys, terr := IntersectTrigramsWithOptions(
+		keys, terr := IntersectTrigrams(
 			ctx,
 			rtx,
 			triID,
@@ -245,7 +245,7 @@ func TestSegmentCache_WriteTxNeverCachesOrReads(t *testing.T) {
 		if _, err := Search(ctx, rtx, wordsID, "jazz", SearchOptions{Cache: cache}); err != nil {
 			return err
 		}
-		_, err := IntersectTrigramsWithOptions(ctx, rtx, triID, []string{"jaz", "azz"}, TrigramOptions{Cache: cache})
+		_, err := IntersectTrigrams(ctx, rtx, triID, []string{"jaz", "azz"}, TrigramOptions{Cache: cache})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -275,7 +275,7 @@ func TestSegmentCache_WriteTxNeverCachesOrReads(t *testing.T) {
 		_ = wtx.Rollback()
 		t.Fatalf("WriteTx Search uncommitted = (%v, %v), want RowKey 999", hits, err)
 	}
-	tKeys, err := IntersectTrigramsWithOptions(
+	tKeys, err := IntersectTrigrams(
 		ctx,
 		wtx,
 		triID,
@@ -345,8 +345,6 @@ func TestSegmentCache_DropInvalidateEpochEvictionAndCorruption(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cache.InvalidateManifest(wordsID)
-	cache.InvalidateManifest(triID)
 	if err := p.View(ctx, func(rtx *pager.ReadTx) error {
 		newEpoch = rtx.Superblock().SchemaEpoch + 1
 		cache.InvalidateBeforeEpoch(newEpoch)
@@ -444,7 +442,7 @@ func TestSegmentCache_DropInvalidateEpochEvictionAndCorruption(t *testing.T) {
 					t.Errorf("concurrent Search(%s): %v", q, serr)
 					return
 				}
-				if _, terr := IntersectTrigramsWithOptions(
+				if _, terr := IntersectTrigrams(
 					ctx,
 					rtx,
 					triID2,

@@ -15,50 +15,8 @@ import (
 //  binary tree structure) and stored. Empty JSONB (null) is allowed and distinct
 //  from SQL NULL."
 
-func TestJSONB_Validate(t *testing.T) {
-	valid := []string{
-		"null",
-		"true",
-		"false",
-		"0",
-		"-42",
-		"3.14159",
-		`"hello world"`,
-		"[]",
-		"[1, 2, 3]",
-		"{}",
-		`{"a": 1, "b": "two"}`,
-		`{"nested": {"array": [null, false]}}`,
-	}
-
-	for _, s := range valid {
-		if err := Validate([]byte(s)); err != nil {
-			t.Errorf("Validate(%q) failed: %v", s, err)
-		}
-	}
-
-	invalid := []string{
-		"",
-		"   ",
-		"foo",
-		"{",
-		`{"a": 1,}`,
-		"[1, 2,]",
-		`"unterminated`,
-		"undefined",
-		`{"a": 1, "a": 2}`, // duplicate keys (strict RFC 7493)
-		"\"\xff\xfe\"",     // invalid UTF-8 (strict RFC 7493)
-	}
-
-	for _, s := range invalid {
-		if err := Validate([]byte(s)); !errors.Is(err, ErrInvalidJSON) {
-			t.Errorf("Validate(%q) expected ErrInvalidJSON, got %v", s, err)
-		}
-	}
-}
-
 // TestJSONB_EncodeRejectsInvalid ensures Encode's single-pass validation
-// rejects the same malformed inputs as Validate (no separate pre-parse).
+// rejects malformed JSON inputs.
 func TestJSONB_EncodeRejectsInvalid(t *testing.T) {
 	invalid := []string{
 		"",
@@ -106,8 +64,6 @@ func TestJSONB_EncodeRejectsInvalid(t *testing.T) {
 //
 //   - duplicate object keys have no single value to store;
 //   - invalid UTF-8 cannot be rendered back to JSON (ToJSON rejects it).
-//
-// Validate must agree with Encode on both.
 func TestJSONB_EncodeStrictInputs(t *testing.T) {
 	invalidUTF8 := append([]byte(`{"k":"`), 0xff, 0xfe)
 	invalidUTF8 = append(invalidUTF8, '"', '}')
@@ -125,9 +81,6 @@ func TestJSONB_EncodeStrictInputs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := Encode(tc.raw); !errors.Is(err, ErrInvalidJSON) {
 				t.Errorf("Encode(%q) expected ErrInvalidJSON, got %v", tc.raw, err)
-			}
-			if err := Validate(tc.raw); !errors.Is(err, ErrInvalidJSON) {
-				t.Errorf("Validate(%q) expected ErrInvalidJSON, got %v", tc.raw, err)
 			}
 		})
 	}
@@ -160,13 +113,11 @@ func TestJSONB_RoundTripPrimitives(t *testing.T) {
 			}
 
 			if tc.isJSONNull {
-				if !IsNull(bin) {
-					t.Errorf("expected IsNull to be true")
+				if len(bin) == 0 || Type(bin[0]) != TypeNull {
+					t.Errorf("expected TypeNull binary header")
 				}
-			} else {
-				if IsNull(bin) {
-					t.Errorf("expected IsNull to be false")
-				}
+			} else if len(bin) > 0 && Type(bin[0]) == TypeNull {
+				t.Errorf("expected non-null Type header")
 			}
 
 			out, err := ToJSON(bin)

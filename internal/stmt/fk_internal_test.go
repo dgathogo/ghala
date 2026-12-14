@@ -146,10 +146,10 @@ func TestOnDeleteSetNullTargetNotNullColumnRollback(t *testing.T) {
 		}
 
 		// Verify parent row 1 and child row 10 were rolled back intact!
-		if _, found, err := parentBT.Get(ctx, rw, 1); err != nil || !found {
+		if _, found, err := parentBT.GetInto(ctx, rw, 1, nil); err != nil || !found {
 			t.Fatalf("parent row 1 should remain after savepoint rollback (found=%v, err=%v)", found, err)
 		}
-		if _, found, err := childBT.Get(ctx, rw, 10); err != nil || !found {
+		if _, found, err := childBT.GetInto(ctx, rw, 10, nil); err != nil || !found {
 			t.Fatalf("child row 10 should remain after savepoint rollback (found=%v, err=%v)", found, err)
 		}
 		return nil

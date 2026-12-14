@@ -330,7 +330,7 @@ func (idx Index) Insert(
 
 	return withInternalSavepoint(ctx, rw, func() error {
 		var ptrBuf [record.ToastPointerSize]byte
-		ptr, err := record.WriteToastWithLimit(ctx, rw, include, effectiveMax)
+		ptr, err := record.WriteToast(ctx, rw, include, effectiveMax)
 		if err != nil {
 			return err
 		}

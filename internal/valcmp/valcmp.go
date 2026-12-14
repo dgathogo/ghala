@@ -138,12 +138,7 @@ const (
 
 // Compare3VL compares a and b under 3VL semantics using canonical PostgreSQL NaN
 // ordering (NaN == NaN > +Inf), -0.0 == +0.0, and 2^53-exact int64/float64 comparison.
-func Compare3VL(a, b record.Value) (TriBool, int, error) {
-	return Compare3VLWithOptions(a, b, CompareOptions{})
-}
-
-// Compare3VLWithOptions compares a and b under 3VL semantics with enum ID validation.
-func Compare3VLWithOptions(a, b record.Value, opts CompareOptions) (TriBool, int, error) {
+func Compare3VL(a, b record.Value, opts CompareOptions) (TriBool, int, error) {
 	if a.IsToast() || b.IsToast() {
 		return TriUnknown, 0, fmt.Errorf(
 			"%w: TOAST value must be detoasted before comparison",
@@ -202,12 +197,7 @@ func compareNonNull3VL(a, b record.Value, leftEnumID, rightEnumID int) (TriBool,
 
 // Equal3VL evaluates 3VL equality between a and b, applying SQL AND-chain
 // semantics across struct fields so (NULL, 1) == (NULL, 2) evaluates to TriFalse.
-func Equal3VL(a, b record.Value) (TriBool, error) {
-	return Equal3VLWithOptions(a, b, CompareOptions{})
-}
-
-// Equal3VLWithOptions evaluates 3VL equality between a and b with enum ID validation.
-func Equal3VLWithOptions(a, b record.Value, opts CompareOptions) (TriBool, error) {
+func Equal3VL(a, b record.Value, opts CompareOptions) (TriBool, error) {
 	if a.IsToast() || b.IsToast() {
 		return TriUnknown, fmt.Errorf("%w: TOAST value must be detoasted before comparison", record.ErrInvalidArgument)
 	}

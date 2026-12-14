@@ -206,12 +206,10 @@ func TestLookupVirtualTable_AllNineTablesAndSchemaProvider(t *testing.T) {
 		},
 	}
 
-	all := VirtualTables()
-	if len(all) != len(expected) {
-		t.Fatalf("VirtualTables() count = %d, want %d", len(all), len(expected))
-	}
-
 	cat := NewEmptyCatalog(0, 0)
+	if len(virtualTables) != len(expected) {
+		t.Fatalf("virtualTables count = %d, want %d", len(virtualTables), len(expected))
+	}
 	for name, wantCols := range expected {
 		vt, ok := LookupVirtualTable(name)
 		if !ok || vt == nil {
@@ -501,8 +499,15 @@ func TestPersistAndDependencyOrderedReload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginWrite 2: %v", err)
 	}
-	if err := mgr.PersistSequenceWatermark(ctx, tx2, "orgs", 77); err != nil {
-		t.Fatalf("PersistSequenceWatermark: %v", err)
+	w2, err := mgr.BeginWrite(ctx, tx2)
+	if err != nil {
+		t.Fatalf("BeginWrite cat 2: %v", err)
+	}
+	if err := w2.ObserveExplicitVal(ctx, "orgs", 77); err != nil {
+		t.Fatalf("ObserveExplicitVal(orgs): %v", err)
+	}
+	if err := w2.FlushSequences(ctx); err != nil {
+		t.Fatalf("FlushSequences: %v", err)
 	}
 	if err := tx2.Commit(ctx); err != nil {
 		t.Fatalf("Commit 2: %v", err)
@@ -1201,7 +1206,7 @@ func TestCorruptAndValidationBranches(t *testing.T) {
 	}
 }
 
-func TestPersistSequenceWatermark_IntraWriteTxAndMVCCIsolation_Race(t *testing.T) {
+func TestSequenceMVCCIsolation_Race(t *testing.T) {
 	ctx := t.Context()
 	fsys := vfs.NewMemFS()
 	p := openMemPager(t, fsys, "seq_mvcc.db", false)
@@ -1283,11 +1288,18 @@ func TestPersistSequenceWatermark_IntraWriteTxAndMVCCIsolation_Race(t *testing.T
 	if err != nil {
 		t.Fatalf("BeginWrite 1: %v", err)
 	}
-	if err := mgr.PersistSequenceWatermark(ctx, tx1, "seq_a", 11); err != nil {
-		t.Fatalf("PersistSequenceWatermark seq_a: %v", err)
+	w1, err := mgr.BeginWrite(ctx, tx1)
+	if err != nil {
+		t.Fatalf("mgr.BeginWrite 1: %v", err)
 	}
-	if err := mgr.PersistSequenceWatermark(ctx, tx1, "seq_b", 22); err != nil {
-		t.Fatalf("PersistSequenceWatermark seq_b: %v", err)
+	if err := w1.ObserveExplicitVal(ctx, "seq_a", 11); err != nil {
+		t.Fatalf("ObserveExplicitVal seq_a: %v", err)
+	}
+	if err := w1.ObserveExplicitVal(ctx, "seq_b", 22); err != nil {
+		t.Fatalf("ObserveExplicitVal seq_b: %v", err)
+	}
+	if err := w1.FlushSequences(ctx); err != nil {
+		t.Fatalf("FlushSequences 1: %v", err)
 	}
 	// Read-your-own-writes inside the uncommitted WriteTx.
 	if v, ok, err := ReadSequenceWatermark(ctx, tx1, "seq_a"); err != nil || !ok || v != 11 {
@@ -1394,12 +1406,23 @@ func TestPersistSequenceWatermark_IntraWriteTxAndMVCCIsolation_Race(t *testing.T
 				errCh <- err
 				return
 			}
-			if err := mgr.PersistSequenceWatermark(ctx, wtx, "seq_a", step); err != nil {
+			wc, err := mgr.BeginWrite(ctx, wtx)
+			if err != nil {
 				_ = wtx.Rollback()
 				errCh <- err
 				return
 			}
-			if err := mgr.PersistSequenceWatermark(ctx, wtx, "seq_b", step*2); err != nil {
+			if err := wc.ObserveExplicitVal(ctx, "seq_a", step); err != nil {
+				_ = wtx.Rollback()
+				errCh <- err
+				return
+			}
+			if err := wc.ObserveExplicitVal(ctx, "seq_b", step*2); err != nil {
+				_ = wtx.Rollback()
+				errCh <- err
+				return
+			}
+			if err := wc.FlushSequences(ctx); err != nil {
 				_ = wtx.Rollback()
 				errCh <- err
 				return

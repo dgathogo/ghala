@@ -2,7 +2,6 @@ package record
 
 import (
 	"bytes"
-	"cmp"
 	"math"
 	"strings"
 	"testing"
@@ -146,23 +145,20 @@ func FuzzKeyEncodeOrder(f *testing.F) {
 		if err != nil || len(d1) != len(spec) {
 			t.Fatalf("DecodeKey(k1) = (%v, %v), len=%d", d1, err, len(k1))
 		}
-		cmpTuple, err := CompareKeyTuples(spec, v1, v2)
-		if err != nil {
-			t.Fatalf("CompareKeyTuples: %v", err)
+		var cmpTuple int
+		for idx, colSpec := range spec {
+			c, cerr := CompareKeyValue(colSpec, v1[idx], v2[idx])
+			if cerr != nil {
+				t.Fatalf("CompareKeyValue[%d]: %v", idx, cerr)
+			}
+			if c != 0 {
+				cmpTuple = c
+				break
+			}
 		}
 		cmpBytes := bytes.Compare(k1, k2)
 		if (cmpTuple < 0 && cmpBytes >= 0) || (cmpTuple > 0 && cmpBytes <= 0) || (cmpTuple == 0 && cmpBytes != 0) {
 			t.Fatalf("key order mismatch: tupleCmp=%d bytesCmp=%d v1=%v v2=%v", cmpTuple, cmpBytes, v1, v2)
-		}
-
-		rk1 := AppendRowKey(nil, i1)
-		rk2 := AppendRowKey(nil, i2)
-		gotRK, err := DecodeRowKey(rk1)
-		if err != nil || gotRK != i1 {
-			t.Fatalf("AppendRowKey/DecodeRowKey mismatch: got (%d, %v), want %d", gotRK, err, i1)
-		}
-		if cmp.Compare(i1, i2) != bytes.Compare(rk1, rk2) {
-			t.Fatalf("RowKey order mismatch for %d vs %d", i1, i2)
 		}
 	})
 }

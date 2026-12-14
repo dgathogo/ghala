@@ -45,8 +45,8 @@ func TestBTreeVerificationCacheAndInvalidation(t *testing.T) {
 	// First read verifies clean root interior and leaf pages and caches their tags.
 	var tblLeafID, idxLeafID page.ID
 	if err := p.View(ctx, func(tx *pager.ReadTx) error {
-		if _, ok, err := tbl.Get(ctx, tx, 200); err != nil || !ok {
-			t.Fatalf("Table.Get(200) = (%v, %v)", ok, err)
+		if _, ok, err := tbl.GetInto(ctx, tx, 200, nil); err != nil || !ok {
+			t.Fatalf("Table.GetInto(200) = (%v, %v)", ok, err)
 		}
 		if _, _, ok, err := idx.LookupUnique(ctx, tx, []byte("idx-00200")); err != nil || !ok {
 			t.Fatalf("Index.LookupUnique = (%v, %v)", ok, err)
@@ -130,8 +130,8 @@ func TestBTreeVerificationCacheAndInvalidation(t *testing.T) {
 			_ = p.View(ctx, func(tx *pager.ReadTx) error {
 				for i := range 100 {
 					k := int64(((seed*100 + i) % 400) + 1)
-					if _, ok, err := tbl.Get(ctx, tx, k); err != nil || !ok {
-						t.Errorf("concurrent Get(%d): ok=%v err=%v", k, ok, err)
+					if _, ok, err := tbl.GetInto(ctx, tx, k, nil); err != nil || !ok {
+						t.Errorf("concurrent GetInto(%d): ok=%v err=%v", k, ok, err)
 						return nil
 					}
 					ik := fmt.Appendf(nil, "idx-%05d", k)
@@ -164,9 +164,9 @@ func TestBTreeVerificationCacheAndInvalidation(t *testing.T) {
 	}
 
 	if err := p.View(ctx, func(tx *pager.ReadTx) error {
-		_, _, err := tbl.Get(ctx, tx, 200)
+		_, _, err := tbl.GetInto(ctx, tx, 200, nil)
 		if !errors.Is(err, ErrCorruptTree) {
-			t.Fatalf("Table.Get after raw leaf corruption = %v, want ErrCorruptTree", err)
+			t.Fatalf("Table.GetInto after raw leaf corruption = %v, want ErrCorruptTree", err)
 		}
 		return nil
 	}); err != nil {
@@ -256,9 +256,9 @@ func TestBTreeColdReloadCatchesUnsortedLeaf(t *testing.T) {
 	if err := p2.View(ctx, func(tx *pager.ReadTx) error {
 		// Probe key 20 (right end) — full leaf validation on cold load must catch
 		// unsorted keys at slots 0..1 even though binary search probes higher slots.
-		_, _, err := tbl.Get(ctx, tx, 20)
+		_, _, err := tbl.GetInto(ctx, tx, 20, nil)
 		if !errors.Is(err, ErrCorruptTree) {
-			t.Fatalf("cold Table.Get(20) = %v, want ErrCorruptTree", err)
+			t.Fatalf("cold Table.GetInto(20) = %v, want ErrCorruptTree", err)
 		}
 		return nil
 	}); err != nil {

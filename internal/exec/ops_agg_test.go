@@ -659,7 +659,7 @@ func TestExecAggregate_SumOverflowAndMinMaxMultiBatchTypes(t *testing.T) {
 			if i%2 == 0 {
 				enumVal = 2
 			}
-			rb, _, err := record.EncodeRowWithTOAST(ctx, rw, tDef.RecordSchema(), []record.Value{
+			rb, _, err := record.EncodeRowWithTOASTTo(ctx, rw, tDef.RecordSchema(), []record.Value{
 				record.IntValue(int64(i)),
 				record.TextValue(txt),
 				record.BlobValue(blob),
@@ -669,7 +669,7 @@ func TestExecAggregate_SumOverflowAndMinMaxMultiBatchTypes(t *testing.T) {
 				record.UUIDValue(u),
 				record.EnumValue(enumVal),
 				record.BoolValue(i%3 == 0),
-			}, record.DefaultInlineTargetBytes)
+			}, record.DefaultInlineTargetBytes, nil)
 			if err != nil {
 				return err
 			}

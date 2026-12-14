@@ -91,7 +91,7 @@ func searchWithStats(
 	if mode == "" {
 		mode = fts.ModeForgiving
 	}
-	parsed, err := fts.ParseQueryWithOptions(query, fts.ParseOptions{
+	parsed, err := fts.ParseQuery(query, fts.ParseOptions{
 		Mode:           mode,
 		Tokenizer:      m.Tokenizer,
 		AllowedColumns: opts.ColumnNames,
@@ -146,43 +146,20 @@ func searchWithStats(
 	return hits, stats, nil
 }
 
-// IntersectTrigrams returns sorted ascending live RowKeys containing every mandatory trigram
-// across all active segments of a trigram index, capped at limit when limit > 0.
-// When trigrams is empty, it returns (nil, nil).
-func IntersectTrigrams(
-	ctx context.Context,
-	r pager.PageReader,
-	manifestID page.ID,
-	trigrams []string,
-	limit int,
-) ([]int64, error) {
-	return IntersectTrigramsWithOptions(ctx, r, manifestID, trigrams, TrigramOptions{Limit: limit})
-}
-
-// IntersectTrigramsWithOptions returns sorted ascending live RowKeys containing every mandatory
+// IntersectTrigrams returns sorted ascending live RowKeys containing every mandatory
 // trigram across all active segments of a trigram index.
-func IntersectTrigramsWithOptions(
+func IntersectTrigrams(
 	ctx context.Context,
 	r pager.PageReader,
 	manifestID page.ID,
 	trigrams []string,
 	opts TrigramOptions,
 ) ([]int64, error) {
-	keys, _, err := intersectTrigramsWithStatsOpts(ctx, r, manifestID, trigrams, opts)
+	keys, _, err := intersectTrigramsWithStats(ctx, r, manifestID, trigrams, opts)
 	return keys, err
 }
 
 func intersectTrigramsWithStats(
-	ctx context.Context,
-	r pager.PageReader,
-	manifestID page.ID,
-	trigrams []string,
-	limit int,
-) ([]int64, searchStats, error) {
-	return intersectTrigramsWithStatsOpts(ctx, r, manifestID, trigrams, TrigramOptions{Limit: limit})
-}
-
-func intersectTrigramsWithStatsOpts(
 	ctx context.Context,
 	r pager.PageReader,
 	manifestID page.ID,

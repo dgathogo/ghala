@@ -166,11 +166,6 @@ func FlushSegment(
 	})
 }
 
-// AddTombstones appends a tombstone-only segment for live rowKeys and updates manifest stats.
-func AddTombstones(ctx context.Context, rw pager.PageReadWriter, manifestID page.ID, rowKeys []int64) error {
-	return FlushSegment(ctx, rw, manifestID, nil, rowKeys)
-}
-
 // MaybeCompact runs dead-ratio or tiered compaction when triggered and returns true if compaction ran.
 func MaybeCompact(ctx context.Context, rw pager.PageReadWriter, manifestID page.ID) (bool, error) {
 	payloadLen, err := validateReader(ctx, rw, manifestID)
@@ -215,29 +210,6 @@ func MaybeCompact(ctx context.Context, rw pager.PageReadWriter, manifestID page.
 		return false, err
 	}
 	return true, nil
-}
-
-// CompactAll merges all active segments into at most one clean segment with zero tombstones.
-func CompactAll(ctx context.Context, rw pager.PageReadWriter, manifestID page.ID) error {
-	payloadLen, err := validateReader(ctx, rw, manifestID)
-	if err != nil {
-		return err
-	}
-	m, contIDs, err := loadManifest(ctx, rw, manifestID, payloadLen)
-	if err != nil {
-		return err
-	}
-	if len(m.Segments) == 0 {
-		return nil
-	}
-	if len(m.Segments) == 1 && m.Segments[0].TombstoneCount == 0 {
-		return nil
-	}
-	targetTier := maxTier(m.Segments)
-	if len(m.Segments) > 1 && targetTier < math.MaxUint8 {
-		targetTier++
-	}
-	return compactRange(ctx, rw, manifestID, m, contIDs, 0, len(m.Segments)-1, targetTier, payloadLen)
 }
 
 // Drop frees all manifest and segment pages belonging to the FTS index inside an internal savepoint.

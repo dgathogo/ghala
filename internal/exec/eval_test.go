@@ -243,7 +243,7 @@ func TestEvalScalar_LiteralsAndAllExprVariants(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := exec.EvalScalar(tc.expr, tc.row, tc.prm)
+			got, err := exec.EvalScalar(tc.expr, &exec.EvalContext{Row: tc.row, Params: tc.prm})
 			if err != nil {
 				t.Fatalf("EvalScalar err: %v", err)
 			}
@@ -261,7 +261,7 @@ func TestEvalScalar_ExcludedRef(t *testing.T) {
 		},
 	}
 	expr := &prql.ExcludedRef{Index: 1, Path: []int{1}, Type: prql.TypeText}
-	got, err := exec.EvalScalar(expr, row, nil)
+	got, err := exec.EvalScalar(expr, &exec.EvalContext{Row: row})
 	if err != nil {
 		t.Fatalf("EvalScalar ExcludedRef err: %v", err)
 	}
@@ -317,7 +317,7 @@ func TestEvalScalar_OperatorsAnd3VL(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.query, func(t *testing.T) {
 			expr := compilePipelineExpr(t, cols, tc.query)
-			got, err := exec.EvalScalar(expr, row, nil)
+			got, err := exec.EvalScalar(expr, &exec.EvalContext{Row: row})
 			if err != nil {
 				t.Fatalf("EvalScalar(%q) err: %v", tc.query, err)
 			}
@@ -331,7 +331,7 @@ func TestEvalScalar_OperatorsAnd3VL(t *testing.T) {
 		Expr: &prql.Literal{Type: prql.TypeInt, Value: int64(7)},
 		Type: prql.TypeInt,
 	}
-	got, err := exec.EvalScalar(plusExpr, nil, nil)
+	got, err := exec.EvalScalar(plusExpr, nil)
 	if err != nil {
 		t.Fatalf("unary + err: %v", err)
 	}
@@ -348,7 +348,7 @@ func TestEvalScalar_ExactMixedComparisonAndOverflowGuards(t *testing.T) {
 		Right: &prql.Literal{Type: prql.TypeFloat, Value: bigFlt},
 		Type:  prql.TypeBool,
 	}
-	got, err := exec.EvalScalar(cmpExpr, nil, nil)
+	got, err := exec.EvalScalar(cmpExpr, nil)
 	if err != nil {
 		t.Fatalf("2^53+1 == 2^53.0 err: %v", err)
 	}
@@ -360,7 +360,7 @@ func TestEvalScalar_ExactMixedComparisonAndOverflowGuards(t *testing.T) {
 		Right: &prql.Literal{Type: prql.TypeFloat, Value: bigFlt},
 		Type:  prql.TypeBool,
 	}
-	got, err = exec.EvalScalar(gtExpr, nil, nil)
+	got, err = exec.EvalScalar(gtExpr, nil)
 	if err != nil {
 		t.Fatalf("2^53+1 > 2^53.0 err: %v", err)
 	}
@@ -373,7 +373,7 @@ func TestEvalScalar_ExactMixedComparisonAndOverflowGuards(t *testing.T) {
 		Right: &prql.Literal{Type: prql.TypeFloat, Value: 0.0},
 		Type:  prql.TypeBool,
 	}
-	got, err = exec.EvalScalar(negZeroEq, nil, nil)
+	got, err = exec.EvalScalar(negZeroEq, nil)
 	if err != nil {
 		t.Fatalf("-0.0 == +0.0 err: %v", err)
 	}
@@ -385,7 +385,7 @@ func TestEvalScalar_ExactMixedComparisonAndOverflowGuards(t *testing.T) {
 		Right: &prql.Literal{Type: prql.TypeFloat, Value: math.NaN()},
 		Type:  prql.TypeBool,
 	}
-	got, err = exec.EvalScalar(nanEq, nil, nil)
+	got, err = exec.EvalScalar(nanEq, nil)
 	if err != nil {
 		t.Fatalf("NaN == NaN err: %v", err)
 	}
@@ -468,7 +468,7 @@ func TestEvalScalar_ExactMixedComparisonAndOverflowGuards(t *testing.T) {
 	}
 	for _, tc := range errCases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := exec.EvalScalar(tc.expr, nil, nil); !errors.Is(err, tc.want) {
+			if _, err := exec.EvalScalar(tc.expr, nil); !errors.Is(err, tc.want) {
 				t.Fatalf("got err=%v, want %v", err, tc.want)
 			}
 		})
@@ -571,9 +571,9 @@ func TestEvalScalar_AllStdlibFunctions(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.query, func(t *testing.T) {
 			expr := compilePipelineExpr(t, cols, tc.query)
-			got, err := exec.EvalScalarWithContext(expr, ectx)
+			got, err := exec.EvalScalar(expr, ectx)
 			if err != nil {
-				t.Fatalf("EvalScalarWithContext(%q) err: %v", tc.query, err)
+				t.Fatalf("EvalScalar(%q) err: %v", tc.query, err)
 			}
 			assertScalarValueEqual(t, got, tc.want)
 		})
@@ -597,7 +597,7 @@ func TestEvalScalar_StdIn3VLAndStdAsCastsAndDirectCalls(t *testing.T) {
 			{Value: &prql.Literal{Type: prql.TypeInt, Value: int64(2)}},
 		},
 	}
-	got, err := exec.EvalScalar(inTrue, nil, nil)
+	got, err := exec.EvalScalar(inTrue, nil)
 	if err != nil {
 		t.Fatalf("inTrue err: %v", err)
 	}
@@ -618,7 +618,7 @@ func TestEvalScalar_StdIn3VLAndStdAsCastsAndDirectCalls(t *testing.T) {
 			{Value: &prql.Literal{Type: prql.TypeInt, Value: int64(1)}},
 		},
 	}
-	got, err = exec.EvalScalar(inNull, nil, nil)
+	got, err = exec.EvalScalar(inNull, nil)
 	if err != nil {
 		t.Fatalf("inNull err: %v", err)
 	}
@@ -632,7 +632,7 @@ func TestEvalScalar_StdIn3VLAndStdAsCastsAndDirectCalls(t *testing.T) {
 			{Value: &prql.Literal{Type: prql.TypeNull}},
 		},
 	}
-	got, err = exec.EvalScalar(inEmpty, nil, nil)
+	got, err = exec.EvalScalar(inEmpty, nil)
 	if err != nil {
 		t.Fatalf("inEmpty err: %v", err)
 	}
@@ -664,7 +664,7 @@ func TestEvalScalar_StdIn3VLAndStdAsCastsAndDirectCalls(t *testing.T) {
 					{Value: tc.val},
 				},
 			}
-			got, err := exec.EvalScalar(call, nil, nil)
+			got, err := exec.EvalScalar(call, nil)
 			if err != nil {
 				t.Fatalf("std.as %s err: %v", tc.name, err)
 			}
@@ -680,7 +680,7 @@ func TestEvalScalar_StdIn3VLAndStdAsCastsAndDirectCalls(t *testing.T) {
 			{Value: &prql.Literal{Type: prql.TypeFloat, Value: 1e30}},
 		},
 	}
-	if _, err := exec.EvalScalar(overflowCast, nil, nil); err == nil {
+	if _, err := exec.EvalScalar(overflowCast, nil); err == nil {
 		t.Fatal("expected overflow error casting 1e30 to int")
 	}
 
@@ -705,7 +705,7 @@ func TestEvalScalar_StdIn3VLAndStdAsCastsAndDirectCalls(t *testing.T) {
 		for i, a := range fn.args {
 			args[i] = prql.CallArg{Value: a}
 		}
-		got, err := exec.EvalScalar(&prql.Call{Func: fn.name, Args: args}, nil, nil)
+		got, err := exec.EvalScalar(&prql.Call{Func: fn.name, Args: args}, nil)
 		if err != nil {
 			t.Fatalf("%s err: %v", fn.name, err)
 		}
@@ -722,7 +722,7 @@ func TestEvalBatchAndFilter_SelectionMaskingAndZeroDivSafety(t *testing.T) {
 		{Name: "x", Type: prql.TypeInt},
 		{Name: "s", Type: prql.TypeText},
 	}
-	chunk := exec.NewChunk(colTypes, 4)
+	chunk := mustNewChunk(t, colTypes, 4)
 	defer chunk.Close()
 
 	// Row 0: x = 0 (must NOT divide by zero when masked out!)
@@ -736,11 +736,11 @@ func TestEvalBatchAndFilter_SelectionMaskingAndZeroDivSafety(t *testing.T) {
 
 	// 1. EvalFilter with short-circuiting predicate: x != 0 && (10 / x > 2)
 	pred := compilePipelineExpr(t, cols, `from t | filter (x != 0 && (10 / x > 2))`)
-	filterEval, err := exec.NewExprEvaluator(pred, colTypes)
+	filterEval, err := exec.NewExprEvaluator(pred, colTypes, nil)
 	if err != nil {
 		t.Fatalf("NewExprEvaluator(pred) err: %v", err)
 	}
-	sel, err := filterEval.EvalFilter(context.Background(), chunk, nil)
+	sel, err := filterEval.EvalFilter(context.Background(), chunk, nil, nil)
 	if err != nil {
 		t.Fatalf("EvalFilter err: %v", err)
 	}
@@ -754,12 +754,12 @@ func TestEvalBatchAndFilter_SelectionMaskingAndZeroDivSafety(t *testing.T) {
 		t.Fatalf("SetSelection err: %v", err)
 	}
 	divExpr := compilePipelineExpr(t, cols, `from t | derive { y = 10 // x }`)
-	batchEval, err := exec.NewExprEvaluator(divExpr, colTypes)
+	batchEval, err := exec.NewExprEvaluator(divExpr, colTypes, nil)
 	if err != nil {
 		t.Fatalf("NewExprEvaluator(div) err: %v", err)
 	}
 	mem := exec.NewMemoryAccount(1<<20, nil)
-	outVec, err := batchEval.EvalBatch(context.Background(), chunk, mem)
+	outVec, err := batchEval.EvalBatch(context.Background(), chunk, mem, nil)
 	if err != nil {
 		t.Fatalf("EvalBatch with masked row 0 err: %v", err)
 	}
@@ -772,9 +772,9 @@ func TestEvalBatchAndFilter_SelectionMaskingAndZeroDivSafety(t *testing.T) {
 	assertScalarValueEqual(t, outVec.GetValue(2), record.IntValue(2))
 
 	// Zero-row and all-NULL batches
-	emptyChunk := exec.NewChunk(colTypes, 0)
+	emptyChunk := mustNewChunk(t, colTypes, 0)
 	defer emptyChunk.Close()
-	emptyVec, err := batchEval.EvalBatch(context.Background(), emptyChunk, mem)
+	emptyVec, err := batchEval.EvalBatch(context.Background(), emptyChunk, mem, nil)
 	if err != nil {
 		t.Fatalf("EvalBatch empty chunk err: %v", err)
 	}
@@ -784,7 +784,7 @@ func TestEvalBatchAndFilter_SelectionMaskingAndZeroDivSafety(t *testing.T) {
 func TestEvalBatch_MemoryCapAndCleanupOnError(t *testing.T) {
 	colTypes := []exec.ColumnType{{Type: record.TypeText, Nullable: true}}
 	cols := []prql.Column{{Name: "s", Type: prql.TypeText}}
-	chunk := exec.NewChunk(colTypes, 8)
+	chunk := mustNewChunk(t, colTypes, 8)
 	defer chunk.Close()
 	longStr := strings.Repeat("a", 256)
 	for range 8 {
@@ -792,12 +792,20 @@ func TestEvalBatch_MemoryCapAndCleanupOnError(t *testing.T) {
 	}
 
 	expr := compilePipelineExpr(t, cols, `from t | derive { out = f"{s}-{s}" }`)
-	ev, err := exec.NewExprEvaluator(expr, colTypes)
+	ev, err := exec.NewExprEvaluator(expr, colTypes, nil)
 	if err != nil {
 		t.Fatalf("NewExprEvaluator err: %v", err)
 	}
 	tightMem := exec.NewMemoryAccount(512, nil)
-	if vec, err := ev.EvalBatch(context.Background(), chunk, tightMem); !errors.Is(err, exec.ErrMemoryLimitExceeded) {
+	if vec, err := ev.EvalBatch(
+		context.Background(),
+		chunk,
+		tightMem,
+		nil,
+	); !errors.Is(
+		err,
+		exec.ErrMemoryLimitExceeded,
+	) {
 		if vec != nil {
 			vec.Close()
 		}
@@ -816,7 +824,7 @@ func TestEval_SafetyRegexDepthAndConstantFolder(t *testing.T) {
 		Right: &prql.Literal{Type: prql.TypeText, Value: "["},
 		Type:  prql.TypeBool,
 	}
-	if _, err := exec.EvalScalar(badRegex, nil, nil); !errors.Is(err, exec.ErrInvalidArgument) {
+	if _, err := exec.EvalScalar(badRegex, nil); !errors.Is(err, exec.ErrInvalidArgument) {
 		t.Fatalf("invalid regex err = %v, want ErrInvalidArgument", err)
 	}
 
@@ -827,7 +835,7 @@ func TestEval_SafetyRegexDepthAndConstantFolder(t *testing.T) {
 		Right: &prql.Literal{Type: prql.TypeText, Value: strings.Repeat("a", exec.MaxRegexPatternBytes+1)},
 		Type:  prql.TypeBool,
 	}
-	if _, err := exec.EvalScalar(hugeRegex, nil, nil); !errors.Is(err, exec.ErrInvalidArgument) {
+	if _, err := exec.EvalScalar(hugeRegex, nil); !errors.Is(err, exec.ErrInvalidArgument) {
 		t.Fatalf("huge regex err = %v, want ErrInvalidArgument", err)
 	}
 
@@ -836,10 +844,10 @@ func TestEval_SafetyRegexDepthAndConstantFolder(t *testing.T) {
 	for range exec.MaxEvalDepth + 5 {
 		deep = &prql.Unary{Op: token.TokenPlus, Expr: deep, Type: prql.TypeInt}
 	}
-	if _, err := exec.EvalScalar(deep, nil, nil); !errors.Is(err, exec.ErrEvalDepth) {
+	if _, err := exec.EvalScalar(deep, nil); !errors.Is(err, exec.ErrEvalDepth) {
 		t.Fatalf("deep EvalScalar err = %v, want ErrEvalDepth", err)
 	}
-	if _, err := exec.NewExprEvaluator(deep, nil); !errors.Is(err, exec.ErrEvalDepth) {
+	if _, err := exec.NewExprEvaluator(deep, nil, nil); !errors.Is(err, exec.ErrEvalDepth) {
 		t.Fatalf("deep NewExprEvaluator err = %v, want ErrEvalDepth", err)
 	}
 
@@ -863,10 +871,10 @@ func TestEval_SafetyRegexDepthAndConstantFolder(t *testing.T) {
 		if _, ok, err := exec.FoldConstant(nonConst); ok || err != nil {
 			t.Fatalf("FoldConstant(%T) = (%v, %v), want (false, nil)", nonConst, ok, err)
 		}
-		if _, err := exec.EvalScalar(nonConst, nil, nil); err == nil {
+		if _, err := exec.EvalScalar(nonConst, nil); err == nil {
 			// Note: date.now with row == nil works for DEFAULT evaluation, while col/param must error!
 			if _, isCall := nonConst.(*prql.Call); !isCall {
-				t.Fatalf("EvalScalar(%T, nil, nil) expected error", nonConst)
+				t.Fatalf("EvalScalar(%T, nil) expected error", nonConst)
 			}
 		}
 	}
@@ -882,7 +890,7 @@ func TestExprEvaluator_ConcurrentReuseRace(t *testing.T) {
 		{Name: "pat", Type: prql.TypeText},
 	}
 	expr := compilePipelineExpr(t, cols, `from t | filter (id > 0 && pat ~= "^item-[0-9]+$")`)
-	ev, err := exec.NewExprEvaluator(expr, colTypes)
+	ev, err := exec.NewExprEvaluator(expr, colTypes, nil)
 	if err != nil {
 		t.Fatalf("NewExprEvaluator err: %v", err)
 	}
@@ -892,11 +900,11 @@ func TestExprEvaluator_ConcurrentReuseRace(t *testing.T) {
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()
-			chunk := exec.NewChunk(colTypes, 4)
+			chunk := mustNewChunk(t, colTypes, 4)
 			defer chunk.Close()
 			_ = chunk.AppendRow([]record.Value{record.IntValue(int64(id + 1)), record.TextValue("item-123")})
 			_ = chunk.AppendRow([]record.Value{record.IntValue(-1), record.TextValue("bad")})
-			sel, err := ev.EvalFilter(context.Background(), chunk, nil)
+			sel, err := ev.EvalFilter(context.Background(), chunk, nil, nil)
 			if err != nil {
 				t.Errorf("EvalFilter err: %v", err)
 				return
@@ -947,7 +955,7 @@ func TestEvalBatch_AllOperatorsCaseTupleFStringAndJSON(t *testing.T) {
 	j2, _ := record.JSONTextValue([]byte(`{"v":null}`))
 	j3, _ := record.JSONTextValue([]byte(`{"v":{"k":1}}`))
 
-	chunk := exec.NewChunk(colTypes, 4)
+	chunk := mustNewChunk(t, colTypes, 4)
 	defer chunk.Close()
 	_ = chunk.AppendRow([]record.Value{
 		record.IntValue(10), record.FloatValue(2.0), record.TextValue("Alpha"), record.BoolValue(true), j0,
@@ -971,11 +979,11 @@ func TestEvalBatch_AllOperatorsCaseTupleFStringAndJSON(t *testing.T) {
 
 	runBatch := func(expr prql.Expr) *exec.Vector {
 		t.Helper()
-		ev, err := exec.NewExprEvaluatorWithSchema(expr, colTypes, cols)
+		ev, err := exec.NewExprEvaluator(expr, colTypes, cols)
 		if err != nil {
-			t.Fatalf("NewExprEvaluatorWithSchema err: %v", err)
+			t.Fatalf("NewExprEvaluator err: %v", err)
 		}
-		v, err := ev.EvalBatch(ctx, chunk, mem)
+		v, err := ev.EvalBatch(ctx, chunk, mem, nil)
 		if err != nil {
 			t.Fatalf("EvalBatch err: %v", err)
 		}
@@ -1062,8 +1070,8 @@ func TestEvalBatch_AllOperatorsCaseTupleFStringAndJSON(t *testing.T) {
 	// 8. EvalBatch with canceled context
 	cancelCtx, cancel := context.WithCancel(context.Background())
 	cancel()
-	evCancel, _ := exec.NewExprEvaluator(compilePipelineExpr(t, cols, `from t | derive { x = i + 1 }`), colTypes)
-	if _, err := evCancel.EvalBatch(cancelCtx, chunk, mem); !errors.Is(err, context.Canceled) {
+	evCancel, _ := exec.NewExprEvaluator(compilePipelineExpr(t, cols, `from t | derive { x = i + 1 }`), colTypes, nil)
+	if _, err := evCancel.EvalBatch(cancelCtx, chunk, mem, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled EvalBatch err = %v, want context.Canceled", err)
 	}
 
@@ -1094,7 +1102,7 @@ func TestEval_TemporalFormatsCastsAndEdgeErrors(t *testing.T) {
 			{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeTimestamp}},
 		},
 	}
-	got, err := exec.EvalScalar(fmtCall, row, nil)
+	got, err := exec.EvalScalar(fmtCall, &exec.EvalContext{Row: row})
 	if err != nil {
 		t.Fatalf("date.to_text err: %v", err)
 	}
@@ -1110,7 +1118,7 @@ func TestEval_TemporalFormatsCastsAndEdgeErrors(t *testing.T) {
 				{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeTimestamp}},
 			},
 		}
-		if _, err := exec.EvalScalar(c, row, nil); err != nil {
+		if _, err := exec.EvalScalar(c, &exec.EvalContext{Row: row}); err != nil {
 			t.Fatalf("date.trunc(%s) err: %v", unit, err)
 		}
 	}
@@ -1121,7 +1129,7 @@ func TestEval_TemporalFormatsCastsAndEdgeErrors(t *testing.T) {
 			{Value: &prql.ColumnRef{Index: 2, Type: prql.TypeDate}},
 		},
 	}
-	gotDt, err := exec.EvalScalar(dateTrunc, row, nil)
+	gotDt, err := exec.EvalScalar(dateTrunc, &exec.EvalContext{Row: row})
 	if err != nil {
 		t.Fatalf("date.trunc(month, date) err: %v", err)
 	}
@@ -1139,7 +1147,7 @@ func TestEval_TemporalFormatsCastsAndEdgeErrors(t *testing.T) {
 				{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeTimestamp}},
 			},
 		}
-		v, err := exec.EvalScalar(c, row, nil)
+		v, err := exec.EvalScalar(c, &exec.EvalContext{Row: row})
 		if err != nil {
 			t.Fatalf("date.diff(%s) err: %v", unit, err)
 		}
@@ -1161,7 +1169,7 @@ func TestEval_TemporalFormatsCastsAndEdgeErrors(t *testing.T) {
 			{Expr: &prql.EnumRef{Value: 5, Type: prql.TypeEnum}},
 		},
 	}
-	fsGot, err := exec.EvalScalar(fs, row, nil)
+	fsGot, err := exec.EvalScalar(fs, &exec.EvalContext{Row: row})
 	if err != nil {
 		t.Fatalf("FString all types err: %v", err)
 	}
@@ -1189,7 +1197,7 @@ func TestEval_TemporalFormatsCastsAndEdgeErrors(t *testing.T) {
 				{Value: tc.v},
 			},
 		}
-		if _, err := exec.EvalScalar(c, row, nil); err != nil {
+		if _, err := exec.EvalScalar(c, &exec.EvalContext{Row: row}); err != nil {
 			t.Fatalf("cast to %s err: %v", tc.to, err)
 		}
 	}
@@ -1248,7 +1256,7 @@ func TestEval_CastMatrixAndBatchEdgePaths(t *testing.T) {
 				{Value: &prql.Param{Index: 1}},
 			},
 		}
-		got, err := exec.EvalScalar(call, nil, exec.Params{tc.val})
+		got, err := exec.EvalScalar(call, &exec.EvalContext{Params: exec.Params{tc.val}})
 		if err != nil {
 			t.Fatalf("cast(%s -> %s) err: %v", tc.val.Type(), tc.to, err)
 		}
@@ -1286,18 +1294,18 @@ func TestEval_CastMatrixAndBatchEdgePaths(t *testing.T) {
 				{Value: &prql.Param{Index: 1}},
 			},
 		}
-		if _, err := exec.EvalScalar(call, nil, exec.Params{tc.val}); err == nil {
+		if _, err := exec.EvalScalar(call, &exec.EvalContext{Params: exec.Params{tc.val}}); err == nil {
 			t.Fatalf("expected error casting %s to %s", tc.val.Type(), tc.to)
 		}
 	}
 
-	// Vectorized float arithmetic, regex match, parameter & time diff, EvalFilterWithContext
+	// Vectorized float arithmetic, regex match, parameter & time diff, EvalFilter
 	colTypes := []exec.ColumnType{
 		{Type: record.TypeInt, Nullable: true},
 		{Type: record.TypeFloat, Nullable: true},
 		{Type: record.TypeText, Nullable: true},
 	}
-	chunk := exec.NewChunk(colTypes, 3)
+	chunk := mustNewChunk(t, colTypes, 3)
 	defer chunk.Close()
 	_ = chunk.AppendRow([]record.Value{record.IntValue(4), record.FloatValue(1.5), record.TextValue("foo-42")})
 	_ = chunk.AppendRow([]record.Value{record.IntValue(2), record.FloatValue(0.5), record.TextValue("bar")})
@@ -1312,14 +1320,14 @@ func TestEval_CastMatrixAndBatchEdgePaths(t *testing.T) {
 		Left:  &prql.ColumnRef{Index: 0, Type: prql.TypeInt},
 		Right: &prql.ColumnRef{Index: 1, Type: prql.TypeFloat},
 	}
-	evDiv, err := exec.NewExprEvaluator(divExpr, colTypes)
+	evDiv, err := exec.NewExprEvaluator(divExpr, colTypes, nil)
 	if err != nil {
 		t.Fatalf("NewExprEvaluator err: %v", err)
 	}
 	if evDiv.OutputType().Type != record.TypeFloat {
 		t.Fatalf("OutputType = %s, want float", evDiv.OutputType().Type)
 	}
-	vDiv, err := evDiv.EvalBatch(ctx, chunk, mem)
+	vDiv, err := evDiv.EvalBatch(ctx, chunk, mem, nil)
 	if err != nil {
 		t.Fatalf("EvalBatch(/) err: %v", err)
 	}
@@ -1327,7 +1335,7 @@ func TestEval_CastMatrixAndBatchEdgePaths(t *testing.T) {
 	assertScalarValueEqual(t, vDiv.GetValue(2), record.NullValue())
 	vDiv.Close()
 
-	// Batch regex & substring match + EvalFilterWithContext with Params
+	// Batch regex & substring match + EvalFilter with Params
 	fltExpr := &prql.Binary{
 		Op: token.TokenAnd,
 		Left: &prql.Binary{
@@ -1341,16 +1349,16 @@ func TestEval_CastMatrixAndBatchEdgePaths(t *testing.T) {
 			Right: &prql.Param{Index: 1, Type: prql.TypeInt},
 		},
 	}
-	evFlt, err := exec.NewExprEvaluator(fltExpr, colTypes)
+	evFlt, err := exec.NewExprEvaluator(fltExpr, colTypes, nil)
 	if err != nil {
 		t.Fatalf("NewExprEvaluator(flt) err: %v", err)
 	}
-	sel, err := evFlt.EvalFilterWithContext(ctx, chunk, nil, &exec.EvalContext{
+	sel, err := evFlt.EvalFilter(ctx, chunk, nil, &exec.EvalContext{
 		Params: exec.Params{record.IntValue(2)},
 		Mem:    mem,
 	})
 	if err != nil {
-		t.Fatalf("EvalFilterWithContext err: %v", err)
+		t.Fatalf("EvalFilter err: %v", err)
 	}
 	if len(sel) != 1 || sel[0] != 0 {
 		t.Fatalf("sel = %v, want [0]", sel)
@@ -1368,7 +1376,7 @@ func TestEval_CastMatrixAndBatchEdgePaths(t *testing.T) {
 				{Value: &prql.Param{Index: 2}},
 			},
 		}
-		if _, err := exec.EvalScalar(c, nil, exec.Params{t1, t2}); err != nil {
+		if _, err := exec.EvalScalar(c, &exec.EvalContext{Params: exec.Params{t1, t2}}); err != nil {
 			t.Fatalf("time diff(%s) err: %v", u, err)
 		}
 	}
@@ -1390,7 +1398,7 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 	// 1. Empty selection (HasSel == true && Sel == nil) must NOT evaluate physical rows (e.g. 10 / 0).
 	t.Run("empty_selection_nil_and_empty_slice", func(t *testing.T) {
 		colTypes := []exec.ColumnType{{Type: record.TypeInt, Nullable: true}}
-		emptySelChunk := exec.NewChunk(colTypes, 0)
+		emptySelChunk := mustNewChunk(t, colTypes, 0)
 		defer emptySelChunk.Close()
 		_ = emptySelChunk.AppendRow([]record.Value{record.IntValue(0)})
 		if err := emptySelChunk.SetSelection(nil); err != nil {
@@ -1401,11 +1409,11 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 			Left:  &prql.Literal{Type: prql.TypeInt, Value: int64(10)},
 			Right: &prql.ColumnRef{Index: 0, Type: prql.TypeInt},
 		}
-		evDiv, err := exec.NewExprEvaluator(divExpr, colTypes)
+		evDiv, err := exec.NewExprEvaluator(divExpr, colTypes, nil)
 		if err != nil {
 			t.Fatalf("NewExprEvaluator err: %v", err)
 		}
-		outEmpty, err := evDiv.EvalBatch(ctx, emptySelChunk, mem)
+		outEmpty, err := evDiv.EvalBatch(ctx, emptySelChunk, mem, nil)
 		if err != nil {
 			t.Fatalf("EvalBatch with empty Sel(nil) should not evaluate physical row 0: %v", err)
 		}
@@ -1417,7 +1425,7 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 		if err := emptySelChunk.SetSelection([]uint32{}); err != nil {
 			t.Fatalf("SetSelection([]uint32{}) err: %v", err)
 		}
-		outEmpty2, err := evDiv.EvalBatch(ctx, emptySelChunk, mem)
+		outEmpty2, err := evDiv.EvalBatch(ctx, emptySelChunk, mem, nil)
 		if err != nil {
 			t.Fatalf("EvalBatch with empty Sel([]uint32{}) err: %v", err)
 		}
@@ -1434,7 +1442,7 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 
 	// 2. Heterogeneous batch JSONB serialization preserves TypeText values like "10", "true", "{}", "\x07\x7f" as JSON strings.
 	t.Run("hetero_jsonb_text_preservation", func(t *testing.T) {
-		heteroChunk := exec.NewChunk(textOrIntTypes, 5)
+		heteroChunk := mustNewChunk(t, textOrIntTypes, 5)
 		defer heteroChunk.Close()
 		_ = heteroChunk.AppendRow([]record.Value{record.IntValue(1), record.TextValue("10")})
 		_ = heteroChunk.AppendRow([]record.Value{record.IntValue(0), record.TextValue("true")})
@@ -1458,11 +1466,11 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 				},
 			},
 		}
-		evHetero, err := exec.NewExprEvaluator(caseHetero, textOrIntTypes)
+		evHetero, err := exec.NewExprEvaluator(caseHetero, textOrIntTypes, nil)
 		if err != nil {
 			t.Fatalf("NewExprEvaluator(caseHetero) err: %v", err)
 		}
-		vHetero, err := evHetero.EvalBatch(ctx, heteroChunk, mem)
+		vHetero, err := evHetero.EvalBatch(ctx, heteroChunk, mem, nil)
 		if err != nil {
 			t.Fatalf("EvalBatch(caseHetero) err: %v", err)
 		}
@@ -1478,7 +1486,7 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 					{Value: &prql.Literal{Type: prql.TypeText, Value: "$"}},
 					{Value: &prql.Param{Index: 1}},
 				},
-			}, nil, exec.Params{jsVal})
+			}, &exec.EvalContext{Params: exec.Params{jsVal}})
 			if gerr != nil {
 				t.Fatalf("row %d json.get err: %v", r, gerr)
 			}
@@ -1490,7 +1498,7 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 
 	// 3. Differing TypeStruct shapes and nested NULL placeholder widening in buildVectorFromValues.
 	t.Run("differing_struct_shapes_and_null_widening", func(t *testing.T) {
-		heteroChunk := exec.NewChunk(textOrIntTypes, 2)
+		heteroChunk := mustNewChunk(t, textOrIntTypes, 2)
 		defer heteroChunk.Close()
 		_ = heteroChunk.AppendRow([]record.Value{record.IntValue(1), record.TextValue("a")})
 		_ = heteroChunk.AppendRow([]record.Value{record.IntValue(0), record.TextValue("b")})
@@ -1516,8 +1524,8 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 				},
 			},
 		}
-		evDiffStruct, _ := exec.NewExprEvaluator(diffStructCase, textOrIntTypes)
-		vDiffStruct, err := evDiffStruct.EvalBatch(ctx, heteroChunk, mem)
+		evDiffStruct, _ := exec.NewExprEvaluator(diffStructCase, textOrIntTypes, nil)
+		vDiffStruct, err := evDiffStruct.EvalBatch(ctx, heteroChunk, mem, nil)
 		if err != nil {
 			t.Fatalf("EvalBatch(differing struct shapes) err: %v", err)
 		}
@@ -1548,8 +1556,8 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 				},
 			},
 		}
-		evNullFieldStruct, _ := exec.NewExprEvaluator(nullFieldStructCase, textOrIntTypes)
-		vNullFieldStruct, err := evNullFieldStruct.EvalBatch(ctx, heteroChunk, mem)
+		evNullFieldStruct, _ := exec.NewExprEvaluator(nullFieldStructCase, textOrIntTypes, nil)
+		vNullFieldStruct, err := evNullFieldStruct.EvalBatch(ctx, heteroChunk, mem, nil)
 		if err != nil {
 			t.Fatalf("EvalBatch(struct with NULL placeholder + int->float) err: %v", err)
 		}
@@ -1584,8 +1592,7 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 			}
 			if _, err := exec.EvalScalar(
 				&prql.Call{Func: fn.name, Args: args},
-				nil,
-				exec.Params{toastVal},
+				&exec.EvalContext{Params: exec.Params{toastVal}},
 			); !errors.Is(
 				err,
 				record.ErrInvalidArgument,
@@ -1602,7 +1609,7 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 			Left:  &prql.Literal{Type: prql.TypeNull},
 			Right: &prql.ColumnRef{Index: 0, Type: prql.TypeInt},
 		}
-		evNullCoal, _ := exec.NewExprEvaluator(nullCoalesce, textOrIntTypes)
+		evNullCoal, _ := exec.NewExprEvaluator(nullCoalesce, textOrIntTypes, nil)
 		if evNullCoal.OutputType().Type != record.TypeInt {
 			t.Fatalf("null ?? int OutputType = %s, want int", evNullCoal.OutputType().Type)
 		}
@@ -1618,7 +1625,7 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 				},
 			},
 		}
-		evNullCase, _ := exec.NewExprEvaluator(nullCase, textOrIntTypes)
+		evNullCase, _ := exec.NewExprEvaluator(nullCase, textOrIntTypes, nil)
 		if evNullCase.OutputType().Type != record.TypeInt {
 			t.Fatalf("case [false=>null, true=>int] OutputType = %s, want int", evNullCase.OutputType().Type)
 		}
@@ -1634,7 +1641,7 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 			},
 		}}
 		badFieldExpr := &prql.ColumnRef{Index: 0, Path: []int{1}, Type: prql.TypeInt}
-		if _, err := exec.EvalScalarWithContext(badFieldExpr, &exec.EvalContext{
+		if _, err := exec.EvalScalar(badFieldExpr, &exec.EvalContext{
 			Row:    exec.SliceRowView{record.StructValue([]record.Value{record.IntValue(5)})},
 			Schema: schemaWithNonSeq,
 		}); err == nil {
@@ -1651,13 +1658,12 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 				{Value: &prql.Literal{Type: prql.TypeText, Value: "text"}},
 				{Value: &prql.Param{Index: 1}},
 			},
-		}, nil, exec.Params{record.TextValue(invalidUTF8)}); !errors.Is(err, record.ErrInvalidUTF8) {
+		}, &exec.EvalContext{Params: exec.Params{record.TextValue(invalidUTF8)}}); !errors.Is(err, record.ErrInvalidUTF8) {
 			t.Fatalf("text->text invalid UTF-8 err = %v, want ErrInvalidUTF8", err)
 		}
 		if _, err := exec.EvalScalar(
 			&prql.Param{Index: 1, Type: prql.TypeUnknown},
-			nil,
-			exec.Params{record.TextValue(invalidUTF8)},
+			&exec.EvalContext{Params: exec.Params{record.TextValue(invalidUTF8)}},
 		); !errors.Is(
 			err,
 			record.ErrInvalidUTF8,
@@ -1670,7 +1676,7 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 				{Value: &prql.Param{Index: 1}},
 				{Value: &prql.Literal{Type: prql.TypeNull}},
 			},
-		}, nil, exec.Params{record.TextValue(invalidUTF8)}); !errors.Is(err, record.ErrInvalidUTF8) {
+		}, &exec.EvalContext{Params: exec.Params{record.TextValue(invalidUTF8)}}); !errors.Is(err, record.ErrInvalidUTF8) {
 			t.Fatalf("date.to_text invalid UTF-8 format err = %v, want ErrInvalidUTF8", err)
 		}
 	})
@@ -1684,7 +1690,7 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 				{Value: &prql.Literal{Type: prql.TypeInt, Value: int64(math.MaxInt64)}},
 				{Value: &prql.Literal{Type: prql.TypeText, Value: "abc"}},
 			},
-		}, nil, nil)
+		}, nil)
 		if err != nil {
 			t.Fatalf("text.extract MinInt64/MaxInt64 err: %v", err)
 		}
@@ -1697,7 +1703,7 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 				{Value: &prql.Literal{Type: prql.TypeInt, Value: int64(math.MaxInt64)}},
 				{Value: &prql.Literal{Type: prql.TypeText, Value: "abcd"}},
 			},
-		}, nil, nil)
+		}, nil)
 		if err != nil {
 			t.Fatalf("text.extract saturation err: %v", err)
 		}
@@ -1713,7 +1719,7 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 					{Value: &prql.Param{Index: 1}},
 					{Value: &prql.Param{Index: 2}},
 				},
-			}, nil, exec.Params{minTS, maxTS}); err != nil && !errors.Is(err, exec.ErrOverflow) {
+			}, &exec.EvalContext{Params: exec.Params{minTS, maxTS}}); err != nil && !errors.Is(err, exec.ErrOverflow) {
 				t.Fatalf("date.diff(%s) unexpected err = %v", unit, err)
 			}
 		}
@@ -1724,7 +1730,7 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 				{Value: &prql.Param{Index: 1}},
 				{Value: &prql.Param{Index: 2}},
 			},
-		}, nil, exec.Params{minTS, maxTS}); !errors.Is(err, exec.ErrOverflow) {
+		}, &exec.EvalContext{Params: exec.Params{minTS, maxTS}}); !errors.Is(err, exec.ErrOverflow) {
 			t.Fatalf("date.diff(second) overflow err = %v, want ErrOverflow", err)
 		}
 	})
@@ -1738,8 +1744,7 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 		}
 		if _, err := exec.EvalScalar(
 			nullRegex,
-			exec.SliceRowView{record.IntValue(0), record.NullValue()},
-			nil,
+			&exec.EvalContext{Row: exec.SliceRowView{record.IntValue(0), record.NullValue()}},
 		); !errors.Is(
 			err,
 			exec.ErrInvalidArgument,
@@ -1755,8 +1760,7 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 		}
 		if _, err := exec.EvalScalar(
 			badEnumIn,
-			exec.SliceRowView{record.EnumValue(1)},
-			nil,
+			&exec.EvalContext{Row: exec.SliceRowView{record.EnumValue(1)}},
 		); !errors.Is(
 			err,
 			record.ErrTypeMismatch,
@@ -1773,7 +1777,7 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 			Right: &prql.ColumnRef{Index: 0, Type: prql.TypeText},
 		}
 		dynTypes := []exec.ColumnType{{Type: record.TypeText}, {Type: record.TypeText}}
-		dynEval, err := exec.NewExprEvaluator(dynRegexExpr, dynTypes)
+		dynEval, err := exec.NewExprEvaluator(dynRegexExpr, dynTypes, nil)
 		if err != nil {
 			t.Fatalf("NewExprEvaluator(dynRegex) err: %v", err)
 		}
@@ -1782,7 +1786,7 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 			wg.Add(1)
 			go func(worker int) {
 				defer wg.Done()
-				c := exec.NewChunk(dynTypes, 80)
+				c := mustNewChunk(t, dynTypes, 80)
 				defer c.Close()
 				for k := range 80 {
 					pat := "^val-" + string(
@@ -1803,7 +1807,7 @@ func TestEval_RegressionBlockingAndMajorCases(t *testing.T) {
 					)
 					_ = c.AppendRow([]record.Value{record.TextValue(pat), record.TextValue(val)})
 				}
-				v, err := dynEval.EvalBatch(ctx, c, nil)
+				v, err := dynEval.EvalBatch(ctx, c, nil, nil)
 				if err != nil {
 					t.Errorf("concurrent dynEval.EvalBatch err: %v", err)
 					return
@@ -1855,7 +1859,7 @@ func TestEval_ComprehensiveBatchAndScalarPaths(t *testing.T) {
 		{Type: record.TypeBool, Nullable: true},
 		{Type: record.TypeText, Nullable: true},
 	}
-	chunk := exec.NewChunk(colTypes, 3)
+	chunk := mustNewChunk(t, colTypes, 3)
 	defer chunk.Close()
 	_ = chunk.AppendRow(
 		[]record.Value{record.IntValue(10), record.FloatValue(4.0), record.BoolValue(true), record.TextValue("abc")},
@@ -1867,13 +1871,13 @@ func TestEval_ComprehensiveBatchAndScalarPaths(t *testing.T) {
 
 	runBatchCtx := func(expr prql.Expr, ectx *exec.EvalContext) *exec.Vector {
 		t.Helper()
-		ev, err := exec.NewExprEvaluator(expr, colTypes)
+		ev, err := exec.NewExprEvaluator(expr, colTypes, nil)
 		if err != nil {
 			t.Fatalf("NewExprEvaluator(%T) err: %v", expr, err)
 		}
-		v, err := ev.EvalBatchWithContext(ctx, chunk, mem, ectx)
+		v, err := ev.EvalBatch(ctx, chunk, mem, ectx)
 		if err != nil {
-			t.Fatalf("EvalBatchWithContext(%T) err: %v", expr, err)
+			t.Fatalf("EvalBatch(%T) err: %v", expr, err)
 		}
 		return v
 	}
@@ -1920,7 +1924,7 @@ func TestEval_ComprehensiveBatchAndScalarPaths(t *testing.T) {
 			{Value: &prql.Literal{Type: prql.TypeInt, Value: int64(99)}},
 		},
 	}
-	scCoal, err := exec.EvalScalar(coalCall, exec.SliceRowView{record.NullValue()}, nil)
+	scCoal, err := exec.EvalScalar(coalCall, &exec.EvalContext{Row: exec.SliceRowView{record.NullValue()}})
 	if err != nil {
 		t.Fatalf("EvalScalar(std.coalesce) err: %v", err)
 	}
@@ -1987,14 +1991,14 @@ func TestEval_ComprehensiveBatchAndScalarPaths(t *testing.T) {
 		Op:    token.TokenTilde,
 		Left:  &prql.Literal{Type: prql.TypeInt, Value: int64(1)},
 		Right: &prql.Literal{Type: prql.TypeText, Value: "a"},
-	}, nil, nil); !errors.Is(err, record.ErrTypeMismatch) {
+	}, nil); !errors.Is(err, record.ErrTypeMismatch) {
 		t.Fatalf("int ~ text err = %v, want ErrTypeMismatch", err)
 	}
 	gotNullMatch, err := exec.EvalScalar(&prql.Binary{
 		Op:    token.TokenTilde,
 		Left:  &prql.Literal{Type: prql.TypeText, Value: "abc"},
 		Right: &prql.Literal{Type: prql.TypeNull},
-	}, nil, nil)
+	}, nil)
 	if err != nil {
 		t.Fatalf("text ~ null err: %v", err)
 	}
@@ -2003,48 +2007,49 @@ func TestEval_ComprehensiveBatchAndScalarPaths(t *testing.T) {
 	// 7. Param coercions, parseDateString RFC3339, parseTimestampString variants, mathRound edges
 	tsPrm := &prql.Param{Index: 1, Type: prql.TypeTimestamp}
 	for _, tsStr := range []string{"2026-09-15T12:00:00Z", "2026-09-15", "2026-09-15 12:00:00"} {
-		if _, err := exec.EvalScalar(tsPrm, nil, exec.Params{record.TextValue(" " + tsStr + " ")}); err != nil {
+		if _, err := exec.EvalScalar(
+			tsPrm,
+			&exec.EvalContext{Params: exec.Params{record.TextValue(" " + tsStr + " ")}},
+		); err != nil {
 			t.Fatalf("coerce timestamp %q err: %v", tsStr, err)
 		}
 	}
 	if _, err := exec.EvalScalar(
 		&prql.Param{Index: 1, Type: prql.TypeDate},
-		nil,
-		exec.Params{record.TextValue("2026-09-15T12:00:00Z")},
+		&exec.EvalContext{Params: exec.Params{record.TextValue("2026-09-15T12:00:00Z")}},
 	); err != nil {
 		t.Fatalf("coerce date RFC3339 err: %v", err)
 	}
 	if _, err := exec.EvalScalar(
 		&prql.Param{Index: 1, Type: prql.TypeTime},
-		nil,
-		exec.Params{record.TextValue(" 12:30:00 ")},
+		&exec.EvalContext{Params: exec.Params{record.TextValue(" 12:30:00 ")}},
 	); err != nil {
 		t.Fatalf("coerce time err: %v", err)
 	}
 	if _, err := exec.EvalScalar(
 		&prql.Param{Index: 1, Type: prql.TypeUUID},
-		nil,
-		exec.Params{record.TextValue("01020304-0506-0708-090a-0b0c0d0e0f10")},
+		&exec.EvalContext{Params: exec.Params{record.TextValue("01020304-0506-0708-090a-0b0c0d0e0f10")}},
 	); err != nil {
 		t.Fatalf("coerce uuid err: %v", err)
 	}
 	if _, err := exec.EvalScalar(
 		&prql.Param{Index: 1, Type: prql.TypeJSON},
-		nil,
-		exec.Params{record.TextValue(`{"a":1}`)},
+		&exec.EvalContext{Params: exec.Params{record.TextValue(`{"a":1}`)}},
 	); err != nil {
 		t.Fatalf("coerce json err: %v", err)
 	}
-	if _, err := exec.EvalScalar(tsPrm, nil, exec.Params{record.DateValue(1)}); err != nil {
+	if _, err := exec.EvalScalar(tsPrm, &exec.EvalContext{Params: exec.Params{record.DateValue(1)}}); err != nil {
 		t.Fatalf("coerce date->timestamp err: %v", err)
 	}
-	if _, err := exec.EvalScalar(&prql.Param{Index: 1, Type: prql.TypeDate}, nil, exec.Params{wantNow}); err != nil {
+	if _, err := exec.EvalScalar(
+		&prql.Param{Index: 1, Type: prql.TypeDate},
+		&exec.EvalContext{Params: exec.Params{wantNow}},
+	); err != nil {
 		t.Fatalf("coerce timestamp->date err: %v", err)
 	}
 	if _, err := exec.EvalScalar(
 		&prql.Param{Index: 1, Type: prql.TypeInt},
-		nil,
-		exec.Params{record.BoolValue(true)},
+		&exec.EvalContext{Params: exec.Params{record.BoolValue(true)}},
 	); !errors.Is(
 		err,
 		record.ErrTypeMismatch,
@@ -2071,7 +2076,7 @@ func TestEval_ComprehensiveBatchAndScalarPaths(t *testing.T) {
 				{Value: &prql.Literal{Type: prql.TypeFloat, Value: tc.val}},
 			},
 		}
-		got, err := exec.EvalScalar(c, nil, nil)
+		got, err := exec.EvalScalar(c, nil)
 		if err != nil {
 			t.Fatalf("math.round(%d, %v) err: %v", tc.digits, tc.val, err)
 		}
@@ -2095,7 +2100,7 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 		{Type: record.TypeBool, Nullable: true},
 		{Type: record.TypeText, Nullable: true},
 	}
-	nullChunk := exec.NewChunk(nullTypes, 2)
+	nullChunk := mustNewChunk(t, nullTypes, 2)
 	defer nullChunk.Close()
 	_ = nullChunk.AppendRow(
 		[]record.Value{record.NullValue(), record.NullValue(), record.NullValue(), record.NullValue()},
@@ -2112,11 +2117,11 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 		&prql.Call{Func: "std.math.sqrt", Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 3, Type: prql.TypeText}}}},
 		&prql.Call{Func: "std.text.lower", Args: []prql.CallArg{{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeInt}}}},
 	} {
-		ev, err := exec.NewExprEvaluator(e, nullTypes)
+		ev, err := exec.NewExprEvaluator(e, nullTypes, nil)
 		if err != nil {
 			t.Fatalf("NewExprEvaluator(%T) err: %v", e, err)
 		}
-		v, err := ev.EvalBatch(ctx, nullChunk, mem)
+		v, err := ev.EvalBatch(ctx, nullChunk, mem, nil)
 		if err != nil {
 			t.Fatalf("EvalBatch(allNull %T) err: %v", e, err)
 		}
@@ -2127,7 +2132,7 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 	}
 
 	// Non-null arithmetic & comparison batch branches
-	numChunk := exec.NewChunk(nullTypes, 2)
+	numChunk := mustNewChunk(t, nullTypes, 2)
 	defer numChunk.Close()
 	_ = numChunk.AppendRow(
 		[]record.Value{record.IntValue(7), record.FloatValue(2.5), record.BoolValue(true), record.TextValue("a")},
@@ -2144,8 +2149,8 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 			Op:    op,
 			Left:  &prql.ColumnRef{Index: 0, Type: prql.TypeInt},
 			Right: &prql.Literal{Type: prql.TypeInt, Value: int64(3)},
-		}, nullTypes)
-		v, err := ev.EvalBatch(ctx, numChunk, mem)
+		}, nullTypes, nil)
+		v, err := ev.EvalBatch(ctx, numChunk, mem, nil)
 		if err != nil {
 			t.Fatalf("int batch op %s err: %v", op, err)
 		}
@@ -2156,8 +2161,8 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 			Op:    op,
 			Left:  &prql.ColumnRef{Index: 1, Type: prql.TypeFloat},
 			Right: &prql.Literal{Type: prql.TypeFloat, Value: 1.5},
-		}, nullTypes)
-		v, err := ev.EvalBatch(ctx, numChunk, mem)
+		}, nullTypes, nil)
+		v, err := ev.EvalBatch(ctx, numChunk, mem, nil)
 		if err != nil {
 			t.Fatalf("float batch op %s err: %v", op, err)
 		}
@@ -2165,21 +2170,21 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 	}
 
 	// EvalFilter errors on non-bool non-null column & nil guards
-	evNonBool, _ := exec.NewExprEvaluator(&prql.ColumnRef{Index: 0, Type: prql.TypeInt}, nullTypes)
-	if _, err := evNonBool.EvalFilter(ctx, numChunk, nil); !errors.Is(err, record.ErrTypeMismatch) {
+	evNonBool, _ := exec.NewExprEvaluator(&prql.ColumnRef{Index: 0, Type: prql.TypeInt}, nullTypes, nil)
+	if _, err := evNonBool.EvalFilter(ctx, numChunk, nil, nil); !errors.Is(err, record.ErrTypeMismatch) {
 		t.Fatalf("EvalFilter(int col) err = %v, want ErrTypeMismatch", err)
 	}
 	var nilEv *exec.ExprEvaluator
-	if _, err := nilEv.EvalBatch(ctx, numChunk, mem); err == nil {
+	if _, err := nilEv.EvalBatch(ctx, numChunk, mem, nil); err == nil {
 		t.Fatal("nil evaluator EvalBatch expected error")
 	}
-	if _, err := nilEv.EvalFilter(ctx, numChunk, nil); err == nil {
+	if _, err := nilEv.EvalFilter(ctx, numChunk, nil, nil); err == nil {
 		t.Fatal("nil evaluator EvalFilter expected error")
 	}
-	if _, err := evNonBool.EvalBatch(ctx, nil, mem); err == nil {
+	if _, err := evNonBool.EvalBatch(ctx, nil, mem, nil); err == nil {
 		t.Fatal("nil chunk EvalBatch expected error")
 	}
-	if _, err := evNonBool.EvalFilter(ctx, nil, nil); err == nil {
+	if _, err := evNonBool.EvalFilter(ctx, nil, nil, nil); err == nil {
 		t.Fatal("nil chunk EvalFilter expected error")
 	}
 	if !nilEv.OutputType().Equal(exec.ColumnType{}) {
@@ -2205,7 +2210,7 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 		{Type: prql.TypeJSON, Value: []byte(`{"x":1}`)},
 		{Type: prql.TypeUnknown, Value: int64(9)},
 	} {
-		if _, err := exec.EvalScalar(lit, nil, nil); err != nil {
+		if _, err := exec.EvalScalar(lit, nil); err != nil {
 			t.Fatalf("EvalScalar(%+v) err: %v", lit, err)
 		}
 	}
@@ -2220,7 +2225,7 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 			{Expr: &prql.Param{Index: 2}},
 		},
 	}
-	fsGot, err := exec.EvalScalar(fsMixed, nil, exec.Params{jsVal, stVal})
+	fsGot, err := exec.EvalScalar(fsMixed, &exec.EvalContext{Params: exec.Params{jsVal, stVal}})
 	if err != nil {
 		t.Fatalf("FString(json+struct) err: %v", err)
 	}
@@ -2236,7 +2241,7 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 			{Value: &prql.Literal{Type: prql.TypeText, Value: "%T"}},
 			{Value: &prql.Param{Index: 1}},
 		},
-	}, nil, exec.Params{tmVal})
+	}, &exec.EvalContext{Params: exec.Params{tmVal}})
 	if err != nil || tFmt.Text() != "01:01:01" {
 		t.Fatalf("date.to_text(time) = (%v, %v)", tFmt, err)
 	}
@@ -2247,7 +2252,7 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 				{Value: &prql.Literal{Type: prql.TypeText, Value: badFmt}},
 				{Value: &prql.Param{Index: 1}},
 			},
-		}, nil, exec.Params{tmVal}); err == nil {
+		}, &exec.EvalContext{Params: exec.Params{tmVal}}); err == nil {
 			t.Fatalf("expected error for bad date format %q", badFmt)
 		}
 	}
@@ -2259,7 +2264,7 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 			{Value: &prql.Literal{Type: prql.TypeText, Value: "$.a"}},
 			{Value: &prql.Literal{Type: prql.TypeText, Value: `{"a":123}`}},
 		},
-	}, nil, nil)
+	}, nil)
 	if err != nil || jTxt.Int64() != 123 {
 		t.Fatalf("json.get on text = (%v, %v)", jTxt, err)
 	}
@@ -2269,7 +2274,7 @@ func TestEval_RemainingBranchesAndAllNullChunks(t *testing.T) {
 			{Value: &prql.Literal{Type: prql.TypeText, Value: "$.a"}},
 			{Value: &prql.Literal{Type: prql.TypeInt, Value: int64(1)}},
 		},
-	}, nil, nil); !errors.Is(err, record.ErrTypeMismatch) {
+	}, nil); !errors.Is(err, record.ErrTypeMismatch) {
 		t.Fatalf("json.get(int) err = %v, want ErrTypeMismatch", err)
 	}
 }
@@ -2286,10 +2291,10 @@ func TestEval_DateToastEmptyStructAndEnumMetadata(t *testing.T) {
 	// 1. Empty / all-NULL batches with empty StructFields expressions (ExcludedRef{TypeComposite}, Param{TypeComposite}, Tuple wrapping empty composite, Case all-NULL).
 	t.Run("empty_struct_fields_fallback", func(t *testing.T) {
 		baseTypes := []exec.ColumnType{{Type: record.TypeInt, Nullable: true}}
-		emptyChunk := exec.NewChunk(baseTypes, 0)
+		emptyChunk := mustNewChunk(t, baseTypes, 0)
 		defer emptyChunk.Close()
 
-		allNullChunk := exec.NewChunk(baseTypes, 2)
+		allNullChunk := mustNewChunk(t, baseTypes, 2)
 		defer allNullChunk.Close()
 		_ = allNullChunk.AppendRow([]record.Value{record.NullValue()})
 		_ = allNullChunk.AppendRow([]record.Value{record.NullValue()})
@@ -2310,11 +2315,11 @@ func TestEval_DateToastEmptyStructAndEnumMetadata(t *testing.T) {
 		}
 
 		for _, expr := range []prql.Expr{exclComp, paramComp, tupleEmptyComp, caseAllNull} {
-			ev, err := exec.NewExprEvaluator(expr, baseTypes)
+			ev, err := exec.NewExprEvaluator(expr, baseTypes, nil)
 			if err != nil {
 				t.Fatalf("NewExprEvaluator(%T) err: %v", expr, err)
 			}
-			v, err := ev.EvalBatchWithContext(ctx, emptyChunk, mem, &exec.EvalContext{
+			v, err := ev.EvalBatch(ctx, emptyChunk, mem, &exec.EvalContext{
 				Excluded: exec.SliceRowView{record.NullValue()},
 				Params:   exec.Params{record.NullValue()},
 			})
@@ -2326,11 +2331,11 @@ func TestEval_DateToastEmptyStructAndEnumMetadata(t *testing.T) {
 
 		// All-NULL rows with Case over ExcludedRef{TypeComposite} and Param{TypeComposite}
 		for _, expr := range []prql.Expr{exclComp, paramComp, caseAllNull} {
-			ev, err := exec.NewExprEvaluator(expr, baseTypes)
+			ev, err := exec.NewExprEvaluator(expr, baseTypes, nil)
 			if err != nil {
 				t.Fatalf("NewExprEvaluator(%T) err: %v", expr, err)
 			}
-			v, err := ev.EvalBatchWithContext(ctx, allNullChunk, mem, &exec.EvalContext{
+			v, err := ev.EvalBatch(ctx, allNullChunk, mem, &exec.EvalContext{
 				Excluded: exec.SliceRowView{record.NullValue()},
 				Params:   exec.Params{record.NullValue()},
 			})
@@ -2350,7 +2355,7 @@ func TestEval_DateToastEmptyStructAndEnumMetadata(t *testing.T) {
 			{Type: record.TypeEnum, Nullable: true, EnumID: 7},
 			{Type: record.TypeEnum, Nullable: true, EnumID: 9},
 		}
-		chunk := exec.NewChunk(enumTypes, 2)
+		chunk := mustNewChunk(t, enumTypes, 2)
 		defer chunk.Close()
 		_ = chunk.AppendRow([]record.Value{record.NullValue(), record.EnumValue(1)})
 		_ = chunk.AppendRow([]record.Value{record.EnumValue(2), record.EnumValue(3)})
@@ -2360,14 +2365,14 @@ func TestEval_DateToastEmptyStructAndEnumMetadata(t *testing.T) {
 			Left:  &prql.ColumnRef{Index: 0, Type: prql.TypeEnum, EnumID: 7},
 			Right: &prql.EnumRef{EnumID: 7, Value: 42, Type: prql.TypeEnum},
 		}
-		evCoal, err := exec.NewExprEvaluator(coalEnum, enumTypes)
+		evCoal, err := exec.NewExprEvaluator(coalEnum, enumTypes, nil)
 		if err != nil {
 			t.Fatalf("NewExprEvaluator(coalEnum) err: %v", err)
 		}
 		if evCoal.OutputType().EnumID != 7 {
 			t.Fatalf("OutputType().EnumID = %d, want 7", evCoal.OutputType().EnumID)
 		}
-		vCoal, err := evCoal.EvalBatch(ctx, chunk, mem)
+		vCoal, err := evCoal.EvalBatch(ctx, chunk, mem, nil)
 		if err != nil {
 			t.Fatalf("EvalBatch(coalEnum) err: %v", err)
 		}
@@ -2390,7 +2395,7 @@ func TestEval_DateToastEmptyStructAndEnumMetadata(t *testing.T) {
 				},
 			},
 		}
-		evMis, _ := exec.NewExprEvaluator(mismatchCase, enumTypes)
+		evMis, _ := exec.NewExprEvaluator(mismatchCase, enumTypes, nil)
 		if evMis.OutputType().Type == record.TypeEnum {
 			t.Fatalf("mismatched enum Case OutputType = %+v, expected non-TypeEnum fallback", evMis.OutputType())
 		}
@@ -2405,8 +2410,17 @@ func TestEval_DateToastEmptyStructAndEnumMetadata(t *testing.T) {
 				{Value: &prql.ColumnRef{Index: 0, Type: prql.TypeText}},
 				{Value: &prql.Literal{Type: prql.TypeJSON, Value: `{"a":1}`}},
 			},
-		}, exec.SliceRowView{record.TextValue(badPath)}, nil); !errors.Is(err, record.ErrInvalidUTF8) {
+		}, &exec.EvalContext{Row: exec.SliceRowView{record.TextValue(badPath)}}); !errors.Is(err, record.ErrInvalidUTF8) {
 			t.Fatalf("json.get invalid UTF-8 path err = %v, want ErrInvalidUTF8", err)
 		}
 	})
+}
+
+func mustNewChunk(t *testing.T, types []exec.ColumnType, cap int) *exec.Chunk {
+	t.Helper()
+	c, err := exec.NewChunk(types, cap, nil)
+	if err != nil {
+		t.Fatalf("NewChunk: %v", err)
+	}
+	return c
 }

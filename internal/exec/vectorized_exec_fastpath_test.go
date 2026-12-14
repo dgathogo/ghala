@@ -92,7 +92,10 @@ func buildVectorizedTestChunk(t *testing.T, sel []uint32) ([]ColumnType, []prql.
 		},
 	}
 
-	ch := NewChunk(types, len(rows))
+	ch, err := NewChunk(types, len(rows), nil)
+	if err != nil {
+		t.Fatalf("NewChunk: %v", err)
+	}
 	for _, r := range rows {
 		if err := ch.AppendRow(r); err != nil {
 			t.Fatalf("AppendRow: %v", err)
@@ -115,15 +118,15 @@ func assertExprEvalParity(
 	params Params,
 ) {
 	t.Helper()
-	ev, err := NewExprEvaluatorWithSchema(expr, types, schema)
+	ev, err := NewExprEvaluator(expr, types, schema)
 	if err != nil {
-		t.Fatalf("NewExprEvaluatorWithSchema: %v", err)
+		t.Fatalf("NewExprEvaluator: %v", err)
 	}
 	ctx := context.Background()
 	ectx := &EvalContext{Params: params, HasNow: true}
-	vec, err := ev.EvalBatchWithContext(ctx, chunk, nil, ectx)
+	vec, err := ev.EvalBatch(ctx, chunk, nil, ectx)
 	if err != nil {
-		t.Fatalf("EvalBatchWithContext: %v", err)
+		t.Fatalf("EvalBatch: %v", err)
 	}
 	defer vec.Close()
 
@@ -148,9 +151,9 @@ func assertExprEvalParity(
 	}
 
 	if vec.Type() == record.TypeBool {
-		gotSel, ferr := ev.EvalFilterWithContext(ctx, chunk, nil, ectx)
+		gotSel, ferr := ev.EvalFilter(ctx, chunk, nil, ectx)
 		if ferr != nil {
-			t.Fatalf("EvalFilterWithContext: %v", ferr)
+			t.Fatalf("EvalFilter: %v", ferr)
 		}
 		var wantSel []uint32
 		for i := range n {
@@ -357,7 +360,7 @@ func TestVectorizedKernels_ParityAndEdgeCases(t *testing.T) {
 	// 1. Float division by zero.
 	types, schema, ch := buildVectorizedTestChunk(t, nil)
 	defer ch.Close()
-	evDiv0, err := NewExprEvaluatorWithSchema(&prql.Binary{
+	evDiv0, err := NewExprEvaluator(&prql.Binary{
 		Op:    token.TokenSlash,
 		Left:  &prql.ColumnRef{Index: 1, Name: "score", Type: prql.TypeFloat},
 		Right: &prql.ColumnRef{Index: 1, Name: "score", Type: prql.TypeFloat},
@@ -366,12 +369,12 @@ func TestVectorizedKernels_ParityAndEdgeCases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := evDiv0.EvalBatchWithContext(context.Background(), ch, nil, nil); !errors.Is(err, ErrDivisionByZero) {
+	if _, err := evDiv0.EvalBatch(context.Background(), ch, nil, nil); !errors.Is(err, ErrDivisionByZero) {
 		t.Fatalf("float / 0.0 = %v, want ErrDivisionByZero", err)
 	}
 
 	// 2. Mismatched EnumID on non-null rows still returns ErrTypeMismatch.
-	evEnumErr, err := NewExprEvaluatorWithSchema(&prql.Binary{
+	evEnumErr, err := NewExprEvaluator(&prql.Binary{
 		Op:    token.TokenEq,
 		Left:  &prql.ColumnRef{Index: 8, Name: "role", Type: prql.TypeEnum, EnumID: 7},
 		Right: &prql.EnumRef{EnumID: 99, Value: 1},
@@ -380,7 +383,7 @@ func TestVectorizedKernels_ParityAndEdgeCases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := evEnumErr.EvalFilterWithContext(context.Background(), ch, nil, nil); !errors.Is(
+	if _, err := evEnumErr.EvalFilter(context.Background(), ch, nil, nil); !errors.Is(
 		err,
 		record.ErrTypeMismatch,
 	) {
@@ -388,10 +391,13 @@ func TestVectorizedKernels_ParityAndEdgeCases(t *testing.T) {
 	}
 
 	// 3. Compound && where RHS can fault on NULL LHS must NOT drop RHS evaluation (row 0 has id = NULL, id2 = 0).
-	ch3vl := NewChunk([]ColumnType{
+	ch3vl, err := NewChunk([]ColumnType{
 		{Type: record.TypeInt, Nullable: true},
 		{Type: record.TypeInt, Nullable: true},
-	}, 1)
+	}, 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer ch3vl.Close()
 	if err := ch3vl.AppendRow([]record.Value{record.NullValue(), record.IntValue(0)}); err != nil {
 		t.Fatal(err)
@@ -411,11 +417,11 @@ func TestVectorizedKernels_ParityAndEdgeCases(t *testing.T) {
 			Right: &prql.Literal{Type: prql.TypeInt, Value: int64(1)}, Type: prql.TypeBool,
 		},
 		Type: prql.TypeBool,
-	}, []ColumnType{{Type: record.TypeInt, Nullable: true}, {Type: record.TypeInt, Nullable: true}})
+	}, []ColumnType{{Type: record.TypeInt, Nullable: true}, {Type: record.TypeInt, Nullable: true}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ev3VL.EvalFilterWithContext(context.Background(), ch3vl, nil, nil); !errors.Is(
+	if _, err := ev3VL.EvalFilter(context.Background(), ch3vl, nil, nil); !errors.Is(
 		err,
 		ErrDivisionByZero,
 	) {
@@ -439,7 +445,10 @@ func TestVectorizedKernels_ZeroAllocFilterAndTextPred(t *testing.T) {
 		{Name: "kind", Type: prql.TypeEnum, EnumID: 7},
 	}
 	const rows = 500
-	ch := NewChunk(types, rows)
+	ch, err := NewChunk(types, rows, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer ch.Close()
 	for i := range rows {
 		name := fmt.Sprintf("station-%d", i)
@@ -545,13 +554,13 @@ func TestVectorizedKernels_ZeroAllocFilterAndTextPred(t *testing.T) {
 	ctx := context.Background()
 	selBuf := make([]uint32, 0, rows)
 	for _, tc := range filters {
-		ev, err := NewExprEvaluatorWithSchema(tc.expr, types, schema)
+		ev, err := NewExprEvaluator(tc.expr, types, schema)
 		if err != nil {
 			t.Fatalf("%s compile: %v", tc.name, err)
 		}
 		allocs := testing.AllocsPerRun(25, func() {
 			var ferr error
-			selBuf, ferr = ev.EvalFilterWithContext(ctx, ch, selBuf[:0], nil)
+			selBuf, ferr = ev.EvalFilter(ctx, ch, selBuf[:0], nil)
 			if ferr != nil || len(selBuf) != tc.wantHits {
 				t.Fatalf("%s: got (%d, %v), want %d", tc.name, len(selBuf), ferr, tc.wantHits)
 			}
@@ -561,7 +570,7 @@ func TestVectorizedKernels_ZeroAllocFilterAndTextPred(t *testing.T) {
 		}
 	}
 
-	evCase, err := NewExprEvaluatorWithSchema(&prql.Case{
+	evCase, err := NewExprEvaluator(&prql.Case{
 		Branches: []prql.CaseBranch{
 			{
 				Condition: &prql.Binary{
@@ -588,7 +597,7 @@ func TestVectorizedKernels_ZeroAllocFilterAndTextPred(t *testing.T) {
 		t.Fatal(err)
 	}
 	caseAllocs := testing.AllocsPerRun(20, func() {
-		v, cerr := evCase.EvalBatchWithContext(ctx, ch, nil, nil)
+		v, cerr := evCase.EvalBatch(ctx, ch, nil, nil)
 		if cerr != nil || v.Len() != rows {
 			t.Fatalf("case EvalBatch = (%v, %v)", v, cerr)
 		}
@@ -804,7 +813,10 @@ func TestProjectOp_OwnershipSafePassThroughAndMemoryAccount(t *testing.T) {
 	}
 
 	// 4. Pass-through Project alloc check over HasSel input chunk.
-	inChunk := NewChunk(types, totalRows)
+	inChunk, err := NewChunk(types, totalRows, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := range totalRows {
 		_ = inChunk.AppendRow([]record.Value{record.IntValue(int64(i)), record.TextValue("row")})
 	}
@@ -942,7 +954,10 @@ func TestVectorizedKernels_AndShortCircuitUTF8Error(t *testing.T) {
 	}
 
 	buildChunk := func(includeValidSecondRow bool) *Chunk {
-		ch := NewChunk(types, 2)
+		ch, err := NewChunk(types, 2, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := ch.Cols[0].AppendNull(); err != nil {
 			t.Fatal(err)
 		}
@@ -994,13 +1009,13 @@ func TestVectorizedKernels_AndShortCircuitUTF8Error(t *testing.T) {
 	for _, includeSecond := range []bool{false, true} {
 		ch := buildChunk(includeSecond)
 		for _, pred := range preds {
-			ev, err := NewExprEvaluatorWithSchema(pred, types, schema)
+			ev, err := NewExprEvaluator(pred, types, schema)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, ferr := ev.EvalFilterWithContext(ctx, ch, nil, ectx); !errors.Is(ferr, record.ErrInvalidUTF8) {
+			if _, ferr := ev.EvalFilter(ctx, ch, nil, ectx); !errors.Is(ferr, record.ErrInvalidUTF8) {
 				t.Fatalf(
-					"includeSecond=%v pred=%T EvalFilterWithContext err = %v, want ErrInvalidUTF8",
+					"includeSecond=%v pred=%T EvalFilter err = %v, want ErrInvalidUTF8",
 					includeSecond, pred, ferr,
 				)
 			}
@@ -1009,11 +1024,11 @@ func TestVectorizedKernels_AndShortCircuitUTF8Error(t *testing.T) {
 			Op: token.TokenAnd, Left: &prql.Literal{Type: prql.TypeBool, Value: false},
 			Right: nameTilde, Type: prql.TypeBool,
 		}
-		evFalse, err := NewExprEvaluatorWithSchema(falseAnd, types, schema)
+		evFalse, err := NewExprEvaluator(falseAnd, types, schema)
 		if err != nil {
 			t.Fatal(err)
 		}
-		gotSel, ferr := evFalse.EvalFilterWithContext(ctx, ch, nil, ectx)
+		gotSel, ferr := evFalse.EvalFilter(ctx, ch, nil, ectx)
 		if ferr != nil || len(gotSel) != 0 {
 			t.Fatalf("false && nameTilde = (%v, %v), want ([], nil)", gotSel, ferr)
 		}

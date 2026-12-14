@@ -104,7 +104,7 @@ func evalAssignExprWithEval(
 		if preEval != nil {
 			val, err = preEval.EvalRow(ectx)
 		} else {
-			val, err = exec.EvalScalarWithContext(expr, ectx)
+			val, err = exec.EvalScalar(expr, ectx)
 		}
 	}
 	if err != nil {
@@ -779,7 +779,7 @@ func extractIndexKeyAndIncludeInto(
 			if derr != nil {
 				return nil, false, nil, derr
 			}
-			ev, kerr := exec.NewExprEvaluatorWithSchema(k.Expr, columnTypesFromPRQL(cat, tablePRQL), tablePRQL)
+			ev, kerr := exec.NewExprEvaluator(k.Expr, columnTypesFromPRQL(cat, tablePRQL), tablePRQL)
 			if kerr != nil {
 				return nil, false, nil, kerr
 			}
@@ -980,7 +980,7 @@ func newReturningBuilder(
 	outSchema := make([]exec.ColumnType, len(assigns))
 	isDynamic := make([]bool, len(assigns))
 	for i, a := range assigns {
-		ev, err := exec.NewExprEvaluatorWithSchema(a.Value, inTypes, inPRQL)
+		ev, err := exec.NewExprEvaluator(a.Value, inTypes, inPRQL)
 		if err != nil {
 			return nil, err
 		}
@@ -1051,7 +1051,7 @@ func (rb *returningBuilder) addRow(rowVals []record.Value) error {
 func (rb *returningBuilder) rebuildFlushedChunks(colIdx int, oldType record.Type) error {
 	for ci, ch := range rb.chunks {
 		n := ch.LogicalLen()
-		newCh, err := exec.NewChunkWithMemory(rb.outSchema, n, rb.st.mem)
+		newCh, err := exec.NewChunk(rb.outSchema, n, rb.st.mem)
 		if err != nil {
 			return err
 		}
@@ -1079,7 +1079,7 @@ func (rb *returningBuilder) flushBatch() error {
 	if len(rb.rows) == 0 {
 		return nil
 	}
-	ch, err := exec.NewChunkWithMemory(rb.outSchema, len(rb.rows), rb.st.mem)
+	ch, err := exec.NewChunk(rb.outSchema, len(rb.rows), rb.st.mem)
 	if err != nil {
 		return err
 	}

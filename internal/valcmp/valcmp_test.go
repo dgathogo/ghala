@@ -184,7 +184,7 @@ func TestCompare3VL_MixedNumericAndEdgeFloats(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			tri, c, err := valcmp.Compare3VL(tc.a, tc.b)
+			tri, c, err := valcmp.Compare3VL(tc.a, tc.b, valcmp.CompareOptions{})
 			if err != nil {
 				t.Fatalf("Compare3VL unexpected err: %v", err)
 			}
@@ -233,13 +233,28 @@ func TestCompareAllTypesAndErrors(t *testing.T) {
 
 	for _, tc := range orderedPairs {
 		t.Run(tc.name, func(t *testing.T) {
-			if tri, c, err := valcmp.Compare3VL(tc.lo, tc.hi); err != nil || tri != valcmp.TriFalse || c != -1 {
+			if tri, c, err := valcmp.Compare3VL(
+				tc.lo,
+				tc.hi,
+				valcmp.CompareOptions{},
+			); err != nil || tri != valcmp.TriFalse ||
+				c != -1 {
 				t.Fatalf("Compare3VL(lo, hi) = (%v, %d, %v), want (false, -1, nil)", tri, c, err)
 			}
-			if tri, c, err := valcmp.Compare3VL(tc.hi, tc.lo); err != nil || tri != valcmp.TriFalse || c != 1 {
+			if tri, c, err := valcmp.Compare3VL(
+				tc.hi,
+				tc.lo,
+				valcmp.CompareOptions{},
+			); err != nil || tri != valcmp.TriFalse ||
+				c != 1 {
 				t.Fatalf("Compare3VL(hi, lo) = (%v, %d, %v), want (false, 1, nil)", tri, c, err)
 			}
-			if tri, c, err := valcmp.Compare3VL(tc.lo, tc.lo); err != nil || tri != valcmp.TriTrue || c != 0 {
+			if tri, c, err := valcmp.Compare3VL(
+				tc.lo,
+				tc.lo,
+				valcmp.CompareOptions{},
+			); err != nil || tri != valcmp.TriTrue ||
+				c != 0 {
 				t.Fatalf("Compare3VL(lo, lo) = (%v, %d, %v), want (true, 0, nil)", tri, c, err)
 			}
 			if c, err := valcmp.CompareOrder(tc.lo, tc.hi, valcmp.OrderOptions{Desc: true}); err != nil || c != 1 {
@@ -249,7 +264,12 @@ func TestCompareAllTypesAndErrors(t *testing.T) {
 	}
 
 	// JSON numeric equivalence: {"a":42} == {"a":42.0}.
-	if tri, c, err := valcmp.Compare3VL(jInt, jFloat); err != nil || tri != valcmp.TriTrue || c != 0 {
+	if tri, c, err := valcmp.Compare3VL(
+		jInt,
+		jFloat,
+		valcmp.CompareOptions{},
+	); err != nil || tri != valcmp.TriTrue ||
+		c != 0 {
 		t.Fatalf("JSON 42 vs 42.0 Compare3VL = (%v, %d, %v), want (true, 0, nil)", tri, c, err)
 	}
 
@@ -259,21 +279,31 @@ func TestCompareAllTypesAndErrors(t *testing.T) {
 	s1Null := record.StructValue([]record.Value{record.IntValue(1), record.NullValue()})
 	s2Null := record.StructValue([]record.Value{record.IntValue(2), record.NullValue()})
 
-	if tri, err := valcmp.Equal3VL(sNull1, sNull2); err != nil || tri != valcmp.TriFalse {
+	if tri, err := valcmp.Equal3VL(sNull1, sNull2, valcmp.CompareOptions{}); err != nil || tri != valcmp.TriFalse {
 		t.Fatalf("Equal3VL((NULL,1), (NULL,2)) = (%v, %v), want (false, nil)", tri, err)
 	}
-	if tri, err := valcmp.Equal3VL(s1Null, s1Null); err != nil || tri != valcmp.TriUnknown {
+	if tri, err := valcmp.Equal3VL(s1Null, s1Null, valcmp.CompareOptions{}); err != nil || tri != valcmp.TriUnknown {
 		t.Fatalf("Equal3VL((1,NULL), (1,NULL)) = (%v, %v), want (unknown, nil)", tri, err)
 	}
-	if tri, c, err := valcmp.Compare3VL(s1Null, s2Null); err != nil || tri != valcmp.TriFalse || c != -1 {
+	if tri, c, err := valcmp.Compare3VL(
+		s1Null,
+		s2Null,
+		valcmp.CompareOptions{},
+	); err != nil || tri != valcmp.TriFalse ||
+		c != -1 {
 		t.Fatalf("Compare3VL((1,NULL), (2,NULL)) = (%v, %d, %v), want (false, -1, nil)", tri, c, err)
 	}
-	if tri, _, err := valcmp.Compare3VL(sNull1, sNull2); err != nil || tri != valcmp.TriUnknown {
+	if tri, _, err := valcmp.Compare3VL(
+		sNull1,
+		sNull2,
+		valcmp.CompareOptions{},
+	); err != nil ||
+		tri != valcmp.TriUnknown {
 		t.Fatalf("Compare3VL((NULL,1), (NULL,2)) = (%v, %v), want unknown", tri, err)
 	}
 
 	// EnumID mismatch rejection.
-	if _, _, err := valcmp.Compare3VLWithOptions(
+	if _, _, err := valcmp.Compare3VL(
 		record.EnumValue(1), record.EnumValue(1),
 		valcmp.CompareOptions{LeftEnumID: 10, RightEnumID: 20},
 	); err == nil {
@@ -287,10 +317,10 @@ func TestCompareAllTypesAndErrors(t *testing.T) {
 	}
 
 	// Incompatible non-numeric types.
-	if _, _, err := valcmp.Compare3VL(record.IntValue(1), record.TextValue("1")); err == nil {
+	if _, _, err := valcmp.Compare3VL(record.IntValue(1), record.TextValue("1"), valcmp.CompareOptions{}); err == nil {
 		t.Fatal("expected error comparing int and text")
 	}
-	if _, _, err := valcmp.Compare3VL(record.DateValue(1), ts1); err == nil {
+	if _, _, err := valcmp.Compare3VL(record.DateValue(1), ts1, valcmp.CompareOptions{}); err == nil {
 		t.Fatal("expected error comparing date and timestamp")
 	}
 
@@ -352,7 +382,7 @@ func TestCompareAllTypesAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ToastValue err: %v", err)
 	}
-	if _, _, err := valcmp.Compare3VL(toastVal, record.TextValue("a")); err == nil {
+	if _, _, err := valcmp.Compare3VL(toastVal, record.TextValue("a"), valcmp.CompareOptions{}); err == nil {
 		t.Fatal("expected error comparing toast value")
 	}
 	if _, err := valcmp.HashValue(1, toastVal); err == nil {
@@ -474,7 +504,12 @@ func TestHashValue_ConsistencyAndPrecision(t *testing.T) {
 	for i := range len(jsonOrder) - 1 {
 		ja, _ := record.JSONTextValue([]byte(jsonOrder[i]))
 		jb, _ := record.JSONTextValue([]byte(jsonOrder[i+1]))
-		if tri, c, err := valcmp.Compare3VL(ja, jb); err != nil || tri != valcmp.TriFalse || c != -1 {
+		if tri, c, err := valcmp.Compare3VL(
+			ja,
+			jb,
+			valcmp.CompareOptions{},
+		); err != nil || tri != valcmp.TriFalse ||
+			c != -1 {
 			t.Fatalf("JSON %s < %s got (%v, %d, %v)", jsonOrder[i], jsonOrder[i+1], tri, c, err)
 		}
 	}
@@ -697,7 +732,14 @@ func TestCompareJSONB_HostileDAGAndMalformed(t *testing.T) {
 	}
 	dagVal := vals[0]
 	validArr, _ := record.JSONTextValue([]byte(`[null, null]`))
-	if _, _, err := valcmp.Compare3VL(dagVal, validArr); !errors.Is(err, record.ErrInvalidJSONB) {
+	if _, _, err := valcmp.Compare3VL(
+		dagVal,
+		validArr,
+		valcmp.CompareOptions{},
+	); !errors.Is(
+		err,
+		record.ErrInvalidJSONB,
+	) {
 		t.Fatalf("Compare3VL(aliased DAG) = %v, want ErrInvalidJSONB", err)
 	}
 	if _, err := valcmp.HashValue(1, dagVal); !errors.Is(err, record.ErrInvalidJSONB) {
@@ -729,7 +771,14 @@ func TestCompareJSONB_HostileDAGAndMalformed(t *testing.T) {
 		t.Fatalf("DecodeRow obj err: %v", err)
 	}
 	validObj, _ := record.JSONTextValue([]byte(`{"a":null}`))
-	if _, _, err := valcmp.Compare3VL(objVals[0], validObj); !errors.Is(err, record.ErrInvalidJSONB) {
+	if _, _, err := valcmp.Compare3VL(
+		objVals[0],
+		validObj,
+		valcmp.CompareOptions{},
+	); !errors.Is(
+		err,
+		record.ErrInvalidJSONB,
+	) {
 		t.Fatalf("Compare3VL(aliased object) = %v, want ErrInvalidJSONB", err)
 	}
 	if _, err := valcmp.HashValue(1, objVals[0]); !errors.Is(err, record.ErrInvalidJSONB) {
@@ -763,7 +812,14 @@ func TestCompareJSONB_HostileDAGAndMalformed(t *testing.T) {
 		copy(rowBad[7:], raw)
 		// Some fail at DecodeRow root O(1) framing; any that pass DecodeRow must fail in valcmp.
 		if dv, derr := record.DecodeRow(tornBuf(rowBad), schema, nil); derr == nil {
-			if _, _, err := valcmp.Compare3VL(dv[0], validObj); !errors.Is(err, record.ErrInvalidJSONB) {
+			if _, _, err := valcmp.Compare3VL(
+				dv[0],
+				validObj,
+				valcmp.CompareOptions{},
+			); !errors.Is(
+				err,
+				record.ErrInvalidJSONB,
+			) {
 				t.Fatalf("bad[%d] Compare3VL = %v, want ErrInvalidJSONB", idx, err)
 			}
 			if _, err := valcmp.HashValue(1, dv[0]); !errors.Is(err, record.ErrInvalidJSONB) {
@@ -796,7 +852,14 @@ func TestCompareJSONB_HostileDAGAndMalformed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecodeRow deep err: %v", err)
 	}
-	if _, _, err := valcmp.Compare3VL(deepVals[0], deepVals[0]); !errors.Is(err, record.ErrInvalidJSONB) {
+	if _, _, err := valcmp.Compare3VL(
+		deepVals[0],
+		deepVals[0],
+		valcmp.CompareOptions{},
+	); !errors.Is(
+		err,
+		record.ErrInvalidJSONB,
+	) {
 		t.Fatalf("Compare3VL(deep) = %v, want ErrInvalidJSONB", err)
 	}
 	if _, err := valcmp.HashValue(1, deepVals[0]); !errors.Is(err, record.ErrInvalidJSONB) {

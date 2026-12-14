@@ -242,24 +242,6 @@ func (c *SegmentCache) UsedBytes() int64 {
 	return c.usedBytes
 }
 
-// InvalidateManifest removes all cached segments and visibility maps for manifestID.
-func (c *SegmentCache) InvalidateManifest(manifestID page.ID) {
-	if c == nil || c.maxBytes <= 0 {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	for el := c.ll.Front(); el != nil; {
-		next := el.Next()
-		ent := el.Value.(*lruCacheEntry)
-		if ent.manifestID == manifestID {
-			c.removeElementLocked(el, ent)
-		}
-		el = next
-	}
-}
-
 // InvalidateBeforeEpoch removes all cached entries from epochs strictly below
 // minEpoch and rejects future cache lookups or insertions below minEpoch.
 func (c *SegmentCache) InvalidateBeforeEpoch(minEpoch uint64) {

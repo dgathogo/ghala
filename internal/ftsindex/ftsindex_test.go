@@ -49,6 +49,25 @@ func openMemPager(t *testing.T, encrypted bool, reserve uint16, cacheFrames int)
 	return p
 }
 
+func compactAllTest(ctx context.Context, rw pager.PageReadWriter, manifestID page.ID) error {
+	payloadLen, err := validateReader(ctx, rw, manifestID)
+	if err != nil {
+		return err
+	}
+	m, contIDs, err := loadManifest(ctx, rw, manifestID, payloadLen)
+	if err != nil {
+		return err
+	}
+	if len(m.Segments) == 0 || (len(m.Segments) == 1 && m.Segments[0].TombstoneCount == 0) {
+		return nil
+	}
+	targetTier := maxTier(m.Segments)
+	if len(m.Segments) > 1 && targetTier < math.MaxUint8 {
+		targetTier++
+	}
+	return compactRange(ctx, rw, manifestID, m, contIDs, 0, len(m.Segments)-1, targetTier, payloadLen)
+}
+
 func verifyPageAccounting(t *testing.T, p *pager.Pager, manifestID page.ID, hasManifest bool) VerifyStats {
 	t.Helper()
 	ctx := t.Context()
@@ -250,26 +269,26 @@ func TestPlaintextAndEncryptedLifecycleAndExactCounts(t *testing.T) {
 				t.Fatalf("after update: got %+v", st)
 			}
 
-			// AddTombstones for live keys [0, 5] and non-existent key [999].
+			// FlushSegment tombstones for live keys [0, 5] and non-existent key [999].
 			if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
-				return AddTombstones(ctx, rw, manifestID, []int64{0, 5, 999, 5})
+				return FlushSegment(ctx, rw, manifestID, nil, []int64{0, 5, 999, 5})
 			}); err != nil {
-				t.Fatalf("AddTombstones: %v", err)
+				t.Fatalf("FlushSegment tombstones: %v", err)
 			}
 			st = verifyPageAccounting(t, p, manifestID, true)
 			if st.LiveDocCount != 3 || st.SegmentCount != 3 {
-				t.Fatalf("after AddTombstones: got %+v", st)
+				t.Fatalf("after tombstones: got %+v", st)
 			}
 
-			// AddTombstones for already-dead/non-existent keys must be a no-op.
+			// Tombstones for already-dead/non-existent keys must be a no-op.
 			if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
-				return AddTombstones(ctx, rw, manifestID, []int64{0, 5, 999})
+				return FlushSegment(ctx, rw, manifestID, nil, []int64{0, 5, 999})
 			}); err != nil {
-				t.Fatalf("noop AddTombstones: %v", err)
+				t.Fatalf("noop tombstones: %v", err)
 			}
 			st = verifyPageAccounting(t, p, manifestID, true)
 			if st.LiveDocCount != 3 || st.SegmentCount != 3 {
-				t.Fatalf("after noop AddTombstones: got %+v", st)
+				t.Fatalf("after noop tombstones: got %+v", st)
 			}
 
 			// Re-insert deleted RowKey 5.
@@ -336,7 +355,7 @@ func TestMultiBlockPostingsAndExactBlockBounds(t *testing.T) {
 	}
 }
 
-func TestTieredCompactionNoTombstoneResurrectionAndCompactAll(t *testing.T) {
+func TestTieredCompactionNoTombstoneResurrection(t *testing.T) {
 	p := openMemPager(t, false, 0, pager.MinCacheFrames)
 	ctx := t.Context()
 
@@ -413,23 +432,23 @@ func TestTieredCompactionNoTombstoneResurrectionAndCompactAll(t *testing.T) {
 		t.Fatalf("tombstone resurrection check failed! LiveDocCount=%d, want 11 (stats=%+v)", st.LiveDocCount, st)
 	}
 
-	// CompactAll merges all remaining segments and drops tombstones.
+	// compactAllTest merges all remaining segments and drops tombstones.
 	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
-		return CompactAll(ctx, rw, manifestID)
+		return compactAllTest(ctx, rw, manifestID)
 	}); err != nil {
-		t.Fatalf("CompactAll: %v", err)
+		t.Fatalf("compactAllTest: %v", err)
 	}
 	st = verifyPageAccounting(t, p, manifestID, true)
 	if st.SegmentCount != 1 || st.LiveDocCount != 11 || st.TotalTombstones != 0 {
-		t.Fatalf("after CompactAll: %+v", st)
+		t.Fatalf("after compactAllTest: %+v", st)
 	}
 
 	// Delete all 11 docs -> dead ratio >= 30% triggers MaybeCompact to reclaim everything to 0 segments!
 	allKeys := []int64{2, 11, 12, 21, 22, 31, 32, 100, 101, 102, 103}
 	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
-		return AddTombstones(ctx, rw, manifestID, allKeys)
+		return FlushSegment(ctx, rw, manifestID, nil, allKeys)
 	}); err != nil {
-		t.Fatalf("AddTombstones all: %v", err)
+		t.Fatalf("FlushSegment all tombstones: %v", err)
 	}
 	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 		var err error
@@ -466,7 +485,7 @@ func TestSavepointRollbackAndConcurrentReadTxRace(t *testing.T) {
 		t.Fatalf("setup: %v", err)
 	}
 
-	// User savepoint rollback across FlushSegment, AddTombstones, CompactAll, and Drop.
+	// User savepoint rollback across FlushSegment and Drop.
 	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 		if err := rw.Savepoint(ctx, "user_sp"); err != nil {
 			return err
@@ -854,7 +873,7 @@ func TestMultiPageManifestGrowthAndShrink(t *testing.T) {
 
 	// At UsableSize=7936 (PayloadLen=7904), each SegmentMeta is 36B so ~218 fit on 1 page.
 	// Flush 230 tiny segments inside one transaction to force multi-page manifest growth,
-	// then CompactAll to shrink manifest back to 1 page and verify old continuation pages freed.
+	// then compact to shrink manifest back to 1 page and verify old continuation pages freed.
 	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 		for i := range 230 {
 			if err := FlushSegment(ctx, rw, manifestID, []Document{
@@ -874,14 +893,14 @@ func TestMultiPageManifestGrowthAndShrink(t *testing.T) {
 	}
 
 	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
-		return CompactAll(ctx, rw, manifestID)
+		return compactAllTest(ctx, rw, manifestID)
 	}); err != nil {
-		t.Fatalf("CompactAll: %v", err)
+		t.Fatalf("compactAllTest: %v", err)
 	}
 
 	st = verifyPageAccounting(t, p, manifestID, true)
 	if st.ManifestPages != 1 || st.SegmentCount != 1 || st.LiveDocCount != 230 {
-		t.Fatalf("expected shrunk 1-page manifest after CompactAll, got %+v", st)
+		t.Fatalf("expected shrunk 1-page manifest after compactAllTest, got %+v", st)
 	}
 }
 
@@ -1010,8 +1029,8 @@ func TestHostileBlockDirRelOffsetWraparound(t *testing.T) {
 		if _, _, err := Verify(ctx, rw, manifestID); !errors.Is(err, ErrCorruptIndex) {
 			return fmt.Errorf("Verify wraparound: got %w, want ErrCorruptIndex", err)
 		}
-		if err := CompactAll(ctx, rw, manifestID); !errors.Is(err, ErrCorruptIndex) {
-			return fmt.Errorf("CompactAll wraparound: got %w, want ErrCorruptIndex", err)
+		if err := compactAllTest(ctx, rw, manifestID); !errors.Is(err, ErrCorruptIndex) {
+			return fmt.Errorf("compactAllTest wraparound: got %w, want ErrCorruptIndex", err)
 		}
 		return nil
 	}); err != nil {

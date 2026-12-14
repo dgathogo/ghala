@@ -159,7 +159,7 @@ func TestFTSCreateBackfillDMLSavepointsAndDropPlaintextAndEncrypted(t *testing.T
 				if err != nil || !accelerable {
 					t.Fatalf("ExtractMandatoryTrigrams = (%v, %v, %v)", tris, accelerable, err)
 				}
-				cands, err := ftsindex.IntersectTrigrams(ctx, rw, tidxT.RootPageID, tris, 0)
+				cands, err := ftsindex.IntersectTrigrams(ctx, rw, tidxT.RootPageID, tris, ftsindex.TrigramOptions{})
 				if err != nil || len(cands) != 1 || cands[0] != 1 {
 					t.Fatalf("IntersectTrigrams = (%v, %v), want ([1], nil)", cands, err)
 				}

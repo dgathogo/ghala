@@ -146,11 +146,6 @@ func readCellPayload(
 	return record.ReadToast(ctx, r, ptr, maxValBytes)
 }
 
-// Get returns the row payload for key, resolving whole-row overflow if stored out-of-line.
-func (t Table) Get(ctx context.Context, r pager.PageReader, key int64) ([]byte, bool, error) {
-	return t.GetInto(ctx, r, key, nil)
-}
-
 // GetInto copies the row payload for key into dst[:0], resolving whole-row overflow if stored out-of-line.
 func (t Table) GetInto(ctx context.Context, r pager.PageReader, key int64, dst []byte) ([]byte, bool, error) {
 	base := dst[:0]
@@ -292,7 +287,7 @@ func (t Table) upsert(
 		cellData := row
 		var ptrBuf [record.ToastPointerSize]byte
 		if len(row) > MaxInlineCellSize {
-			newToastPtr, err := record.WriteToastWithLimit(ctx, rw, row, effectiveMax)
+			newToastPtr, err := record.WriteToast(ctx, rw, row, effectiveMax)
 			if err != nil {
 				return err
 			}

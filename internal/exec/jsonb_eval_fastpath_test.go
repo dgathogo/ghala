@@ -39,7 +39,10 @@ func makeJSONGetExpr(pathExpr, docExpr prql.Expr) *prql.Call {
 
 func makeJSONColChunk(t *testing.T, ct ColumnType, vals []record.Value, sel []uint32) *Chunk {
 	t.Helper()
-	c := NewChunk([]ColumnType{ct}, len(vals))
+	c, err := NewChunk([]ColumnType{ct}, len(vals), nil)
+	if err != nil {
+		t.Fatalf("NewChunk: %v", err)
+	}
 	for _, v := range vals {
 		if err := c.Cols[0].AppendValue(v); err != nil {
 			t.Fatalf("AppendValue(%v): %v", v, err)
@@ -62,15 +65,15 @@ func assertScalarBatchAndFilterParity(
 	params Params,
 ) *Vector {
 	t.Helper()
-	ev, err := NewExprEvaluator(expr, inputTypes)
+	ev, err := NewExprEvaluator(expr, inputTypes, nil)
 	if err != nil {
 		t.Fatalf("NewExprEvaluator: %v", err)
 	}
 	ectx := &EvalContext{Params: params, HasNow: true}
 	ctx := context.Background()
-	vec, err := ev.EvalBatchWithContext(ctx, chunk, nil, ectx)
+	vec, err := ev.EvalBatch(ctx, chunk, nil, ectx)
 	if err != nil {
-		t.Fatalf("EvalBatchWithContext: %v", err)
+		t.Fatalf("EvalBatch: %v", err)
 	}
 
 	n := chunk.LogicalLen()
@@ -95,9 +98,9 @@ func assertScalarBatchAndFilterParity(
 	}
 
 	if vec.Type() == record.TypeBool {
-		gotSel, ferr := ev.EvalFilterWithContext(ctx, chunk, nil, ectx)
+		gotSel, ferr := ev.EvalFilter(ctx, chunk, nil, ectx)
 		if ferr != nil {
-			t.Fatalf("EvalFilterWithContext: %v", ferr)
+			t.Fatalf("EvalFilter: %v", ferr)
 		}
 		var wantSel []uint32
 		for i := range n {
@@ -127,7 +130,7 @@ func valuesEqualStrict(a, b record.Value) bool {
 	if a.Type() == record.TypeFloat && math.IsNaN(a.Float64()) && math.IsNaN(b.Float64()) {
 		return true
 	}
-	tri, err := valcmp.Equal3VLWithOptions(a, b, valcmp.CompareOptions{})
+	tri, err := valcmp.Equal3VL(a, b, valcmp.CompareOptions{})
 	return err == nil && tri == valcmp.TriTrue
 }
 
@@ -233,11 +236,11 @@ func TestJSONGet_CompiledPathAndBatchFastPaths(t *testing.T) {
 			mustEncodeJSONB(t, `{"k":true}`),
 		}
 		hChunk := makeJSONColChunk(t, ctJSON, heteroDocs, nil)
-		evHetero, err := NewExprEvaluator(makeJSONGetExpr(litPath("$.k"), colDoc), []ColumnType{ctJSON})
+		evHetero, err := NewExprEvaluator(makeJSONGetExpr(litPath("$.k"), colDoc), []ColumnType{ctJSON}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		vHetero, err := evHetero.EvalBatchWithContext(context.Background(), hChunk, nil, nil)
+		vHetero, err := evHetero.EvalBatch(context.Background(), hChunk, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -356,12 +359,12 @@ func TestJSONGet_CompiledPathAndBatchFastPaths(t *testing.T) {
 		cText.Close()
 
 		// NULL doc + invalid path -> returns NULL (NOT ErrInvalidJSONPath).
-		evBadPath, err := NewExprEvaluator(makeJSONGetExpr(litPath("invalid..path"), colDoc), []ColumnType{ctJSON})
+		evBadPath, err := NewExprEvaluator(makeJSONGetExpr(litPath("invalid..path"), colDoc), []ColumnType{ctJSON}, nil)
 		if err != nil {
 			t.Fatalf("NewExprEvaluator(invalid path): %v", err)
 		}
 		cNull := makeJSONColChunk(t, ctJSON, []record.Value{record.NullValue()}, nil)
-		vNull, err := evBadPath.EvalBatchWithContext(ctx, cNull, nil, nil)
+		vNull, err := evBadPath.EvalBatch(ctx, cNull, nil, nil)
 		if err != nil || vNull.Len() != 1 || !vNull.IsNull(0) {
 			t.Fatalf("null doc + bad path = (%v, %v), want [NULL]", vNull, err)
 		}
@@ -370,7 +373,7 @@ func TestJSONGet_CompiledPathAndBatchFastPaths(t *testing.T) {
 
 		// Non-NULL doc + invalid path -> ErrInvalidArgument wrapping ErrInvalidJSONPath.
 		cNonNull := makeJSONColChunk(t, ctJSON, []record.Value{mustEncodeJSONB(t, `{"a":1}`)}, nil)
-		_, err = evBadPath.EvalBatchWithContext(ctx, cNonNull, nil, nil)
+		_, err = evBadPath.EvalBatch(ctx, cNonNull, nil, nil)
 		if !errors.Is(err, jsonb.ErrInvalidJSONPath) {
 			t.Fatalf("non-null doc + bad path = %v, want ErrInvalidJSONPath", err)
 		}
@@ -379,12 +382,16 @@ func TestJSONGet_CompiledPathAndBatchFastPaths(t *testing.T) {
 		// Wrong doc type + invalid path -> ErrTypeMismatch (before path validation).
 		ctInt := ColumnType{Type: record.TypeInt, Nullable: true}
 		colInt := &prql.ColumnRef{Index: 0, Name: "x", Type: prql.TypeInt}
-		evWrongType, err := NewExprEvaluator(makeJSONGetExpr(litPath("invalid..path"), colInt), []ColumnType{ctInt})
+		evWrongType, err := NewExprEvaluator(
+			makeJSONGetExpr(litPath("invalid..path"), colInt),
+			[]ColumnType{ctInt},
+			nil,
+		)
 		if err != nil {
 			t.Fatal(err)
 		}
 		cInt := makeJSONColChunk(t, ctInt, []record.Value{record.IntValue(7)}, nil)
-		_, err = evWrongType.EvalBatchWithContext(ctx, cInt, nil, nil)
+		_, err = evWrongType.EvalBatch(ctx, cInt, nil, nil)
 		if !errors.Is(err, record.ErrTypeMismatch) {
 			t.Fatalf("wrong doc type + bad path = %v, want ErrTypeMismatch", err)
 		}
@@ -392,15 +399,18 @@ func TestJSONGet_CompiledPathAndBatchFastPaths(t *testing.T) {
 
 		// Corrupt UTF-8 string element inside raw Vector cell must still error even with NULL RHS.
 		badStrObj := makeRawSingleKeyObject(t, "k", append([]byte{byte(jsonb.TypeString), 2, 0, 0, 0}, 0xff, 0xfe))
-		cBadUTF8 := NewChunk([]ColumnType{ctJSON}, 1)
+		cBadUTF8, err := NewChunk([]ColumnType{ctJSON}, 1, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := cBadUTF8.Cols[0].appendRawVarBytes(badStrObj); err != nil {
 			t.Fatal(err)
 		}
 		cBadUTF8.Len = 1
 		defer cBadUTF8.Close()
 
-		evExtract, _ := NewExprEvaluator(makeJSONGetExpr(litPath("$.k"), colDoc), []ColumnType{ctJSON})
-		_, err = evExtract.EvalBatchWithContext(ctx, cBadUTF8, nil, nil)
+		evExtract, _ := NewExprEvaluator(makeJSONGetExpr(litPath("$.k"), colDoc), []ColumnType{ctJSON}, nil)
+		_, err = evExtract.EvalBatch(ctx, cBadUTF8, nil, nil)
 		if !errors.Is(err, record.ErrInvalidUTF8) {
 			t.Fatalf("corrupt UTF-8 extract err = %v, want ErrInvalidUTF8", err)
 		}
@@ -409,26 +419,29 @@ func TestJSONGet_CompiledPathAndBatchFastPaths(t *testing.T) {
 			Left:  makeJSONGetExpr(litPath("$.k"), colDoc),
 			Right: &prql.Literal{Type: prql.TypeNull},
 			Type:  prql.TypeBool,
-		}, []ColumnType{ctJSON})
-		_, err = evCmpNullRHS.EvalBatchWithContext(ctx, cBadUTF8, nil, nil)
+		}, []ColumnType{ctJSON}, nil)
+		_, err = evCmpNullRHS.EvalBatch(ctx, cBadUTF8, nil, nil)
 		if !errors.Is(err, record.ErrInvalidUTF8) {
 			t.Fatalf("corrupt UTF-8 compare NULL RHS err = %v, want ErrInvalidUTF8", err)
 		}
 
 		// Corrupt nested object/array extracted or compared against NULL RHS must fail closed.
 		badNested := makeRawSingleKeyObject(t, "k", []byte{byte(jsonb.TypeObject), 9, 0, 0, 0, 5, 0, 0, 0})
-		cBadNested := NewChunk([]ColumnType{ctJSON}, 1)
+		cBadNested, err := NewChunk([]ColumnType{ctJSON}, 1, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := cBadNested.Cols[0].appendRawVarBytes(badNested); err != nil {
 			t.Fatal(err)
 		}
 		cBadNested.Len = 1
 		defer cBadNested.Close()
 
-		_, err = evExtract.EvalBatchWithContext(ctx, cBadNested, nil, nil)
+		_, err = evExtract.EvalBatch(ctx, cBadNested, nil, nil)
 		if !errors.Is(err, record.ErrInvalidJSONB) {
 			t.Fatalf("corrupt nested extract err = %v, want ErrInvalidJSONB", err)
 		}
-		_, err = evCmpNullRHS.EvalBatchWithContext(ctx, cBadNested, nil, nil)
+		_, err = evCmpNullRHS.EvalBatch(ctx, cBadNested, nil, nil)
 		if !errors.Is(err, record.ErrInvalidJSONB) {
 			t.Fatalf("corrupt nested cmp NULL RHS err = %v, want ErrInvalidJSONB", err)
 		}
@@ -454,7 +467,10 @@ func TestJSONGet_CompiledPathAndBatchFastPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		chunk := NewChunk([]ColumnType{ctJSON}, 100)
+		chunk, err := NewChunk([]ColumnType{ctJSON}, 100, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		for i := range 100 {
 			bin := binBeta
 			if i%5 == 0 {
@@ -473,14 +489,14 @@ func TestJSONGet_CompiledPathAndBatchFastPaths(t *testing.T) {
 			Left:  makeJSONGetExpr(litPath("$.kind"), colDoc),
 			Right: &prql.Literal{Type: prql.TypeText, Value: "alpha"},
 			Type:  prql.TypeBool,
-		}, []ColumnType{ctJSON})
+		}, []ColumnType{ctJSON}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		selBuf := make([]uint32, 0, 100)
 		filterAllocs := testing.AllocsPerRun(20, func() {
 			var ferr error
-			selBuf, ferr = evFilter.EvalFilterWithContext(ctx, chunk, selBuf[:0], nil)
+			selBuf, ferr = evFilter.EvalFilter(ctx, chunk, selBuf[:0], nil)
 			if ferr != nil || len(selBuf) != 20 {
 				t.Fatalf("filter = (%d, %v), want 20", len(selBuf), ferr)
 			}
@@ -489,12 +505,12 @@ func TestJSONGet_CompiledPathAndBatchFastPaths(t *testing.T) {
 			t.Fatalf("100-row EvalFilter allocs = %.1f, want <= 25", filterAllocs)
 		}
 
-		evExtract, err := NewExprEvaluator(makeJSONGetExpr(litPath("$.kind"), colDoc), []ColumnType{ctJSON})
+		evExtract, err := NewExprEvaluator(makeJSONGetExpr(litPath("$.kind"), colDoc), []ColumnType{ctJSON}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		extractAllocs := testing.AllocsPerRun(20, func() {
-			v, eerr := evExtract.EvalBatchWithContext(ctx, chunk, nil, nil)
+			v, eerr := evExtract.EvalBatch(ctx, chunk, nil, nil)
 			if eerr != nil || v.Len() != 100 {
 				t.Fatalf("extract = (%v, %v)", v, eerr)
 			}

@@ -34,7 +34,7 @@ func evalOrBorrowVector(
 			return colVec, true, 0, nil
 		}
 	}
-	vec, err := eval.EvalBatchWithContext(ctx, chunk, mem, evalCtx)
+	vec, err := eval.EvalBatch(ctx, chunk, mem, evalCtx)
 	if err != nil {
 		return nil, false, 0, err
 	}
@@ -234,7 +234,7 @@ func equal3VLVectorRows(a *Vector, rowA int, b *Vector, rowB int, opts valcmp.Co
 	}
 	at, bt := a.Type(), b.Type()
 	if at == record.TypeJSON || bt == record.TypeJSON || at == record.TypeStruct || bt == record.TypeStruct {
-		eq, err := valcmp.Equal3VLWithOptions(a.GetValue(rowA), b.GetValue(rowB), opts)
+		eq, err := valcmp.Equal3VL(a.GetValue(rowA), b.GetValue(rowB), opts)
 		return eq == valcmp.TriTrue, err
 	}
 	c, err := compareVectorRows(a, rowA, b, rowB, valcmp.OrderOptions{

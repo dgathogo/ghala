@@ -301,13 +301,6 @@ func TestKeyOrderIsomorphismAndRoundTripAllTypes(t *testing.T) {
 								wantCmp,
 							)
 						}
-						tcmp, err := CompareKeyTuples(spec, []Value{ordered[i]}, []Value{ordered[j]})
-						if err != nil {
-							t.Fatalf("CompareKeyTuples: %v", err)
-						}
-						if tcmp != wantCmp {
-							t.Fatalf("CompareKeyTuples(%d,%d)=%d want %d", i, j, tcmp, wantCmp)
-						}
 					}
 				}
 			}
@@ -440,9 +433,6 @@ func TestCompositeKeyTieBreakingAndLimitsAndHostileDecode(t *testing.T) {
 	) {
 		t.Fatalf("oversize text key = %v, want ErrIndexKeyTooLarge", err)
 	}
-	if _, err := CompareKeyTuples(tSpec, []Value{TextValue("a")}, nil); !errors.Is(err, ErrSchemaMismatch) {
-		t.Fatalf("CompareKeyTuples len mismatch = %v", err)
-	}
 
 	// Hostile DecodeKey cases.
 	hostileCases := []struct {
@@ -537,21 +527,6 @@ func TestCompositeKeyTieBreakingAndLimitsAndHostileDecode(t *testing.T) {
 				t.Fatalf("DecodeKey(%s) failed to rollback dst", hc.name)
 			}
 		})
-	}
-
-	// RowKey helpers.
-	for _, rk := range []int64{math.MinInt64, -1, 0, 1, math.MaxInt64} {
-		enc := AppendRowKey(nil, rk)
-		if len(enc) != 8 {
-			t.Fatalf("RowKey len = %d", len(enc))
-		}
-		got, err := DecodeRowKey(enc)
-		if err != nil || got != rk {
-			t.Fatalf("DecodeRowKey(%d) = (%d, %v)", rk, got, err)
-		}
-	}
-	if _, err := DecodeRowKey([]byte{1, 2, 3}); !errors.Is(err, ErrCorruptKey) {
-		t.Fatalf("short RowKey = %v", err)
 	}
 }
 

@@ -184,13 +184,8 @@ type ExprEvaluator struct {
 	rc         regexCache
 }
 
-// NewExprEvaluator compiles expr against inputTypes into a reusable ExprEvaluator.
-func NewExprEvaluator(expr prql.Expr, inputTypes []ColumnType) (*ExprEvaluator, error) {
-	return NewExprEvaluatorWithSchema(expr, inputTypes, nil)
-}
-
-// NewExprEvaluatorWithSchema compiles expr with optional PRQL column metadata.
-func NewExprEvaluatorWithSchema(
+// NewExprEvaluator compiles expr against inputTypes and optional PRQL column metadata.
+func NewExprEvaluator(
 	expr prql.Expr,
 	inputTypes []ColumnType,
 	schema []prql.Column,
@@ -406,15 +401,10 @@ func (e *ExprEvaluator) OutputType() ColumnType {
 	return e.root.outType.clone()
 }
 
-// EvalBatch evaluates the compiled expression over the selected rows of chunk.
-func (e *ExprEvaluator) EvalBatch(ctx context.Context, chunk *Chunk, mem *MemoryAccount) (*Vector, error) {
-	return e.EvalBatchWithContext(ctx, chunk, mem, nil)
-}
-
 var emptySelection = []uint32{}
 
-// EvalBatchWithContext evaluates the compiled expression with explicit runtime context.
-func (e *ExprEvaluator) EvalBatchWithContext(
+// EvalBatch evaluates the compiled expression over chunk with optional runtime context.
+func (e *ExprEvaluator) EvalBatch(
 	ctx context.Context,
 	chunk *Chunk,
 	mem *MemoryAccount,
@@ -447,18 +437,9 @@ func (e *ExprEvaluator) EvalBatchWithContext(
 	return evalBatchNode(ctx, e.root, chunk, sel, mem, &runCtx, &e.rc)
 }
 
-// EvalFilter evaluates a boolean predicate over the selected rows of chunk,
-// appending matching physical row indices to dstSel[:0].
+// EvalFilter evaluates a boolean predicate over chunk, appending matching physical
+// row indices to dstSel[:0].
 func (e *ExprEvaluator) EvalFilter(
-	ctx context.Context,
-	chunk *Chunk,
-	dstSel []uint32,
-) ([]uint32, error) {
-	return e.EvalFilterWithContext(ctx, chunk, dstSel, nil)
-}
-
-// EvalFilterWithContext evaluates a boolean predicate with explicit runtime context.
-func (e *ExprEvaluator) EvalFilterWithContext(
 	ctx context.Context,
 	chunk *Chunk,
 	dstSel []uint32,
@@ -500,7 +481,7 @@ func (e *ExprEvaluator) EvalFilterWithContext(
 	if ectx != nil {
 		mem = ectx.Mem
 	}
-	vec, err := e.EvalBatchWithContext(ctx, chunk, mem, ectx)
+	vec, err := e.EvalBatch(ctx, chunk, mem, ectx)
 	if err != nil {
 		return nil, err
 	}
@@ -562,18 +543,8 @@ func normalizeBatchContext(ectx *EvalContext, schema []prql.Column) EvalContext 
 	return out
 }
 
-// EvalScalar evaluates expr over a single row and parameter list.
-func EvalScalar(expr prql.Expr, row RowView, params Params) (record.Value, error) {
-	return EvalScalarWithContext(expr, &EvalContext{
-		Row:    row,
-		Params: params,
-		Now:    time.Now().UTC(),
-		HasNow: true,
-	})
-}
-
-// EvalScalarWithContext evaluates expr with explicit EvalContext.
-func EvalScalarWithContext(expr prql.Expr, ectx *EvalContext) (record.Value, error) {
+// EvalScalar evaluates expr with optional EvalContext.
+func EvalScalar(expr prql.Expr, ectx *EvalContext) (record.Value, error) {
 	if expr == nil {
 		return record.Value{}, fmt.Errorf("%w: nil expression", ErrInvalidArgument)
 	}
@@ -1112,7 +1083,7 @@ func evalInCall(node *evalNode, ectx *EvalContext, rc *regexCache) (record.Value
 				return record.Value{}, err
 			}
 			opts := compareOptionsForExprs(node.children[1].expr, itemNode.expr)
-			eq, err := valcmp.Equal3VLWithOptions(needle, iv, opts)
+			eq, err := valcmp.Equal3VL(needle, iv, opts)
 			if err != nil {
 				return record.Value{}, err
 			}
@@ -1131,7 +1102,7 @@ func evalInCall(node *evalNode, ectx *EvalContext, rc *regexCache) (record.Value
 				return record.Value{}, err
 			}
 			opts := compareOptionsForExprs(node.children[1].expr, collNode.children[0].expr)
-			tri, cmpRes, err := valcmp.Compare3VLWithOptions(needle, sv, opts)
+			tri, cmpRes, err := valcmp.Compare3VL(needle, sv, opts)
 			if err != nil {
 				return record.Value{}, err
 			}
@@ -1154,7 +1125,7 @@ func evalInCall(node *evalNode, ectx *EvalContext, rc *regexCache) (record.Value
 				return record.Value{}, err
 			}
 			opts := compareOptionsForExprs(node.children[1].expr, collNode.children[1].expr)
-			tri, cmpRes, err := valcmp.Compare3VLWithOptions(needle, ev, opts)
+			tri, cmpRes, err := valcmp.Compare3VL(needle, ev, opts)
 			if err != nil {
 				return record.Value{}, err
 			}
@@ -1715,7 +1686,7 @@ func newSafeVector(colType ColumnType, capRows int, mem *MemoryAccount) (*Vector
 	if !isStorableColumnType(ct) {
 		ct = ColumnType{Type: record.TypeBool, Nullable: true}
 	}
-	return NewVectorWithMemory(ct, capRows, mem)
+	return NewVector(ct, capRows, mem)
 }
 
 func evalBatchNode(
@@ -1841,7 +1812,7 @@ func evalColumnRefBatch(
 	}
 
 	n := logicalCount(chunk, sel)
-	out, err := NewVectorWithMemory(src.ColumnType(), n, mem)
+	out, err := NewVector(src.ColumnType(), n, mem)
 	if err != nil {
 		return nil, err
 	}
@@ -1877,7 +1848,7 @@ func evalRowRefBatch(ex *prql.RowRef, chunk *Chunk, sel []uint32, mem *MemoryAcc
 		fields[i] = chunk.Cols[ex.Offset+i].ColumnType()
 	}
 	n := logicalCount(chunk, sel)
-	out, err := NewVectorWithMemory(ColumnType{Type: record.TypeStruct, StructFields: fields}, n, mem)
+	out, err := NewVector(ColumnType{Type: record.TypeStruct, StructFields: fields}, n, mem)
 	if err != nil {
 		return nil, err
 	}
@@ -1923,7 +1894,7 @@ func evalTupleBatch(
 		childVecs[i] = cv
 		fieldTypes[i] = cv.ColumnType()
 	}
-	out, err := NewVectorWithMemory(ColumnType{Type: record.TypeStruct, StructFields: fieldTypes}, n, mem)
+	out, err := NewVector(ColumnType{Type: record.TypeStruct, StructFields: fieldTypes}, n, mem)
 	if err != nil {
 		return nil, err
 	}
@@ -1960,7 +1931,7 @@ func evalUnaryBatch(
 		if sub.Type() != record.TypeInt && sub.Type() != record.TypeFloat && !allNullVector(sub) {
 			return nil, fmt.Errorf("%w: unary '+' requires numeric operand, got %s", record.ErrTypeMismatch, sub.Type())
 		}
-		out, err := NewVectorWithMemory(sub.ColumnType(), n, mem)
+		out, err := NewVector(sub.ColumnType(), n, mem)
 		if err != nil {
 			return nil, err
 		}
@@ -1973,7 +1944,7 @@ func evalUnaryBatch(
 		return out, nil
 	}
 	if ex.Op == token.TokenNot && sub.Type() == record.TypeBool {
-		out, err := NewVectorWithMemory(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
+		out, err := NewVector(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
 		if err != nil {
 			return nil, err
 		}
@@ -1992,7 +1963,7 @@ func evalUnaryBatch(
 		return out, nil
 	}
 	if ex.Op == token.TokenMinus && sub.Type() == record.TypeInt {
-		out, err := NewVectorWithMemory(ColumnType{Type: record.TypeInt, Nullable: true}, n, mem)
+		out, err := NewVector(ColumnType{Type: record.TypeInt, Nullable: true}, n, mem)
 		if err != nil {
 			return nil, err
 		}
@@ -2053,7 +2024,7 @@ func evalIsNullBatch(
 	}
 	defer sub.Close()
 	n := sub.Len()
-	out, err := NewVectorWithMemory(ColumnType{Type: record.TypeBool}, n, mem)
+	out, err := NewVector(ColumnType{Type: record.TypeBool}, n, mem)
 	if err != nil {
 		return nil, err
 	}
@@ -2159,7 +2130,7 @@ func evalLogicalAndBatch(
 		}
 	}
 
-	out, err := NewVectorWithMemory(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
+	out, err := NewVector(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
 	if err != nil {
 		return nil, err
 	}
@@ -2239,7 +2210,7 @@ func evalLogicalOrBatch(
 		}
 	}
 
-	out, err := NewVectorWithMemory(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
+	out, err := NewVector(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
 	if err != nil {
 		return nil, err
 	}
@@ -2353,7 +2324,7 @@ func evalArithBatchVectors(
 ) (*Vector, error) {
 	if lv.Type() == record.TypeInt && rv.Type() == record.TypeInt &&
 		op != token.TokenSlash && op != token.TokenPow {
-		out, err := NewVectorWithMemory(ColumnType{Type: record.TypeInt, Nullable: true}, n, mem)
+		out, err := NewVector(ColumnType{Type: record.TypeInt, Nullable: true}, n, mem)
 		if err != nil {
 			return nil, err
 		}
@@ -2389,7 +2360,7 @@ func evalArithBatchVectors(
 		return out, nil
 	}
 	if lv.Type() == record.TypeFloat && rv.Type() == record.TypeFloat && op != token.TokenIntDiv {
-		out, err := NewVectorWithMemory(ColumnType{Type: record.TypeFloat, Nullable: true}, n, mem)
+		out, err := NewVector(ColumnType{Type: record.TypeFloat, Nullable: true}, n, mem)
 		if err != nil {
 			return nil, err
 		}
@@ -2467,7 +2438,7 @@ func evalCompareBatchVectors(
 	dynamicCompare bool,
 	mem *MemoryAccount,
 ) (*Vector, error) {
-	out, err := NewVectorWithMemory(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
+	out, err := NewVector(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
 	if err != nil {
 		return nil, err
 	}
@@ -2635,7 +2606,7 @@ func evalMatchBatchVectors(
 	mem *MemoryAccount,
 	rc *regexCache,
 ) (*Vector, error) {
-	out, err := NewVectorWithMemory(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
+	out, err := NewVector(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
 	if err != nil {
 		return nil, err
 	}
@@ -2848,7 +2819,7 @@ func evalFStringBatch(
 		partVecs[i] = pv
 	}
 
-	out, err := NewVectorWithMemory(ColumnType{Type: record.TypeText, Nullable: true}, n, mem)
+	out, err := NewVector(ColumnType{Type: record.TypeText, Nullable: true}, n, mem)
 	if err != nil {
 		return nil, err
 	}
@@ -3164,7 +3135,7 @@ func tryEvalColScalarBinaryBatch(
 		return nil, false, nil
 	}
 	n := logicalCount(chunk, sel)
-	out, err := NewVectorWithMemory(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
+	out, err := NewVector(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
 	if err != nil {
 		return nil, true, err
 	}
@@ -3221,7 +3192,7 @@ func evalTextPredBatch(
 		if subVal, _, rok := resolveConstOrParam(node.children[0], ectx); rok &&
 			!subVal.IsToast() && !subVal.IsNull() &&
 			subVal.Type() == record.TypeText && utf8.ValidString(subVal.Text()) {
-			out, err := NewVectorWithMemory(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
+			out, err := NewVector(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
 			if err != nil {
 				return nil, true, err
 			}
@@ -3276,7 +3247,7 @@ func evalTextPredBatch(
 	if lv.Type() != record.TypeText || rv.Type() != record.TypeText {
 		return nil, false, nil
 	}
-	out, err := NewVectorWithMemory(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
+	out, err := NewVector(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
 	if err != nil {
 		return nil, true, err
 	}
@@ -3646,7 +3617,7 @@ func compiledJSONGetCol(node *evalNode, chunk *Chunk) (*Vector, jsonb.CompiledPa
 }
 
 func allocTypedNullableVector(typ record.Type, capRows, nullPrefix int, mem *MemoryAccount) (*Vector, error) {
-	out, err := NewVectorWithMemory(ColumnType{Type: typ, Nullable: true}, capRows, mem)
+	out, err := NewVector(ColumnType{Type: typ, Nullable: true}, capRows, mem)
 	if err != nil {
 		return nil, err
 	}
@@ -3660,7 +3631,7 @@ func allocTypedNullableVector(typ record.Type, capRows, nullPrefix int, mem *Mem
 }
 
 func widenIntVectorToFloat(src *Vector, capRows int, mem *MemoryAccount) (*Vector, error) {
-	dst, err := NewVectorWithMemory(ColumnType{Type: record.TypeFloat, Nullable: true}, capRows, mem)
+	dst, err := NewVector(ColumnType{Type: record.TypeFloat, Nullable: true}, capRows, mem)
 	if err != nil {
 		return nil, err
 	}
@@ -3900,7 +3871,7 @@ func tryEvalJSONGetCompareBatch(
 	}
 
 	n := logicalCount(chunk, sel)
-	out, err := NewVectorWithMemory(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
+	out, err := NewVector(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
 	if err != nil {
 		return nil, true, err
 	}
@@ -4376,7 +4347,7 @@ func evalInCallBatch(
 	needleNode := node.children[1]
 	n := logicalCount(chunk, sel)
 	if n == 0 {
-		return NewVectorWithMemory(ColumnType{Type: record.TypeBool, Nullable: true}, 0, mem)
+		return NewVector(ColumnType{Type: record.TypeBool, Nullable: true}, 0, mem)
 	}
 
 	var nv *Vector
@@ -4398,7 +4369,7 @@ func evalInCallBatch(
 		defer nv.Close()
 	}
 
-	out, err := NewVectorWithMemory(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
+	out, err := NewVector(ColumnType{Type: record.TypeBool, Nullable: true}, n, mem)
 	if err != nil {
 		return nil, err
 	}
@@ -4581,7 +4552,7 @@ func evalMathUnaryBatch(
 	}
 	defer arg.Close()
 	n := arg.Len()
-	out, err := NewVectorWithMemory(ColumnType{Type: record.TypeFloat, Nullable: true}, n, mem)
+	out, err := NewVector(ColumnType{Type: record.TypeFloat, Nullable: true}, n, mem)
 	if err != nil {
 		return nil, err
 	}
@@ -4651,7 +4622,7 @@ func evalTextUnaryBatch(
 	if arg.Type() != record.TypeText && !allNullVector(arg) {
 		return nil, fmt.Errorf("%w: %s requires text, got %s", record.ErrTypeMismatch, fnName, arg.Type())
 	}
-	out, err := NewVectorWithMemory(ColumnType{Type: record.TypeText, Nullable: true}, n, mem)
+	out, err := NewVector(ColumnType{Type: record.TypeText, Nullable: true}, n, mem)
 	if err != nil {
 		return nil, err
 	}
@@ -4825,7 +4796,7 @@ func buildVectorFromValues(vals []record.Value, hint ColumnType, mem *MemoryAcco
 		}
 	}
 	if hetero {
-		out, err := NewVectorWithMemory(ColumnType{Type: record.TypeJSON, Nullable: true}, len(vals), mem)
+		out, err := NewVector(ColumnType{Type: record.TypeJSON, Nullable: true}, len(vals), mem)
 		if err != nil {
 			return nil, err
 		}
@@ -4856,7 +4827,7 @@ func buildVectorFromValues(vals []record.Value, hint ColumnType, mem *MemoryAcco
 	}
 
 	target.Nullable = true
-	out, err := NewVectorWithMemory(target, len(vals), mem)
+	out, err := NewVector(target, len(vals), mem)
 	if err != nil {
 		return nil, err
 	}

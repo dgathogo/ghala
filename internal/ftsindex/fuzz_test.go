@@ -53,12 +53,12 @@ func FuzzFTSCodecDecode(f *testing.F) {
 		if len(q) > 512 {
 			q = q[:512]
 		}
-		_, _ = fts.ParseQueryWithOptions(q, fts.ParseOptions{
+		_, _ = fts.ParseQuery(q, fts.ParseOptions{
 			Mode:           mode,
 			Tokenizer:      fts.TokenizerWords,
 			AllowedColumns: []string{"title", "body"},
 		})
-		_, _ = fts.ParseQueryWithOptions(q, fts.ParseOptions{
+		_, _ = fts.ParseQuery(q, fts.ParseOptions{
 			Mode:      mode,
 			Tokenizer: fts.TokenizerTrigram,
 		})
@@ -169,8 +169,8 @@ func FuzzFTSSearchInvariants(f *testing.F) {
 		if err != nil {
 			t.Fatalf("BeginWrite compact: %v", err)
 		}
-		if err := CompactAll(ctx, cwtx, manifestID); err != nil {
-			t.Fatalf("CompactAll: %v", err)
+		if err := compactAllTest(ctx, cwtx, manifestID); err != nil {
+			t.Fatalf("compactAllTest: %v", err)
 		}
 		if err := cwtx.Commit(ctx); err != nil {
 			t.Fatalf("Commit compact: %v", err)

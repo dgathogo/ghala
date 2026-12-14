@@ -73,9 +73,9 @@ func TestTable_GetIntoAndHasParityAndZeroAlloc(t *testing.T) {
 			if err != nil || has != tc.found {
 				t.Fatalf("Has(%d) = (%v, %v), want (%v, nil)", tc.key, has, err, tc.found)
 			}
-			want, wFound, wErr := tbl.Get(ctx, r, tc.key)
+			want, wFound, wErr := tbl.GetInto(ctx, r, tc.key, nil)
 			if wErr != nil || wFound != tc.found || !bytes.Equal(want, tc.want) {
-				t.Fatalf("Get(%d) = (%d, %v, %v)", tc.key, len(want), wFound, wErr)
+				t.Fatalf("GetInto(%d) = (%d, %v, %v)", tc.key, len(want), wFound, wErr)
 			}
 		}
 

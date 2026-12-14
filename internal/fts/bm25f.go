@@ -158,18 +158,6 @@ func (s *BM25FScorer) effectiveWeight(field int, weightsOverride []float64) floa
 	return w
 }
 
-// NormTF computes the length-normalized term frequency contribution for a single field.
-func (s *BM25FScorer) NormTF(field int, tf, fieldLen uint32) float64 {
-	if field < 0 || field >= len(s.fields) || tf == 0 {
-		return 0
-	}
-	nf := s.normFactor(field, fieldLen)
-	if nf <= 0 {
-		nf = 1.0
-	}
-	return float64(tf) / nf
-}
-
 // ScoreTerm computes the BM25F score contribution of one term in one document.
 func (s *BM25FScorer) ScoreTerm(df uint64, tfs, fieldLens []uint32, weightsOverride []float64) float64 {
 	idf := s.IDF(df)
@@ -227,31 +215,6 @@ func (s *BM25FScorer) BlockMaxScore(df uint64, bounds []FieldBlockBound, weights
 			return s.upperBoundCeiling(idf)
 		}
 		tfNormUB += w * (float64(bounds[f].MaxTF) / nf)
-	}
-	return s.saturateUpperBound(idf, tfNormUB)
-}
-
-// BlockMaxScoreFromNormTF computes a Block-Max WAND upper bound from per-field max normalized TFs.
-func (s *BM25FScorer) BlockMaxScoreFromNormTF(df uint64, maxNormTF, weightsOverride []float64) float64 {
-	idf := s.IDF(df)
-	if idf <= 0 {
-		return 0
-	}
-	n := min(len(s.fields), len(maxNormTF))
-	var tfNormUB float64
-	for f := range n {
-		ntf := maxNormTF[f]
-		if ntf <= 0 || math.IsNaN(ntf) {
-			continue
-		}
-		if math.IsInf(ntf, 1) {
-			return s.upperBoundCeiling(idf)
-		}
-		w := s.effectiveWeight(f, weightsOverride)
-		if w <= 0 {
-			continue
-		}
-		tfNormUB += w * ntf
 	}
 	return s.saturateUpperBound(idf, tfNormUB)
 }

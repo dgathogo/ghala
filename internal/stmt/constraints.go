@@ -186,7 +186,7 @@ func compileTableChecks(cat *catalog.Catalog, tbl *catalog.TableDef) (compiledTa
 			)
 		}
 		collectReferencedCols(flt.Predicate, out.neededCols, &out.needAll)
-		ev, err := exec.NewExprEvaluatorWithSchema(flt.Predicate, nil, tablePRQL)
+		ev, err := exec.NewExprEvaluator(flt.Predicate, nil, tablePRQL)
 		if err != nil {
 			return compiledTableChecks{}, fmt.Errorf(
 				"%w: build check evaluator %q on %s: %w",

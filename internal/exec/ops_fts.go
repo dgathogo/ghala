@@ -107,7 +107,7 @@ func compileFTSSearchNode(n *plan.PhysicalFTSSearch) (*compiledFTSSearch, error)
 	if n.Query == nil {
 		return nil, fmt.Errorf("%w: FTSSearch missing query expression", ErrInvalidArgument)
 	}
-	qEval, err := NewExprEvaluator(n.Query, nil)
+	qEval, err := NewExprEvaluator(n.Query, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +224,7 @@ func (o *ftsSearchOp) Open(ctx context.Context) error {
 		o.stats.AllocBytes += needMem
 	}
 
-	ch, err := NewChunkWithMemory(o.outSchema, DefaultBatchSize, o.mem)
+	ch, err := NewChunk(o.outSchema, DefaultBatchSize, o.mem)
 	if err != nil {
 		if o.mem != nil && o.reservedBytes > 0 {
 			o.mem.Release(o.reservedBytes)
@@ -379,7 +379,7 @@ func compileTrigramScanNode(n *plan.PhysicalTrigramScan) (*compiledTrigramScan, 
 	}
 	var patEval *ExprEvaluator
 	if n.PatternExpr != nil {
-		patEval, err = NewExprEvaluator(n.PatternExpr, nil)
+		patEval, err = NewExprEvaluator(n.PatternExpr, nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -491,7 +491,7 @@ func (o *trigramScanOp) Open(ctx context.Context) error {
 			o.fallbackEOF = true
 			return nil
 		}
-		ch, err := NewChunkWithMemory(o.outSchema, DefaultBatchSize, o.mem)
+		ch, err := NewChunk(o.outSchema, DefaultBatchSize, o.mem)
 		if err != nil {
 			_ = cur.Close()
 			return err
@@ -503,7 +503,7 @@ func (o *trigramScanOp) Open(ctx context.Context) error {
 	}
 
 	prevReads := o.reader.reads
-	rowKeys, err := ftsindex.IntersectTrigramsWithOptions(
+	rowKeys, err := ftsindex.IntersectTrigrams(
 		ctx,
 		&o.reader,
 		o.tmpl.textIndex.RootPageID,
@@ -527,7 +527,7 @@ func (o *trigramScanOp) Open(ctx context.Context) error {
 		o.stats.AllocBytes += needMem
 	}
 
-	ch, err := NewChunkWithMemory(o.outSchema, DefaultBatchSize, o.mem)
+	ch, err := NewChunk(o.outSchema, DefaultBatchSize, o.mem)
 	if err != nil {
 		if o.mem != nil && o.reservedBytes > 0 {
 			o.mem.Release(o.reservedBytes)

@@ -16,7 +16,7 @@ func TestLazyRegexCacheNonRegexAndConcurrentRegex(t *testing.T) {
 		Left:  &prql.Literal{Type: prql.TypeInt, Value: int64(2)},
 		Right: &prql.Literal{Type: prql.TypeInt, Value: int64(3)},
 	}
-	ev, err := NewExprEvaluator(nonRegexExpr, nil)
+	ev, err := NewExprEvaluator(nonRegexExpr, nil, nil)
 	if err != nil {
 		t.Fatalf("NewExprEvaluator(nonRegex): %v", err)
 	}
@@ -39,7 +39,7 @@ func TestLazyRegexCacheNonRegexAndConcurrentRegex(t *testing.T) {
 	}
 	dynEv, err := NewExprEvaluator(dynRegexExpr, []ColumnType{
 		{Type: record.TypeText},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("NewExprEvaluator(dynRegex): %v", err)
 	}
@@ -78,7 +78,7 @@ func TestLazyRegexCacheNonRegexAndConcurrentRegex(t *testing.T) {
 		t.Fatalf("cached regex count = %d, want 2", len(dynEv.rc.entries))
 	}
 
-	// EvalScalarWithContext with invalid UTF-8 / oversized pattern still rejects with nil rc.
+	// EvalScalar with invalid UTF-8 / oversized pattern still rejects with nil rc.
 	oversized := make([]byte, MaxRegexPatternBytes+1)
 	for i := range oversized {
 		oversized[i] = 'a'
@@ -88,7 +88,7 @@ func TestLazyRegexCacheNonRegexAndConcurrentRegex(t *testing.T) {
 		Left:  &prql.Literal{Type: prql.TypeText, Value: "abc"},
 		Right: &prql.Literal{Type: prql.TypeText, Value: string(oversized)},
 	}
-	if _, err := EvalScalarWithContext(badRegex, nil); err == nil {
+	if _, err := EvalScalar(badRegex, nil); err == nil {
 		t.Fatalf("expected error for oversized regex pattern")
 	}
 	badUTF8 := &prql.Binary{
@@ -96,7 +96,7 @@ func TestLazyRegexCacheNonRegexAndConcurrentRegex(t *testing.T) {
 		Left:  &prql.Literal{Type: prql.TypeText, Value: "abc"},
 		Right: &prql.Literal{Type: prql.TypeText, Value: "\xff\xfe"},
 	}
-	if _, err := EvalScalarWithContext(badUTF8, nil); err == nil {
+	if _, err := EvalScalar(badUTF8, nil); err == nil {
 		t.Fatalf("expected error for invalid UTF-8 regex pattern")
 	}
 }

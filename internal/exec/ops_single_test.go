@@ -209,12 +209,13 @@ func buildExecTestDB(t *testing.T, cacheSizeBytes int64, numUsers int, toastBody
 				record.IntValue(orgID),
 				scoreVal,
 			}
-			rowBytes, _, err := record.EncodeRowWithTOAST(
+			rowBytes, _, err := record.EncodeRowWithTOASTTo(
 				ctx,
 				rw,
 				usersRecSchema,
 				vals,
 				record.DefaultInlineTargetBytes,
+				nil,
 			)
 			if err != nil {
 				return err
@@ -1998,7 +1999,7 @@ func TestIndexOnlyScan_ZeroTableReadsAndLosslessDecode(t *testing.T) {
 				s.addr,
 				record.TextValue(bio),
 			}
-			rb, _, err := record.EncodeRowWithTOAST(ctx, rw, recSchema, rowVals, record.DefaultInlineTargetBytes)
+			rb, _, err := record.EncodeRowWithTOASTTo(ctx, rw, recSchema, rowVals, record.DefaultInlineTargetBytes, nil)
 			if err != nil {
 				return err
 			}
@@ -2318,7 +2319,7 @@ func TestExprAndCompositeIndexExecution(t *testing.T) {
 				locVal,
 				jv,
 			}
-			rb, _, err := record.EncodeRowWithTOAST(ctx, rw, recSchema, rowVals, record.DefaultInlineTargetBytes)
+			rb, _, err := record.EncodeRowWithTOASTTo(ctx, rw, recSchema, rowVals, record.DefaultInlineTargetBytes, nil)
 			if err != nil {
 				return err
 			}
@@ -2682,7 +2683,7 @@ func TestDynamicJSONIndexAndParityExecution(t *testing.T) {
 				return err
 			}
 			vals := []record.Value{record.IntValue(s.id), record.TextValue(s.name), jv}
-			rb, _, err := record.EncodeRowWithTOAST(ctx, rw, recSchema, vals, record.DefaultInlineTargetBytes)
+			rb, _, err := record.EncodeRowWithTOASTTo(ctx, rw, recSchema, vals, record.DefaultInlineTargetBytes, nil)
 			if err != nil {
 				return err
 			}

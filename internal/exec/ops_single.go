@@ -90,7 +90,7 @@ type compiledBound struct {
 func compileBoundEndpoint(ep plan.BoundEndpoint) (compiledBound, error) {
 	cb := compiledBound{ep: ep}
 	if ep.IsSet && ep.Expr != nil {
-		ev, err := NewExprEvaluator(ep.Expr, nil)
+		ev, err := NewExprEvaluator(ep.Expr, nil, nil)
 		if err != nil {
 			return compiledBound{}, err
 		}
@@ -421,7 +421,7 @@ func compileValuesNode(n *plan.PhysicalValues) (*compiledValues, error) {
 		}
 		evalRow := make([]*ExprEvaluator, len(row))
 		for c, expr := range row {
-			ev, err := NewExprEvaluator(expr, nil)
+			ev, err := NewExprEvaluator(expr, nil, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -546,7 +546,7 @@ func (o *valuesOp) resolveBatchChunk(batchLen int) error {
 			o.outChunk.Close()
 			o.outChunk = nil
 		}
-		ch, err := NewChunkWithMemory(targetTypes, min(len(o.tmpl.rows), DefaultBatchSize), o.mem)
+		ch, err := NewChunk(targetTypes, min(len(o.tmpl.rows), DefaultBatchSize), o.mem)
 		if err != nil {
 			return err
 		}
@@ -695,7 +695,7 @@ func (o *virtualScanOp) Open(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ch, err := NewChunkWithMemory(o.outSchema, 64, o.mem)
+	ch, err := NewChunk(o.outSchema, 64, o.mem)
 	if err != nil {
 		_ = cur.Close()
 		return err
@@ -999,7 +999,7 @@ func (o *tableScanOp) prepareProbe() error {
 		case o.tmpl.batchSizeHint > 0:
 			initCap = max(min(o.tmpl.batchSizeHint, DefaultBatchSize), 1)
 		}
-		ch, err := NewChunkWithMemory(o.outSchema, initCap, o.mem)
+		ch, err := NewChunk(o.outSchema, initCap, o.mem)
 		if err != nil {
 			return err
 		}
@@ -1385,7 +1385,7 @@ func compileIndexScanNode(n *plan.PhysicalIndexScan) (*compiledIndexScan, error)
 		keyColIdxs[i] = -1
 		keySubCols[i] = -1
 		if k.Expr != nil {
-			ev, err := NewExprEvaluatorWithSchema(k.Expr, tblColTypes, nil)
+			ev, err := NewExprEvaluator(k.Expr, tblColTypes, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -2159,7 +2159,7 @@ func (o *indexScanOp) prepareProbe() error {
 		case o.tmpl.batchSizeHint > 0:
 			initCap = max(min(o.tmpl.batchSizeHint, maxBatch), 1)
 		}
-		ch, err := NewChunkWithMemory(o.outSchema, initCap, o.mem)
+		ch, err := NewChunk(o.outSchema, initCap, o.mem)
 		if err != nil {
 			return err
 		}
@@ -2314,7 +2314,7 @@ func compareTruncCheckValue(tc *truncatedBoundCheck, val record.Value) (bool, er
 	}
 	opts := valcmp.CompareOptions{LeftEnumID: tc.enumID, RightEnumID: tc.enumID}
 	if tc.hasLo {
-		tri, c, err := valcmp.Compare3VLWithOptions(val, tc.loVal, opts)
+		tri, c, err := valcmp.Compare3VL(val, tc.loVal, opts)
 		if err != nil {
 			return false, err
 		}
@@ -2323,7 +2323,7 @@ func compareTruncCheckValue(tc *truncatedBoundCheck, val record.Value) (bool, er
 		}
 	}
 	if tc.hasHi {
-		tri, c, err := valcmp.Compare3VLWithOptions(val, tc.hiVal, opts)
+		tri, c, err := valcmp.Compare3VL(val, tc.hiVal, opts)
 		if err != nil {
 			return false, err
 		}
@@ -2863,7 +2863,7 @@ func (o *indexUnionOp) Open(ctx context.Context) error {
 		MaxValueBytes: o.env.maxValueBytes,
 	}
 
-	ch, err := NewChunkWithMemory(o.outSchema, DefaultBatchSize, o.mem)
+	ch, err := NewChunk(o.outSchema, DefaultBatchSize, o.mem)
 	if err != nil {
 		return err
 	}
@@ -3072,7 +3072,7 @@ func compileFilterNode(n *plan.PhysicalFilter) (*compiledFilter, error) {
 	if err != nil {
 		return nil, err
 	}
-	predEval, err := NewExprEvaluatorWithSchema(n.Predicate, inNode.schema(), inNode.prqlSchema())
+	predEval, err := NewExprEvaluator(n.Predicate, inNode.schema(), inNode.prqlSchema())
 	if err != nil {
 		return nil, err
 	}
@@ -3161,7 +3161,7 @@ func (o *filterOp) Next(ctx context.Context) (*Chunk, error) {
 		}
 		o.stats.RowsIn += int64(chunk.LogicalLen())
 
-		o.selBuf, err = o.tmpl.predEval.EvalFilterWithContext(ctx, chunk, o.selBuf[:0], evalCtx)
+		o.selBuf, err = o.tmpl.predEval.EvalFilter(ctx, chunk, o.selBuf[:0], evalCtx)
 		if err != nil {
 			return nil, err
 		}
@@ -3231,7 +3231,7 @@ func compileProjectNode(n *plan.PhysicalProject) (*compiledProject, error) {
 	passThroughCols := make([]int, len(n.Exprs))
 	allPassThrough := len(n.Exprs) > 0
 	for i, expr := range n.Exprs {
-		ev, err := NewExprEvaluatorWithSchema(expr, inTypes, inPRQL)
+		ev, err := NewExprEvaluator(expr, inTypes, inPRQL)
 		if err != nil {
 			return nil, err
 		}
@@ -3401,7 +3401,7 @@ func (o *projectOp) Next(ctx context.Context) (*Chunk, error) {
 			o.owned[i] = false
 			continue
 		}
-		vec, err := ev.EvalBatchWithContext(ctx, inChunk, o.mem, evalCtx)
+		vec, err := ev.EvalBatch(ctx, inChunk, o.mem, evalCtx)
 		if err != nil {
 			o.releaseOwnedVectors()
 			return nil, err
@@ -3474,13 +3474,13 @@ func compileLimitNode(n *plan.PhysicalLimit) (*compiledLimit, error) {
 	}
 	var startEval, endEval *ExprEvaluator
 	if n.StartExpr != nil {
-		startEval, err = NewExprEvaluator(n.StartExpr, nil)
+		startEval, err = NewExprEvaluator(n.StartExpr, nil, nil)
 		if err != nil {
 			return nil, err
 		}
 	}
 	if n.EndExpr != nil {
-		endEval, err = NewExprEvaluator(n.EndExpr, nil)
+		endEval, err = NewExprEvaluator(n.EndExpr, nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -3730,7 +3730,7 @@ func compileSortKeys(fields []prql.SortField, inNode compiledNode) ([]compiledSo
 		if sf.Expr == nil {
 			return nil, fmt.Errorf("%w: sort key %d has nil expression", ErrInvalidArgument, i)
 		}
-		ev, err := NewExprEvaluatorWithSchema(sf.Expr, inTypes, inPRQL)
+		ev, err := NewExprEvaluator(sf.Expr, inTypes, inPRQL)
 		if err != nil {
 			return nil, err
 		}
@@ -3754,7 +3754,7 @@ func evalSortKeyVectors(
 	vecs := make([]*Vector, len(keys))
 	var alloc int64
 	for i, k := range keys {
-		v, err := k.eval.EvalBatchWithContext(ctx, chunk, mem, evalCtx)
+		v, err := k.eval.EvalBatch(ctx, chunk, mem, evalCtx)
 		if err != nil {
 			for j := range i {
 				vecs[j].Close()
@@ -3790,7 +3790,7 @@ func evalComputedSortKeyVectors(
 		if k.directColIdx >= 0 {
 			continue
 		}
-		v, err := k.eval.EvalBatchWithContext(ctx, chunk, mem, evalCtx)
+		v, err := k.eval.EvalBatch(ctx, chunk, mem, evalCtx)
 		if err != nil {
 			for j := range i {
 				if vecs[j] != nil {
@@ -4007,7 +4007,7 @@ func migrateSortChunkColumn(
 	for _, ch := range chunks {
 		oldVec := ch.Cols[col]
 		n := oldVec.Len()
-		newVec, err := NewVectorWithMemory(to, max(n, 1), mem)
+		newVec, err := NewVector(to, max(n, 1), mem)
 		if err != nil {
 			return allocDelta, err
 		}
@@ -4147,7 +4147,7 @@ func (o *sortOp) materializeAndSort(ctx context.Context) error {
 			return err
 		}
 
-		matChunk, err := NewChunkWithMemory(o.colTypes, n, o.mem)
+		matChunk, err := NewChunk(o.colTypes, n, o.mem)
 		if err != nil {
 			o.releaseStorage()
 			return err
@@ -4231,7 +4231,7 @@ func (o *sortOp) materializeAndSort(ctx context.Context) error {
 	// Keys are no longer needed once refs are sorted.
 	o.releaseKeys()
 
-	outCh, err := NewChunkWithMemory(o.colTypes, min(len(o.refs), DefaultBatchSize), o.mem)
+	outCh, err := NewChunk(o.colTypes, min(len(o.refs), DefaultBatchSize), o.mem)
 	if err != nil {
 		o.releaseStorage()
 		return err
@@ -4737,7 +4737,7 @@ func (o *topNOp) materializeTopN(ctx context.Context) error {
 	}
 
 	rem := len(o.heap) - int(o.tmpl.offset)
-	outCh, err := NewChunkWithMemory(o.colTypes, min(rem, DefaultBatchSize), o.mem)
+	outCh, err := NewChunk(o.colTypes, min(rem, DefaultBatchSize), o.mem)
 	if err != nil {
 		o.releaseStorage()
 		return err

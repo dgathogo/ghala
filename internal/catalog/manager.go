@@ -10,7 +10,6 @@ import (
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
-	"ghala.dev/internal/prql"
 )
 
 // Manager owns the atomic latest *Catalog snapshot and coordinates MVCC schema reads/writes.
@@ -85,93 +84,6 @@ func (m *Manager) PersistCatalog(ctx context.Context, rw pager.PageReadWriter, c
 		m.latest.Store(committed)
 	})
 	return committed, nil
-}
-
-// PersistSequenceWatermark updates tableName's persisted sequence watermark in sys_schema.
-// It reads rw's live sys_schema B+Tree directly so multiple calls inside one WriteTx never
-// collide on key allocation, and leaves Manager.Latest() untouched to preserve epoch-scoped
-// MVCC snapshot isolation for active ReadTxs.
-func (m *Manager) PersistSequenceWatermark(
-	ctx context.Context,
-	rw pager.PageReadWriter,
-	tableName string,
-	seqVal int64,
-) error {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-	}
-	if m == nil || rw == nil || tableName == "" || seqVal < 0 {
-		return ErrInvalidArgument
-	}
-	sb := rw.Superblock()
-	if sb.SchemaRootPageID == page.SuperblockPageID {
-		return ErrNotFound
-	}
-	if uint32(sb.SchemaRootPageID) >= rw.TotalPages() {
-		return ErrCorruptCatalog
-	}
-
-	scanned, err := scanSysSchema(ctx, rw, sb.SchemaRootPageID)
-	if err != nil {
-		return err
-	}
-
-	var tblRow *sysTableRow
-	for i := range scanned.tables {
-		if strings.EqualFold(scanned.tables[i].name, tableName) {
-			tblRow = &scanned.tables[i]
-			break
-		}
-	}
-	if tblRow == nil {
-		return ErrNotFound
-	}
-
-	lowerName := strings.ToLower(tblRow.name)
-	var seqCol string
-	var seqKey int64
-	for _, s := range scanned.seqs {
-		if strings.EqualFold(s.tableName, tblRow.name) {
-			seqCol = s.sequenceCol
-			break
-		}
-	}
-	if k, ok := scanned.sysKeys[sysObjKey{kind: KindSequence, name: lowerName}]; ok {
-		seqKey = k
-	} else {
-		seqKey = scanned.maxSysKey + 1
-		if cur := m.latest.Load(); cur != nil &&
-			cur.Epoch() == sb.SchemaEpoch &&
-			cur.SchemaRootPageID() == sb.SchemaRootPageID {
-			if tbl, ok := cur.Table(tblRow.name); ok {
-				seqCol = tbl.SequenceCol
-			}
-		} else {
-			stmts, err := prql.Compile(tblRow.canonicalDDL, nil)
-			if err == nil && len(stmts) == 1 {
-				if ct, ok := stmts[0].(*prql.CreateTableStmt); ok {
-					for _, c := range ct.Columns {
-						if c.AutoIncrement {
-							seqCol = c.Name
-							break
-						}
-					}
-				}
-			}
-		}
-	}
-
-	payload := encodeSysRow(sysRow{
-		kind: KindSequence,
-		seq: sysSequenceRow{
-			tableName:   tblRow.name,
-			sequenceCol: seqCol,
-			sequenceVal: seqVal,
-		},
-	})
-	return (btree.Table{Root: sb.SchemaRootPageID}).Put(ctx, rw, seqKey, payload)
 }
 
 // ReadSequenceWatermark reads table's persisted sequence watermark from r's MVCC snapshot.

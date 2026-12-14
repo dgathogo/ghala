@@ -129,12 +129,12 @@ func buildJoinExecDB(t *testing.T, cacheSizeBytes int64, numUsers int, toastBody
 				bio = fmt.Sprintf("bio-%04d-", i) + strings.Repeat("t", 18000)
 			}
 			orgID := int64((i % 7) + 1)
-			rb, _, err := record.EncodeRowWithTOAST(ctx, rw, uDef.RecordSchema(), []record.Value{
+			rb, _, err := record.EncodeRowWithTOASTTo(ctx, rw, uDef.RecordSchema(), []record.Value{
 				record.IntValue(int64(i)),
 				record.TextValue(fmt.Sprintf("user-%04d", i)),
 				record.TextValue(bio),
 				record.IntValue(orgID),
-			}, record.DefaultInlineTargetBytes)
+			}, record.DefaultInlineTargetBytes, nil)
 			if err != nil {
 				return err
 			}
@@ -162,12 +162,12 @@ func buildJoinExecDB(t *testing.T, cacheSizeBytes int64, numUsers int, toastBody
 				if toastBody {
 					note = fmt.Sprintf("note-%d-%d-", i, rep) + strings.Repeat("n", 18000)
 				}
-				rb, _, err := record.EncodeRowWithTOAST(ctx, rw, oDef.RecordSchema(), []record.Value{
+				rb, _, err := record.EncodeRowWithTOASTTo(ctx, rw, oDef.RecordSchema(), []record.Value{
 					record.IntValue(oid),
 					record.IntValue(int64(i)),
 					record.FloatValue(float64(i*10 + rep)),
 					record.TextValue(note),
-				}, record.DefaultInlineTargetBytes)
+				}, record.DefaultInlineTargetBytes, nil)
 				if err != nil {
 					return err
 				}
@@ -189,12 +189,12 @@ func buildJoinExecDB(t *testing.T, cacheSizeBytes int64, numUsers int, toastBody
 			}
 		}
 		for _, uid := range []record.Value{record.NullValue(), record.NullValue(), record.IntValue(int64(numUsers + 99))} {
-			rb, _, err := record.EncodeRowWithTOAST(ctx, rw, oDef.RecordSchema(), []record.Value{
+			rb, _, err := record.EncodeRowWithTOASTTo(ctx, rw, oDef.RecordSchema(), []record.Value{
 				record.IntValue(oid),
 				uid,
 				record.FloatValue(99.5),
 				record.TextValue("special"),
-			}, record.DefaultInlineTargetBytes)
+			}, record.DefaultInlineTargetBytes, nil)
 			if err != nil {
 				return err
 			}

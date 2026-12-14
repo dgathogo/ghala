@@ -198,12 +198,3 @@ func LookupVirtualTable(name string) (*VirtualTableDef, bool) {
 	}
 	return cloneVirtualTable(&virtualTables[idx]), true
 }
-
-// VirtualTables returns all authoritative information_schema.* virtual table descriptors.
-func VirtualTables() []*VirtualTableDef {
-	out := make([]*VirtualTableDef, len(virtualTables))
-	for i := range virtualTables {
-		out[i] = cloneVirtualTable(&virtualTables[i])
-	}
-	return out
-}

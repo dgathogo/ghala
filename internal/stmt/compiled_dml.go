@@ -84,7 +84,7 @@ func compileOptionalExprEval(
 	case *prql.Param, *prql.Literal:
 		return nil, nil
 	}
-	return exec.NewExprEvaluatorWithSchema(expr, nil, schema)
+	return exec.NewExprEvaluator(expr, nil, schema)
 }
 
 func compileSpoolPlan(
@@ -219,7 +219,7 @@ func compileInsertDML(cat *catalog.Catalog, s *prql.InsertStmt) (*compiledInsert
 			return nil, err
 		}
 		if ci.conflict.clause.Filter != nil {
-			ev, err := exec.NewExprEvaluatorWithSchema(ci.conflict.clause.Filter, nil, tablePRQL)
+			ev, err := exec.NewExprEvaluator(ci.conflict.clause.Filter, nil, tablePRQL)
 			if err != nil {
 				return nil, err
 			}

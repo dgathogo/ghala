@@ -98,12 +98,12 @@ func buildCountStarTestDB(t *testing.T, cacheBytes int64, numRows int, withIndex
 				if i%5 == 0 {
 					scoreVal = record.NullValue()
 				}
-				rb, _, err := record.EncodeRowWithTOAST(ctx, rw, def.RecordSchema(), []record.Value{
+				rb, _, err := record.EncodeRowWithTOASTTo(ctx, rw, def.RecordSchema(), []record.Value{
 					record.IntValue(int64(i)),
 					tagVal,
 					scoreVal,
 					record.TextValue(toastStr),
-				}, record.DefaultInlineTargetBytes)
+				}, record.DefaultInlineTargetBytes, nil)
 				if err != nil {
 					return err
 				}

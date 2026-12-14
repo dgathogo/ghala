@@ -61,14 +61,14 @@ func FuzzTableBTreeOps(f *testing.F) {
 					t.Fatalf("Delete(%d) = %v, model = %v", key, del, want)
 				}
 				delete(model, key)
-			case 3: // Get
-				got, found, err := tbl.Get(ctx, wtx, key)
+			case 3: // GetInto
+				got, found, err := tbl.GetInto(ctx, wtx, key, nil)
 				if err != nil {
-					t.Fatalf("Get(%d): %v", key, err)
+					t.Fatalf("GetInto(%d): %v", key, err)
 				}
 				want, ok := model[key]
 				if found != ok || (found && !bytes.Equal(got, want)) {
-					t.Fatalf("Get(%d) mismatch: found=%v (want %v)", key, found, ok)
+					t.Fatalf("GetInto(%d) mismatch: found=%v (want %v)", key, found, ok)
 				}
 			}
 		}

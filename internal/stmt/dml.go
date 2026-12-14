@@ -631,7 +631,7 @@ func handleInsertConflictWithPlan(
 		if ci != nil && ci.conflictFilterEval != nil {
 			fv, err = ci.conflictFilterEval.EvalRow(ectx)
 		} else {
-			fv, err = exec.EvalScalarWithContext(conflict.clause.Filter, ectx)
+			fv, err = exec.EvalScalar(conflict.clause.Filter, ectx)
 		}
 		if err != nil {
 			return false, err
@@ -1566,7 +1566,7 @@ func spoolCompiledPipelineChunks(
 		if n == 0 {
 			continue
 		}
-		dst, err := exec.NewChunkWithMemory(schema, n, st.mem)
+		dst, err := exec.NewChunk(schema, n, st.mem)
 		if err != nil {
 			return cleanup(err)
 		}

@@ -159,15 +159,15 @@ func verifyTableMatchesOracle(t *testing.T, p *pager.Pager, tbl Table, oracle ma
 		}
 		for i := 0; i < len(keys); i += step {
 			k := keys[i]
-			got, found, err := tbl.Get(ctx, rtx, k)
+			got, found, err := tbl.GetInto(ctx, rtx, k, nil)
 			if err != nil {
 				return err
 			}
 			if !found {
-				t.Fatalf("Get(%d) missing", k)
+				t.Fatalf("GetInto(%d) missing", k)
 			}
 			if !bytes.Equal(got, oracle[k]) {
-				t.Fatalf("Get(%d) mismatch: got len=%d want len=%d", k, len(got), len(oracle[k]))
+				t.Fatalf("GetInto(%d) mismatch: got len=%d want len=%d", k, len(got), len(oracle[k]))
 			}
 		}
 
@@ -471,17 +471,17 @@ func TestWholeRowTOASTLifecycleAndDropZeroLeak(t *testing.T) {
 	}
 
 	err = p.View(ctx, func(rtx *pager.ReadTx) error {
-		v1, ok, err := tbl.Get(ctx, rtx, 1)
+		v1, ok, err := tbl.GetInto(ctx, rtx, 1, nil)
 		if err != nil || !ok || !bytes.Equal(v1, big1) {
-			t.Fatalf("Get(1) = (%v, %v), len=%d", ok, err, len(v1))
+			t.Fatalf("GetInto(1) = (%v, %v), len=%d", ok, err, len(v1))
 		}
-		v2, ok, err := tbl.Get(ctx, rtx, 2)
+		v2, ok, err := tbl.GetInto(ctx, rtx, 2, nil)
 		if err != nil || !ok || !bytes.Equal(v2, small) {
-			t.Fatalf("Get(2) = (%v, %v), len=%d", ok, err, len(v2))
+			t.Fatalf("GetInto(2) = (%v, %v), len=%d", ok, err, len(v2))
 		}
-		_, ok, err = tbl.Get(ctx, rtx, 3)
+		_, ok, err = tbl.GetInto(ctx, rtx, 3, nil)
 		if err != nil || ok {
-			t.Fatalf("Get(3) = (%v, %v), want (false, nil)", ok, err)
+			t.Fatalf("GetInto(3) = (%v, %v), want (false, nil)", ok, err)
 		}
 		return nil
 	})
@@ -748,9 +748,9 @@ func TestMVCCSnapshotIsolationConcurrentWritersAndReaders(t *testing.T) {
 	}
 
 	for k := int64(1); k <= 50; k++ {
-		got, ok, err := tbl.Get(ctx, snap, k)
+		got, ok, err := tbl.GetInto(ctx, snap, k, nil)
 		if err != nil || !ok || !bytes.Equal(got, makeRowPayload(k, 800)) {
-			t.Fatalf("old snapshot Get(%d) = (%v, %v, len=%d)", k, ok, err, len(got))
+			t.Fatalf("old snapshot GetInto(%d) = (%v, %v, len=%d)", k, ok, err, len(got))
 		}
 	}
 	if snap.PinnedCount() != 0 {
@@ -827,8 +827,8 @@ func TestCorruptTreePagesAdversarial(t *testing.T) {
 			t.Fatalf("setup: %v", err)
 		}
 		_ = p.View(ctx, func(rtx *pager.ReadTx) error {
-			if _, _, err := tbl.Get(ctx, rtx, 1); !errors.Is(err, ErrCorruptTree) {
-				t.Fatalf("bad kind Get err = %v, want ErrCorruptTree", err)
+			if _, _, err := tbl.GetInto(ctx, rtx, 1, nil); !errors.Is(err, ErrCorruptTree) {
+				t.Fatalf("bad kind GetInto err = %v, want ErrCorruptTree", err)
 			}
 			if rtx.PinnedCount() != 0 {
 				t.Fatalf("pin leak: %d", rtx.PinnedCount())
@@ -860,7 +860,7 @@ func TestCorruptTreePagesAdversarial(t *testing.T) {
 			t.Fatalf("setup: %v", err)
 		}
 		_ = p.View(ctx, func(rtx *pager.ReadTx) error {
-			if _, _, err := tbl.Get(ctx, rtx, 1); !errors.Is(err, ErrCorruptTree) {
+			if _, _, err := tbl.GetInto(ctx, rtx, 1, nil); !errors.Is(err, ErrCorruptTree) {
 				t.Fatalf("truncated slot dir err = %v, want ErrCorruptTree", err)
 			}
 			if rtx.PinnedCount() != 0 {
@@ -881,7 +881,7 @@ func TestCorruptTreePagesAdversarial(t *testing.T) {
 			return nil
 		})
 		_ = p.View(ctx, func(rtx *pager.ReadTx) error {
-			if _, _, err := tbl.Get(ctx, rtx, 1); !errors.Is(err, ErrCorruptTree) {
+			if _, _, err := tbl.GetInto(ctx, rtx, 1, nil); !errors.Is(err, ErrCorruptTree) {
 				t.Fatalf("OOB cell offset err = %v, want ErrCorruptTree", err)
 			}
 			if rtx.PinnedCount() != 0 {
@@ -925,7 +925,7 @@ func TestCorruptTreePagesAdversarial(t *testing.T) {
 		})
 		tbl := Table{Root: rootID}
 		_ = p.View(ctx, func(rtx *pager.ReadTx) error {
-			if _, _, err := tbl.Get(ctx, rtx, 10); !errors.Is(err, ErrCorruptTree) {
+			if _, _, err := tbl.GetInto(ctx, rtx, 10, nil); !errors.Is(err, ErrCorruptTree) {
 				t.Fatalf("unsorted sep err = %v, want ErrCorruptTree", err)
 			}
 			if rtx.PinnedCount() != 0 {
@@ -943,7 +943,7 @@ func TestCorruptTreePagesAdversarial(t *testing.T) {
 			return nil
 		})
 		_ = p.View(ctx, func(rtx *pager.ReadTx) error {
-			if _, _, err := tbl.Get(ctx, rtx, 10); !errors.Is(err, ErrCorruptTree) {
+			if _, _, err := tbl.GetInto(ctx, rtx, 10, nil); !errors.Is(err, ErrCorruptTree) {
 				t.Fatalf("duplicate sep err = %v, want ErrCorruptTree", err)
 			}
 			if rtx.PinnedCount() != 0 {
@@ -973,7 +973,7 @@ func TestCorruptTreePagesAdversarial(t *testing.T) {
 		})
 		tbl := Table{Root: rootID}
 		_ = p.View(ctx, func(rtx *pager.ReadTx) error {
-			if _, _, err := tbl.Get(ctx, rtx, 1); !errors.Is(err, ErrDepthExceeded) {
+			if _, _, err := tbl.GetInto(ctx, rtx, 1, nil); !errors.Is(err, ErrDepthExceeded) {
 				t.Fatalf("depth > 32 err = %v, want ErrDepthExceeded", err)
 			}
 			if rtx.PinnedCount() != 0 {
@@ -1038,7 +1038,7 @@ func TestSimVFSCrashRecoveryDST(t *testing.T) {
 					}
 					delete(staged, k)
 				case 3:
-					if _, _, err := tbl.Get(ctx, rw, k); err != nil {
+					if _, _, err := tbl.GetInto(ctx, rw, k, nil); err != nil {
 						return err
 					}
 				}
@@ -1092,11 +1092,11 @@ func TestSortedReverseAndLimitsEdgeCases(t *testing.T) {
 	}
 	canceledCtx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, _, err := (Table{Root: 1}).Get(canceledCtx, nil, 1); !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled Get = %v", err)
+	if _, _, err := (Table{Root: 1}).GetInto(canceledCtx, nil, 1, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled GetInto = %v", err)
 	}
-	if _, _, err := (Table{Root: 0}).Get(ctx, nil, 1); !errors.Is(err, ErrInvalidArgument) {
-		t.Fatalf("Root=0 Get = %v", err)
+	if _, _, err := (Table{Root: 0}).GetInto(ctx, nil, 1, nil); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("Root=0 GetInto = %v", err)
 	}
 
 	var tblAsc, tblDesc Table
@@ -1145,9 +1145,9 @@ func TestSortedReverseAndLimitsEdgeCases(t *testing.T) {
 
 	// Verify empty row & Drop on both tables
 	err = p.View(ctx, func(rtx *pager.ReadTx) error {
-		v, ok, err := tblAsc.Get(ctx, rtx, math.MinInt64)
+		v, ok, err := tblAsc.GetInto(ctx, rtx, math.MinInt64, nil)
 		if err != nil || !ok || len(v) != 0 {
-			t.Fatalf("Get(MinInt64) = (%v, %v, len=%d)", ok, err, len(v))
+			t.Fatalf("GetInto(MinInt64) = (%v, %v, len=%d)", ok, err, len(v))
 		}
 		return nil
 	})
@@ -1570,7 +1570,7 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 			return nil
 		})
 		_ = p.View(ctx, func(rtx *pager.ReadTx) error {
-			if _, _, err := tbl.Get(ctx, rtx, 1); !errors.Is(err, ErrCorruptTree) {
+			if _, _, err := tbl.GetInto(ctx, rtx, 1, nil); !errors.Is(err, ErrCorruptTree) {
 				t.Fatalf("bogus cellCount err = %v, want ErrCorruptTree", err)
 			}
 			return nil
@@ -1632,7 +1632,7 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 		})
 		tbl := Table{Root: rootID}
 		_ = p.View(ctx, func(rtx *pager.ReadTx) error {
-			if _, _, err := tbl.Get(ctx, rtx, 5); !errors.Is(err, ErrCorruptTree) {
+			if _, _, err := tbl.GetInto(ctx, rtx, 5, nil); !errors.Is(err, ErrCorruptTree) {
 				t.Fatalf("duplicate interior child err = %v, want ErrCorruptTree", err)
 			}
 			return nil
@@ -1653,7 +1653,7 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 			return nil
 		})
 		_ = p.View(ctx, func(rtx *pager.ReadTx) error {
-			if _, _, err := tbl.Get(ctx, rtx, 5); !errors.Is(err, ErrCorruptTree) {
+			if _, _, err := tbl.GetInto(ctx, rtx, 5, nil); !errors.Is(err, ErrCorruptTree) {
 				t.Fatalf("overlapping interior cell err = %v, want ErrCorruptTree", err)
 			}
 			return nil
@@ -1677,15 +1677,15 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 		})
 		badLimit := Table{Root: tbl.Root, MaxValueBytes: record.MaxAllowedValueBytes + 1}
 		_ = p.View(ctx, func(rtx *pager.ReadTx) error {
-			if _, _, err := badLimit.Get(ctx, rtx, 1); !errors.Is(err, ErrInvalidArgument) {
-				t.Fatalf("bad MaxValueBytes Get = %v", err)
+			if _, _, err := badLimit.GetInto(ctx, rtx, 1, nil); !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("bad MaxValueBytes GetInto = %v", err)
 			}
 			if _, err := badLimit.OpenCursor(ctx, rtx); !errors.Is(err, ErrInvalidArgument) {
 				t.Fatalf("bad MaxValueBytes OpenCursor = %v", err)
 			}
 			smallLimit := Table{Root: tbl.Root, MaxValueBytes: 500}
-			if _, _, err := smallLimit.Get(ctx, rtx, 1); !errors.Is(err, record.ErrValueTooLarge) {
-				t.Fatalf("small MaxValueBytes Get = %v, want record.ErrValueTooLarge", err)
+			if _, _, err := smallLimit.GetInto(ctx, rtx, 1, nil); !errors.Is(err, record.ErrValueTooLarge) {
+				t.Fatalf("small MaxValueBytes GetInto = %v, want record.ErrValueTooLarge", err)
 			}
 			c, err := smallLimit.OpenCursor(ctx, rtx)
 			if err != nil {
@@ -1815,8 +1815,8 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 			origFlag := wl.Payload()[cOff+8]
 			wl.Payload()[cOff+8] = 9
 			wl.Release()
-			if _, _, err := tbl.Get(ctx, rw, 1); !errors.Is(err, ErrCorruptTree) {
-				t.Fatalf("bad CellFlags Get = %v", err)
+			if _, _, err := tbl.GetInto(ctx, rw, 1, nil); !errors.Is(err, ErrCorruptTree) {
+				t.Fatalf("bad CellFlags GetInto = %v", err)
 			}
 			// 2. Corrupt overflow PayloadLen != 20
 			wl, _ = rw.WritePage(ctx, leftLeaf)
@@ -1824,8 +1824,8 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 			origLen := binary.LittleEndian.Uint16(wl.Payload()[cOff+9 : cOff+11])
 			binary.LittleEndian.PutUint16(wl.Payload()[cOff+9:cOff+11], 12)
 			wl.Release()
-			if _, _, err := tbl.Get(ctx, rw, 1); !errors.Is(err, ErrCorruptTree) {
-				t.Fatalf("bad overflow len Get = %v", err)
+			if _, _, err := tbl.GetInto(ctx, rw, 1, nil); !errors.Is(err, ErrCorruptTree) {
+				t.Fatalf("bad overflow len GetInto = %v", err)
 			}
 			wl, _ = rw.WritePage(ctx, leftLeaf)
 			wl.Payload()[cOff+8] = origFlag
@@ -1836,8 +1836,8 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 			wr, _ := rw.WritePage(ctx, tbl.Root)
 			binary.LittleEndian.PutUint32(wr.TypeHeader()[12:16], 1)
 			wr.Release()
-			if _, _, err := tbl.Get(ctx, rw, 1); !errors.Is(err, ErrCorruptTree) {
-				t.Fatalf("Reserved2 != 0 Get = %v", err)
+			if _, _, err := tbl.GetInto(ctx, rw, 1, nil); !errors.Is(err, ErrCorruptTree) {
+				t.Fatalf("Reserved2 != 0 GetInto = %v", err)
 			}
 			wr, _ = rw.WritePage(ctx, tbl.Root)
 			binary.LittleEndian.PutUint32(wr.TypeHeader()[12:16], 0)
@@ -1976,22 +1976,22 @@ func TestCorruptHeaderAndCursorBoundaryErrors(t *testing.T) {
 		wl, _ = rw.WritePage(ctx, leftLeaf)
 		wl.SetFlags(1)
 		wl.Release()
-		if _, _, err := tbl.Get(ctx, rw, 10); !errors.Is(err, ErrCorruptTree) {
-			t.Fatalf("Flags != 0 Get = %v", err)
+		if _, _, err := tbl.GetInto(ctx, rw, 10, nil); !errors.Is(err, ErrCorruptTree) {
+			t.Fatalf("Flags != 0 GetInto = %v", err)
 		}
 		wl, _ = rw.WritePage(ctx, leftLeaf)
 		wl.SetFlags(0)
 		binary.LittleEndian.PutUint16(wl.TypeHeader()[6:8], 1)
 		wl.Release()
-		if _, _, err := tbl.Get(ctx, rw, 10); !errors.Is(err, ErrCorruptTree) {
-			t.Fatalf("Reserved != 0 Get = %v", err)
+		if _, _, err := tbl.GetInto(ctx, rw, 10, nil); !errors.Is(err, ErrCorruptTree) {
+			t.Fatalf("Reserved != 0 GetInto = %v", err)
 		}
 		wl, _ = rw.WritePage(ctx, leftLeaf)
 		binary.LittleEndian.PutUint16(wl.TypeHeader()[6:8], 0)
 		binary.LittleEndian.PutUint16(wl.TypeHeader()[4:6], 9000)
 		wl.Release()
-		if _, _, err := tbl.Get(ctx, rw, 10); !errors.Is(err, ErrCorruptTree) {
-			t.Fatalf("FragFree OOB Get = %v", err)
+		if _, _, err := tbl.GetInto(ctx, rw, 10, nil); !errors.Is(err, ErrCorruptTree) {
+			t.Fatalf("FragFree OOB GetInto = %v", err)
 		}
 		return nil
 	})
@@ -2014,15 +2014,21 @@ func TestWrapPageErrAndUsableSizeValidation(t *testing.T) {
 	ctx := t.Context()
 	// Invalid usable size
 	badUsable := &mockErrorReader{usableSize: 1024, totalPages: 4}
-	if _, _, err := (Table{Root: 1}).Get(ctx, badUsable, 1); !errors.Is(err, ErrInvalidArgument) {
-		t.Fatalf("bad UsableSize Get = %v, want ErrInvalidArgument", err)
+	if _, _, err := (Table{Root: 1}).GetInto(ctx, badUsable, 1, nil); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("bad UsableSize GetInto = %v, want ErrInvalidArgument", err)
 	}
 
 	// Underlying page.ErrCorruptPage / pager.ErrInvalidPageID wrapped as ErrCorruptTree
 	for _, baseErr := range []error{page.ErrCorruptPage, page.ErrInvalidPageKind, pager.ErrInvalidPageID} {
 		mr := &mockErrorReader{usableSize: page.PageSize, totalPages: 4, readErr: baseErr}
-		if _, _, err := (Table{Root: 1}).Get(ctx, mr, 1); !errors.Is(err, ErrCorruptTree) || !errors.Is(err, baseErr) {
-			t.Fatalf("wrapped Get(%v) = %v", baseErr, err)
+		if _, _, err := (Table{Root: 1}).GetInto(
+			ctx,
+			mr,
+			1,
+			nil,
+		); !errors.Is(err, ErrCorruptTree) ||
+			!errors.Is(err, baseErr) {
+			t.Fatalf("wrapped GetInto(%v) = %v", baseErr, err)
 		}
 		cur, err := (Table{Root: 1}).OpenCursor(ctx, mr)
 		if err != nil {
@@ -2040,8 +2046,14 @@ func TestWrapPageErrAndUsableSizeValidation(t *testing.T) {
 	// Non-corrupt error passes through unwrapped
 	ioErr := errors.New("disk io")
 	mrIO := &mockErrorReader{usableSize: page.PageSize, totalPages: 4, readErr: ioErr}
-	if _, _, err := (Table{Root: 1}).Get(ctx, mrIO, 1); !errors.Is(err, ioErr) || errors.Is(err, ErrCorruptTree) {
-		t.Fatalf("passthrough Get = %v", err)
+	if _, _, err := (Table{Root: 1}).GetInto(
+		ctx,
+		mrIO,
+		1,
+		nil,
+	); !errors.Is(err, ioErr) ||
+		errors.Is(err, ErrCorruptTree) {
+		t.Fatalf("passthrough GetInto = %v", err)
 	}
 
 	// Invalid Root on Put/Delete/Drop/OpenCursor

@@ -398,10 +398,13 @@ func TestProvider_BatchingErrorsCancellationAndRace(t *testing.T) {
 	cur, err := badProv.OpenVirtual(ctx, cat, "information_schema.tables", []uint16{0, 5})
 	if err == nil {
 		vt, _ := catalog.LookupVirtualTable("information_schema.tables")
-		ch := exec.NewChunk([]exec.ColumnType{
+		ch, err := exec.NewChunk([]exec.ColumnType{
 			{Type: record.TypeText, Nullable: true},
 			{Type: record.TypeInt, Nullable: true},
-		}, 64)
+		}, 64, nil)
+		if err != nil {
+			t.Fatalf("NewChunk: %v", err)
+		}
 		_, nextErr := cur.Next(ctx, ch)
 		if !errors.Is(nextErr, seqBoom) {
 			t.Fatalf("SequenceReader error = %v, want seqBoom", nextErr)

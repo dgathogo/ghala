@@ -86,7 +86,7 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 	partKeyEvals := make([]*ExprEvaluator, len(n.PartitionKeys))
 	partKeyEnums := make([]int, len(n.PartitionKeys))
 	for i, k := range n.PartitionKeys {
-		ev, err := NewExprEvaluatorWithSchema(k.Value, inTypes, inPRQL)
+		ev, err := NewExprEvaluator(k.Value, inTypes, inPRQL)
 		if err != nil {
 			return nil, err
 		}
@@ -142,7 +142,7 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 			if len(c.Args) != 1 || c.Args[0].Value == nil {
 				return nil, fmt.Errorf("%w: %s requires 1 argument", ErrInvalidArgument, c.Func)
 			}
-			ev, err := NewExprEvaluatorWithSchema(c.Args[0].Value, inTypes, inPRQL)
+			ev, err := NewExprEvaluator(c.Args[0].Value, inTypes, inPRQL)
 			if err != nil {
 				return nil, err
 			}
@@ -167,7 +167,7 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 			if len(c.Args) < 1 || len(c.Args) > 3 || c.Args[0].Value == nil {
 				return nil, fmt.Errorf("%w: %s expects 1..3 arguments", ErrInvalidArgument, c.Func)
 			}
-			argEv, err := NewExprEvaluatorWithSchema(c.Args[0].Value, inTypes, inPRQL)
+			argEv, err := NewExprEvaluator(c.Args[0].Value, inTypes, inPRQL)
 			if err != nil {
 				return nil, err
 			}
@@ -196,7 +196,7 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 					}
 					wc.constOffset = val.Int64()
 				} else {
-					offEv, err := NewExprEvaluatorWithSchema(c.Args[1].Value, inTypes, inPRQL)
+					offEv, err := NewExprEvaluator(c.Args[1].Value, inTypes, inPRQL)
 					if err != nil {
 						return nil, err
 					}
@@ -205,7 +205,7 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 				}
 			}
 			if len(c.Args) == 3 && c.Args[2].Value != nil {
-				defEv, err := NewExprEvaluatorWithSchema(c.Args[2].Value, inTypes, inPRQL)
+				defEv, err := NewExprEvaluator(c.Args[2].Value, inTypes, inPRQL)
 				if err != nil {
 					return nil, err
 				}
@@ -262,7 +262,7 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 			}
 			outSchema[i] = ct
 		default:
-			ev, err := NewExprEvaluatorWithSchema(o.ScalarExpr, inTypes, inPRQL)
+			ev, err := NewExprEvaluator(o.ScalarExpr, inTypes, inPRQL)
 			if err != nil {
 				return nil, err
 			}
@@ -666,7 +666,7 @@ func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 			return err
 		}
 
-		matChunk, err := NewChunkWithMemory(o.inColTypes, n, o.mem)
+		matChunk, err := NewChunk(o.inColTypes, n, o.mem)
 		if err != nil {
 			return err
 		}
@@ -719,7 +719,7 @@ func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 				argEv = call.argEval
 			}
 			if argEv != nil {
-				av, err := argEv.EvalBatchWithContext(ctx, matChunk, o.mem, inEvalCtx)
+				av, err := argEv.EvalBatch(ctx, matChunk, o.mem, inEvalCtx)
 				if err != nil {
 					cleanupCallVecs()
 					return err
@@ -740,7 +740,7 @@ func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 				}
 			}
 			if call.offsetEval != nil {
-				ov, err := call.offsetEval.EvalBatchWithContext(ctx, matChunk, o.mem, inEvalCtx)
+				ov, err := call.offsetEval.EvalBatch(ctx, matChunk, o.mem, inEvalCtx)
 				if err != nil {
 					cleanupCallVecs()
 					return err
@@ -749,7 +749,7 @@ func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 				cOffVecs[ci] = ov
 			}
 			if call.defEval != nil {
-				dv, err := call.defEval.EvalBatchWithContext(ctx, matChunk, o.mem, inEvalCtx)
+				dv, err := call.defEval.EvalBatch(ctx, matChunk, o.mem, inEvalCtx)
 				if err != nil {
 					cleanupCallVecs()
 					return err
@@ -775,7 +775,7 @@ func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 			if out.scalarEval == nil {
 				continue
 			}
-			sv, err := out.scalarEval.EvalBatchWithContext(ctx, matChunk, o.mem, inEvalCtx)
+			sv, err := out.scalarEval.EvalBatch(ctx, matChunk, o.mem, inEvalCtx)
 			if err != nil {
 				closeVectorSlice(sVecs)
 				cleanupCallVecs()
@@ -884,7 +884,7 @@ func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 	for pi := range o.parts {
 		totalRows += len(o.parts[pi].rows)
 	}
-	outCh, err := NewChunkWithMemory(o.outDynTypes, min(totalRows, DefaultBatchSize), o.mem)
+	outCh, err := NewChunk(o.outDynTypes, min(totalRows, DefaultBatchSize), o.mem)
 	if err != nil {
 		return err
 	}

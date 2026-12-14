@@ -114,7 +114,7 @@ func TestBM25FIDFAndScoring(t *testing.T) {
 		t.Errorf("valid weights err = %v", err)
 	}
 
-	// Explicit config weights, NormTF edge cases, and Inf NormTF ceiling.
+	// Explicit config weights and clamping.
 	customScorer, err := fts.NewBM25FScorer(fields, fts.BM25FConfig{
 		K1:      1.5,
 		B:       []float64{0.5, 0.8},
@@ -123,11 +123,8 @@ func TestBM25FIDFAndScoring(t *testing.T) {
 	if err != nil {
 		t.Fatalf("custom NewBM25FScorer: %v", err)
 	}
-	if customScorer.NormTF(-1, 1, 1) != 0 || customScorer.NormTF(0, 0, 5) != 0 {
-		t.Errorf("expected 0 NormTF on invalid/zero tf")
-	}
-	if customScorer.BlockMaxScoreFromNormTF(10, []float64{math.Inf(1), 0}, nil) <= 0 {
-		t.Errorf("expected positive ceiling for +Inf maxNormTF")
+	if customScorer.ScoreTerm(10, []uint32{1, 1}, []uint32{5, 5}, nil) <= 0 {
+		t.Errorf("expected positive ScoreTerm on customScorer")
 	}
 	if fts.IDF(5, 10) <= 0 {
 		t.Errorf("expected clamped df > N IDF > 0")
@@ -168,7 +165,6 @@ func TestBlockMaxUpperBoundNeverPrunes(t *testing.T) {
 		docTFs := make([][]uint32, blockSize)
 		docLens := make([][]uint32, blockSize)
 		bounds := make([]fts.FieldBlockBound, numFields)
-		maxNormTF := make([]float64, numFields)
 
 		for d := range blockSize {
 			docTFs[d] = make([]uint32, numFields)
@@ -190,24 +186,16 @@ func TestBlockMaxUpperBoundNeverPrunes(t *testing.T) {
 					if bounds[f].MinFieldLen == 0 || fl < bounds[f].MinFieldLen {
 						bounds[f].MinFieldLen = fl
 					}
-					ntf := scorer.NormTF(f, tf, fl)
-					if ntf > maxNormTF[f] {
-						maxNormTF[f] = ntf
-					}
 				}
 			}
 		}
 
 		ubFromBounds := scorer.BlockMaxScore(df, bounds, weights)
-		ubFromNormTF := scorer.BlockMaxScoreFromNormTF(df, maxNormTF, weights)
 
 		for d := range blockSize {
 			score := scorer.ScoreTerm(df, docTFs[d], docLens[d], weights)
 			if score > ubFromBounds {
 				t.Fatalf("trial %d doc %d: score %v > BlockMaxScore %v", trial, d, score, ubFromBounds)
-			}
-			if score > ubFromNormTF {
-				t.Fatalf("trial %d doc %d: score %v > BlockMaxScoreFromNormTF %v", trial, d, score, ubFromNormTF)
 			}
 		}
 	}
@@ -248,10 +236,6 @@ func TestBlockMaxUpperBoundNeverPrunes(t *testing.T) {
 	}, hugeW)
 	if math.IsNaN(hugeUB) || math.IsInf(hugeUB, 0) || hugeScore > hugeUB {
 		t.Fatalf("huge weights BlockMaxScore violation: score=%v ub=%v", hugeScore, hugeUB)
-	}
-	infNormUB := sc2.BlockMaxScoreFromNormTF(2, []float64{math.Inf(1), 1}, hugeW)
-	if math.IsNaN(infNormUB) || math.IsInf(infNormUB, 0) || hugeScore > infNormUB {
-		t.Fatalf("Inf normTF BlockMaxScoreFromNormTF violation: score=%v ub=%v", hugeScore, infNormUB)
 	}
 
 	// Large tfNorm >= 1e20 saturating to idf*(k1+1) with b=1.0, MinFieldLen=0 must still satisfy score <= ub.

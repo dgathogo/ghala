@@ -66,39 +66,21 @@ var (
 	// ErrNotAnObject indicates a key lookup was performed on a non-object JSONB value.
 	ErrNotAnObject = errors.New("JSONB value is not an object")
 
-	// ErrJSONBNotAnArray indicates an indexed lookup was performed on a non-array JSONB value.
+	// ErrNotAnArray indicates an indexed lookup was performed on a non-array JSONB value.
 	ErrNotAnArray = errors.New("JSONB value is not an array")
 
 	// ErrBufferTooSmall indicates the buffer provided is smaller than the required type size.
 	ErrBufferTooSmall = errors.New("buffer too small for type encoding")
 
-	// ErrVarLengthTooLarge indicates variable length data exceeds the uint16 maximum (65535 bytes).
-	ErrVarLengthTooLarge = errors.New("variable length exceeds 65535 bytes")
+	// ErrVarLengthTooLarge indicates a JSONB string or container exceeds MaxVarLength (16 MiB).
+	ErrVarLengthTooLarge = errors.New("JSONB value length exceeds MaxVarLength")
 
-	// ErrInvalidUTF8 indicates the bytes for a VARCHAR/TEXT field are not valid UTF-8.
-	ErrInvalidUTF8 = errors.New("invalid UTF-8 sequence in varchar")
+	// ErrInvalidUTF8 indicates a JSONB string contains invalid UTF-8 bytes.
+	ErrInvalidUTF8 = errors.New("invalid UTF-8 sequence in JSONB string")
 
 	// ErrInvalidJSONPath indicates a malformed JSON path expression.
 	ErrInvalidJSONPath = errors.New("invalid JSON path")
 )
-
-// Validate checks whether the provided bytes constitute valid JSON.
-func Validate(rawJSON []byte) error {
-	trimmed := bytes.TrimSpace(rawJSON)
-	if len(trimmed) == 0 {
-		return ErrInvalidJSON
-	}
-	if !jsontext.Value(trimmed).IsValid() {
-		return ErrInvalidJSON
-	}
-	return nil
-}
-
-// IsNull reports whether the binary JSONB represents a JSON `null` literal.
-// This is distinct from SQL NULL (which is marked in a row's null bitmap).
-func IsNull(bin []byte) bool {
-	return len(bin) > 0 && bin[0] == byte(TypeNull)
-}
 
 // Encode validates raw JSON, sorts object keys lexicographically, and produces
 // a binary JSONB representation.
@@ -124,20 +106,6 @@ func Encode(rawJSON []byte) ([]byte, error) {
 	out := make([]byte, len(enc.buf))
 	copy(out, enc.buf)
 	return out, nil
-}
-
-// EncodeTo validates rawJSON, encodes it as binary JSONB, and appends the result
-// to dst. On error, dst is returned unchanged.
-func EncodeTo(dst, rawJSON []byte) ([]byte, error) {
-	if len(bytes.TrimSpace(rawJSON)) == 0 {
-		return dst, ErrInvalidJSON
-	}
-	enc := acquireEncoder(rawJSON)
-	defer releaseEncoder(enc, len(rawJSON))
-	if err := enc.encodeTopLevel(); err != nil {
-		return dst, err
-	}
-	return append(dst, enc.buf...), nil
 }
 
 const (

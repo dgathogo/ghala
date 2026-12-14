@@ -507,7 +507,7 @@ func TestNestedStructLimitsAndForbiddenToast(t *testing.T) {
 	}
 }
 
-func TestToastPointerHooksAndReplaceRawColumn(t *testing.T) {
+func TestToastPointerHooks(t *testing.T) {
 	schema := mustSchema(t, []ColumnSpec{
 		{Name: "id", Type: TypeInt, Nullable: false},
 		{Name: "body", Type: TypeText, Nullable: true},
@@ -552,22 +552,6 @@ func TestToastPointerHooksAndReplaceRawColumn(t *testing.T) {
 	gotPtr, err := cell.ToastPointer()
 	if err != nil || gotPtr != ptr {
 		t.Fatalf("cell.ToastPointer = (%+v, %v)", gotPtr, err)
-	}
-
-	// Replace TOAST column with inline text -> FlagHasToast cleared!
-	detoastedRow, err := ReplaceRawColumn(nil, tornBytes(rowWithToast), schema, 1, RawCell{
-		Type:     TypeText,
-		RawBytes: []byte("inline"),
-	})
-	if err != nil {
-		t.Fatalf("ReplaceRawColumn inline failed: %v", err)
-	}
-	if detoastedRow[1]&FlagHasToast != 0 {
-		t.Fatalf("FlagHasToast not cleared after replacing last toast column")
-	}
-	vals, err := DecodeRow(tornBytes(detoastedRow), schema, nil)
-	if err != nil || vals[0].Int64() != 1 || vals[1].Text() != "inline" {
-		t.Fatalf("DecodeRow after ReplaceRawColumn = (%#v, %v)", vals, err)
 	}
 }
 
@@ -1063,7 +1047,7 @@ func TestJSONBAllTagsAndCorruptJSONBAndHostileCells(t *testing.T) {
 	}
 }
 
-func TestInspectAndReplaceRawColumnEdges(t *testing.T) {
+func TestInspectToastEdges(t *testing.T) {
 	v1 := mustSchema(t, []ColumnSpec{
 		{Name: "id", Type: TypeInt},
 		{Name: "a", Type: TypeText, Nullable: true},
@@ -1081,86 +1065,6 @@ func TestInspectAndReplaceRawColumnEdges(t *testing.T) {
 	ptrs, err := InspectToastPointers(row, v1)
 	if err != nil || len(ptrs) != 2 {
 		t.Fatalf("InspectToastPointers = (%+v, %v)", ptrs, err)
-	}
-
-	// Replace col 1 with NULL; col 2 remains TOASTed so FlagHasToast stays set.
-	r1, err := ReplaceRawColumn(nil, row, v1, 1, RawCell{Type: TypeText, IsNull: true})
-	if err != nil {
-		t.Fatalf("ReplaceRawColumn(null) failed: %v", err)
-	}
-	ptrs1, err := InspectToastPointers(r1, v1)
-	if err != nil || len(ptrs1) != 1 || ptrs1[0].ColIdx != 2 {
-		t.Fatalf("after col 1 null, InspectToastPointers = (%+v, %v)", ptrs1, err)
-	}
-
-	// Replace col 2 with inline bytes -> no TOAST pointers remain.
-	r2, err := ReplaceRawColumn(nil, r1, v1, 2, RawCell{Type: TypeBlob, RawBytes: []byte("tiny")})
-	if err != nil {
-		t.Fatalf("ReplaceRawColumn(inline) failed: %v", err)
-	}
-	ptrs2, err := InspectToastPointers(r2, v1)
-	if err != nil || len(ptrs2) != 0 {
-		t.Fatalf("after col 2 inline, InspectToastPointers = (%+v, %v)", ptrs2, err)
-	}
-
-	// Replace col 1 back with TOAST pointer on non-TOAST row -> FlagHasToast re-enabled!
-	ptrBytes, _ := EncodeToastPointer(nil, ptrA)
-	r3, err := ReplaceRawColumn(nil, r2, v1, 1, RawCell{Type: TypeText, IsToast: true, RawBytes: ptrBytes})
-	if err != nil {
-		t.Fatalf("ReplaceRawColumn(re-toast) failed: %v", err)
-	}
-	ptrs3, err := InspectToastPointers(r3, v1)
-	if err != nil || len(ptrs3) != 1 || ptrs3[0].Pointer != ptrA {
-		t.Fatalf("after re-toast, InspectToastPointers = (%+v, %v)", ptrs3, err)
-	}
-
-	// Replace trailing column added by ALTER TABLE.
-	v2 := mustSchema(t, []ColumnSpec{
-		{Name: "id", Type: TypeInt},
-		{Name: "a", Type: TypeText, Nullable: true},
-		{Name: "b", Type: TypeBlob, Nullable: true},
-		{Name: "c", Type: TypeInt, Nullable: true, InitialDefault: IntValue(99)},
-	})
-	r4, err := ReplaceRawColumn(nil, r3, v2, 3, RawCell{Type: TypeInt, RawBytes: []byte{7}})
-	if err != nil {
-		t.Fatalf("ReplaceRawColumn(trailing) failed: %v", err)
-	}
-	vals4, err := DecodeRow(r4, v2, nil)
-	if err != nil || vals4[3].Int64() != 7 {
-		t.Fatalf("DecodeRow after trailing replace = (%#v, %v)", vals4, err)
-	}
-
-	// ReplaceRawColumn error guards and rollback.
-	prefix := []byte{1, 2}
-	if out, err := ReplaceRawColumn(
-		prefix,
-		r3,
-		v2,
-		99,
-		RawCell{},
-	); !errors.Is(err, ErrInvalidColumnIndex) ||
-		!bytes.Equal(out, prefix) {
-		t.Fatalf("oob ReplaceRawColumn = (%x, %v)", out, err)
-	}
-	if out, err := ReplaceRawColumn(
-		prefix,
-		r3,
-		v2,
-		0,
-		RawCell{IsNull: true},
-	); !errors.Is(err, ErrNullConstraint) ||
-		!bytes.Equal(out, prefix) {
-		t.Fatalf("null constraint ReplaceRawColumn = (%x, %v)", out, err)
-	}
-	if out, err := ReplaceRawColumn(
-		prefix,
-		r3,
-		v2,
-		0,
-		RawCell{Type: TypeInt, IsToast: true, RawBytes: ptrBytes},
-	); !errors.Is(err, ErrTypeMismatch) ||
-		!bytes.Equal(out, prefix) {
-		t.Fatalf("toast non-eligible ReplaceRawColumn = (%x, %v)", out, err)
 	}
 
 	// Hostile ToastBitmap checks: ToastBitmap & NullBitmap != 0, and unused ToastBitmap padding bit.
@@ -1261,89 +1165,6 @@ func TestRegressionJSONBOverlappingDAGLinearTime(t *testing.T) {
 	}
 	if elapsed > 2*time.Second {
 		t.Fatalf("JSONBValue(obj DAG) took %v (> 2s)", elapsed)
-	}
-}
-
-func TestRegressionReplaceRawColumnValidationAndDefaults(t *testing.T) {
-	inner := mustSchema(t, []ColumnSpec{{Name: "n", Type: TypeInt}})
-	schema := mustSchema(t, []ColumnSpec{
-		{Name: "b", Type: TypeBool},
-		{Name: "t", Type: TypeText},
-		{Name: "s", Type: TypeStruct, StructSchema: inner},
-	})
-	row, err := EncodeRow(nil, schema, []Value{
-		BoolValue(true),
-		TextValue("ok"),
-		StructValue([]Value{IntValue(7)}),
-	})
-	if err != nil {
-		t.Fatalf("EncodeRow failed: %v", err)
-	}
-
-	// (a) TypeNull with IsNull=false and non-empty RawBytes must fail with ErrTypeMismatch.
-	if _, err := ReplaceRawColumn(nil, row, schema, 1, RawCell{
-		Type:     TypeNull,
-		IsNull:   false,
-		RawBytes: []byte{1, 2},
-	}); !errors.Is(err, ErrTypeMismatch) {
-		t.Fatalf("TypeNull non-null ReplaceRawColumn err = %v, want ErrTypeMismatch", err)
-	}
-
-	// (b) Invalid raw payloads for stored columns must be rejected before splicing.
-	if _, err := ReplaceRawColumn(nil, row, schema, 1, RawCell{
-		Type:     TypeText,
-		RawBytes: []byte{0xff, 0xfe},
-	}); !errors.Is(err, ErrCorruptRecord) {
-		t.Fatalf("invalid UTF-8 ReplaceRawColumn err = %v, want ErrCorruptRecord", err)
-	}
-	if _, err := ReplaceRawColumn(nil, row, schema, 0, RawCell{
-		Type:     TypeBool,
-		RawBytes: []byte{0x02},
-	}); !errors.Is(err, ErrCorruptRecord) {
-		t.Fatalf("invalid bool ReplaceRawColumn err = %v, want ErrCorruptRecord", err)
-	}
-	badStructBytes, _ := EncodeRow(nil, inner, []Value{IntValue(1)})
-	badStructBytes[1] = FlagHasToast // forbidden inside struct
-	if _, err := ReplaceRawColumn(nil, row, schema, 2, RawCell{
-		Type:     TypeStruct,
-		RawBytes: badStructBytes,
-	}); !errors.Is(err, ErrCorruptRecord) {
-		t.Fatalf("FlagHasToast struct ReplaceRawColumn err = %v, want ErrCorruptRecord", err)
-	}
-
-	// (c) RawCell projected from trailing InitialDefault (UsedDefault: true) splices cleanly.
-	v1 := mustSchema(t, []ColumnSpec{{Name: "a", Type: TypeInt}})
-	v1Row, err := EncodeRow(nil, v1, []Value{IntValue(10)})
-	if err != nil {
-		t.Fatalf("EncodeRow v1 failed: %v", err)
-	}
-	v2 := mustSchema(t, []ColumnSpec{
-		{Name: "a", Type: TypeInt},
-		{Name: "b", Type: TypeText, InitialDefault: TextValue("default-txt")},
-	})
-	v2Row, err := EncodeRow(nil, v2, []Value{IntValue(10), TextValue("other")})
-	if err != nil {
-		t.Fatalf("EncodeRow v2 failed: %v", err)
-	}
-	defCell, err := ProjectColumn(v1Row, v2, 1)
-	if err != nil || !defCell.UsedDefault {
-		t.Fatalf("ProjectColumn trailing default = (%+v, %v)", defCell, err)
-	}
-	spliced, err := ReplaceRawColumn(nil, v2Row, v2, 1, defCell)
-	if err != nil {
-		t.Fatalf("ReplaceRawColumn(UsedDefault) failed: %v", err)
-	}
-	gotVals, err := DecodeRow(spliced, v2, nil)
-	if err != nil || gotVals[1].Text() != "default-txt" {
-		t.Fatalf("DecodeRow after ReplaceRawColumn(UsedDefault) = (%#v, %v)", gotVals, err)
-	}
-
-	// (d) len(cell.RawBytes) > MaxStructBytes rejected cleanly before payload arithmetic.
-	if _, err := ReplaceRawColumn(nil, row, schema, 1, RawCell{
-		Type:     TypeText,
-		RawBytes: make([]byte, MaxStructBytes+1),
-	}); !errors.Is(err, ErrValueTooLarge) {
-		t.Fatalf("oversized ReplaceRawColumn err = %v, want ErrValueTooLarge", err)
 	}
 }
 

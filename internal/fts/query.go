@@ -95,21 +95,8 @@ func ParseQueryMode(s string) (QueryMode, error) {
 	}
 }
 
-// ParseQuery parses an FTS query string using the specified mode and tokenizer.
-func ParseQuery(input string, mode QueryMode, tokenizer TokenizerKind) (ParsedQuery, error) {
-	m, err := ParseQueryMode(string(mode))
-	if err != nil {
-		return ParsedQuery{}, err
-	}
-	tk, err := ParseTokenizerKind(string(tokenizer))
-	if err != nil {
-		return ParsedQuery{}, err
-	}
-	return parseQueryInternal(input, m, tk, nil)
-}
-
-// ParseQueryWithOptions parses an FTS query string with extended ParseOptions.
-func ParseQueryWithOptions(input string, opts ParseOptions) (ParsedQuery, error) {
+// ParseQuery parses an FTS query string with the given ParseOptions.
+func ParseQuery(input string, opts ParseOptions) (ParsedQuery, error) {
 	m := ModeForgiving
 	if opts.Mode != "" {
 		var err error

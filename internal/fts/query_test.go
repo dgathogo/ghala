@@ -11,7 +11,10 @@ import (
 
 func TestParseQueryStrictAndForgiving(t *testing.T) {
 	// Strict: explicit AND, OR, NOT, -term, phrases, parentheses, prefix.
-	q, err := fts.ParseQuery(`("block max" OR wand*) AND recovery -deprecated`, fts.ModeStrict, fts.TokenizerWords)
+	q, err := fts.ParseQuery(
+		`("block max" OR wand*) AND recovery -deprecated`,
+		fts.ParseOptions{Mode: fts.ModeStrict, Tokenizer: fts.TokenizerWords},
+	)
 	if err != nil {
 		t.Fatalf("strict parse failed: %v", err)
 	}
@@ -43,7 +46,10 @@ func TestParseQueryStrictAndForgiving(t *testing.T) {
 	}
 
 	// Lowercase and/or/not are ordinary terms, not operators.
-	qLow, err := fts.ParseQuery(`bread and butter`, fts.ModeStrict, fts.TokenizerWords)
+	qLow, err := fts.ParseQuery(
+		`bread and butter`,
+		fts.ParseOptions{Mode: fts.ModeStrict, Tokenizer: fts.TokenizerWords},
+	)
 	if err != nil {
 		t.Fatalf("lowercase and failed: %v", err)
 	}
@@ -52,7 +58,7 @@ func TestParseQueryStrictAndForgiving(t *testing.T) {
 	}
 
 	// Strict implicit adjacency is AND.
-	qImp, err := fts.ParseQuery(`alpha beta`, fts.ModeStrict, fts.TokenizerWords)
+	qImp, err := fts.ParseQuery(`alpha beta`, fts.ParseOptions{Mode: fts.ModeStrict, Tokenizer: fts.TokenizerWords})
 	if err != nil {
 		t.Fatalf("strict implicit AND failed: %v", err)
 	}
@@ -61,14 +67,17 @@ func TestParseQueryStrictAndForgiving(t *testing.T) {
 	}
 
 	// Forgiving implicit adjacency is OR (disjunctive bag-of-terms), while explicit AND works.
-	qForg, err := fts.ParseQuery(`alpha beta`, fts.ModeForgiving, fts.TokenizerWords)
+	qForg, err := fts.ParseQuery(`alpha beta`, fts.ParseOptions{Mode: fts.ModeForgiving, Tokenizer: fts.TokenizerWords})
 	if err != nil {
 		t.Fatalf("forgiving bag-of-terms failed: %v", err)
 	}
 	if _, ok := qForg.Root.(*fts.OrNode); !ok {
 		t.Errorf("forgiving implicit root = %T, want *fts.OrNode", qForg.Root)
 	}
-	qForgAnd, err := fts.ParseQuery(`alpha AND beta -gamma`, fts.ModeForgiving, fts.TokenizerWords)
+	qForgAnd, err := fts.ParseQuery(
+		`alpha AND beta -gamma`,
+		fts.ParseOptions{Mode: fts.ModeForgiving, Tokenizer: fts.TokenizerWords},
+	)
 	if err != nil {
 		t.Fatalf("forgiving explicit AND/- failed: %v", err)
 	}
@@ -99,7 +108,13 @@ func TestParseQueryStrictErrors(t *testing.T) {
 		"foo *",
 	}
 	for _, q := range badStrict {
-		if _, err := fts.ParseQuery(q, fts.ModeStrict, fts.TokenizerWords); !errors.Is(err, fts.ErrInvalidQuery) {
+		if _, err := fts.ParseQuery(
+			q,
+			fts.ParseOptions{Mode: fts.ModeStrict, Tokenizer: fts.TokenizerWords},
+		); !errors.Is(
+			err,
+			fts.ErrInvalidQuery,
+		) {
 			t.Errorf("strict ParseQuery(%q) err = %v, want ErrInvalidQuery", q, err)
 		}
 	}
@@ -123,7 +138,7 @@ func TestParseQueryForgivingDegradation(t *testing.T) {
 		{`!!! hello... world???`, false, []string{"hello", "world"}},
 	}
 	for _, tc := range messy {
-		got, err := fts.ParseQuery(tc.in, fts.ModeForgiving, fts.TokenizerWords)
+		got, err := fts.ParseQuery(tc.in, fts.ParseOptions{Mode: fts.ModeForgiving, Tokenizer: fts.TokenizerWords})
 		if err != nil {
 			t.Errorf("forgiving ParseQuery(%q) unexpected err = %v", tc.in, err)
 			continue
@@ -143,20 +158,38 @@ func TestParseQueryForgivingDegradation(t *testing.T) {
 	}
 
 	// Invalid UTF-8 must error even in forgiving mode.
-	if _, err := fts.ParseQuery("bad\xff", fts.ModeForgiving, fts.TokenizerWords); !errors.Is(err, fts.ErrInvalidUTF8) {
+	if _, err := fts.ParseQuery(
+		"bad\xff",
+		fts.ParseOptions{Mode: fts.ModeForgiving, Tokenizer: fts.TokenizerWords},
+	); !errors.Is(
+		err,
+		fts.ErrInvalidUTF8,
+	) {
 		t.Errorf("forgiving invalid UTF-8 err = %v, want ErrInvalidUTF8", err)
 	}
-	if _, err := fts.ParseQuery("ok", "badmode", fts.TokenizerWords); !errors.Is(err, fts.ErrInvalidMode) {
+	if _, err := fts.ParseQuery(
+		"ok",
+		fts.ParseOptions{Mode: "badmode", Tokenizer: fts.TokenizerWords},
+	); !errors.Is(
+		err,
+		fts.ErrInvalidMode,
+	) {
 		t.Errorf("bad mode err = %v, want ErrInvalidMode", err)
 	}
-	if _, err := fts.ParseQuery("ok", fts.ModeForgiving, "badtok"); !errors.Is(err, fts.ErrInvalidTokenizer) {
+	if _, err := fts.ParseQuery(
+		"ok",
+		fts.ParseOptions{Mode: fts.ModeForgiving, Tokenizer: "badtok"},
+	); !errors.Is(
+		err,
+		fts.ErrInvalidTokenizer,
+	) {
 		t.Errorf("bad tokenizer err = %v, want ErrInvalidTokenizer", err)
 	}
 }
 
 func TestParseQueryTrigramAndColumns(t *testing.T) {
 	// Trigram query tokenization.
-	qt, err := fts.ParseQuery("hello", fts.ModeStrict, fts.TokenizerTrigram)
+	qt, err := fts.ParseQuery("hello", fts.ParseOptions{Mode: fts.ModeStrict, Tokenizer: fts.TokenizerTrigram})
 	if err != nil {
 		t.Fatalf("trigram parse failed: %v", err)
 	}
@@ -165,11 +198,17 @@ func TestParseQueryTrigramAndColumns(t *testing.T) {
 	}
 
 	// Short (<3 rune) term on trigram index.
-	qShortForg, err := fts.ParseQuery("go", fts.ModeForgiving, fts.TokenizerTrigram)
+	qShortForg, err := fts.ParseQuery("go", fts.ParseOptions{Mode: fts.ModeForgiving, Tokenizer: fts.TokenizerTrigram})
 	if err != nil || !qShortForg.IsEmpty() {
 		t.Errorf("forgiving short trigram = (%+v, %v), want empty nil", qShortForg, err)
 	}
-	if _, err := fts.ParseQuery("go", fts.ModeStrict, fts.TokenizerTrigram); !errors.Is(err, fts.ErrInvalidQuery) {
+	if _, err := fts.ParseQuery(
+		"go",
+		fts.ParseOptions{Mode: fts.ModeStrict, Tokenizer: fts.TokenizerTrigram},
+	); !errors.Is(
+		err,
+		fts.ErrInvalidQuery,
+	) {
 		t.Errorf("strict short trigram err = %v, want ErrInvalidQuery", err)
 	}
 
@@ -179,9 +218,9 @@ func TestParseQueryTrigramAndColumns(t *testing.T) {
 		Tokenizer:      fts.TokenizerWords,
 		AllowedColumns: []string{"title", "body"},
 	}
-	qc, err := fts.ParseQueryWithOptions(`title:ghala AND body:"fast fts"`, opts)
+	qc, err := fts.ParseQuery(`title:ghala AND body:"fast fts"`, opts)
 	if err != nil {
-		t.Fatalf("ParseQueryWithOptions column scope failed: %v", err)
+		t.Fatalf("ParseQuery column scope failed: %v", err)
 	}
 	an := qc.Root.(*fts.AndNode)
 	if tn, ok := an.Children[0].(*fts.TermNode); !ok || tn.Column != "title" || tn.Term != "ghala" {
@@ -193,18 +232,18 @@ func TestParseQueryTrigramAndColumns(t *testing.T) {
 	}
 
 	// Unknown column in strict errors, in forgiving degrades to tokens.
-	if _, err := fts.ParseQueryWithOptions(`unknown:val`, opts); !errors.Is(err, fts.ErrInvalidQuery) {
+	if _, err := fts.ParseQuery(`unknown:val`, opts); !errors.Is(err, fts.ErrInvalidQuery) {
 		t.Errorf("strict unknown col err = %v, want ErrInvalidQuery", err)
 	}
 	optsForg := opts
 	optsForg.Mode = fts.ModeForgiving
-	qf, err := fts.ParseQueryWithOptions(`unknown:val`, optsForg)
+	qf, err := fts.ParseQuery(`unknown:val`, optsForg)
 	if err != nil || !slices.Equal(qf.Terms, []string{"unknown", "val"}) {
 		t.Errorf("forgiving unknown col = (%+v, %v)", qf, err)
 	}
 
 	// Column-scoped parenthesized group and multi-token/hyphenated prefix + escaped quote phrase.
-	qGroup, err := fts.ParseQueryWithOptions(`title:(alpha OR "beta \"gamma\"" -delta) AND foo-bar*`, opts)
+	qGroup, err := fts.ParseQuery(`title:(alpha OR "beta \"gamma\"" -delta) AND foo-bar*`, opts)
 	if err != nil {
 		t.Fatalf("column group failed: %v", err)
 	}
@@ -217,28 +256,50 @@ func TestParseQueryTrigramAndColumns(t *testing.T) {
 	}
 
 	// Trigram phrase parsing (valid and <3 rune).
-	qTriPh, err := fts.ParseQuery(`"hi world"`, fts.ModeStrict, fts.TokenizerTrigram)
+	qTriPh, err := fts.ParseQuery(`"hi world"`, fts.ParseOptions{Mode: fts.ModeStrict, Tokenizer: fts.TokenizerTrigram})
 	if err != nil || !slices.Contains(qTriPh.Terms, "wor") {
 		t.Errorf("trigram phrase = (%+v, %v)", qTriPh, err)
 	}
-	if _, err := fts.ParseQuery(`"hi"`, fts.ModeStrict, fts.TokenizerTrigram); !errors.Is(err, fts.ErrInvalidQuery) {
+	if _, err := fts.ParseQuery(
+		`"hi"`,
+		fts.ParseOptions{Mode: fts.ModeStrict, Tokenizer: fts.TokenizerTrigram},
+	); !errors.Is(
+		err,
+		fts.ErrInvalidQuery,
+	) {
 		t.Errorf("strict short trigram phrase err = %v", err)
 	}
-	if q, err := fts.ParseQuery(`"hi"`, fts.ModeForgiving, fts.TokenizerTrigram); err != nil || !q.IsEmpty() {
+	if q, err := fts.ParseQuery(
+		`"hi"`,
+		fts.ParseOptions{Mode: fts.ModeForgiving, Tokenizer: fts.TokenizerTrigram},
+	); err != nil ||
+		!q.IsEmpty() {
 		t.Errorf("forgiving short trigram phrase = (%+v, %v)", q, err)
 	}
 
 	// Deep nesting cap in strict vs forgiving.
 	deep := strings.Repeat("(", 70) + "hello" + strings.Repeat(")", 70)
-	if _, err := fts.ParseQuery(deep, fts.ModeStrict, fts.TokenizerWords); !errors.Is(err, fts.ErrInvalidQuery) {
+	if _, err := fts.ParseQuery(
+		deep,
+		fts.ParseOptions{Mode: fts.ModeStrict, Tokenizer: fts.TokenizerWords},
+	); !errors.Is(
+		err,
+		fts.ErrInvalidQuery,
+	) {
 		t.Errorf("deep strict nesting err = %v, want ErrInvalidQuery", err)
 	}
-	if _, err := fts.ParseQuery(deep, fts.ModeForgiving, fts.TokenizerWords); err != nil {
+	if _, err := fts.ParseQuery(
+		deep,
+		fts.ParseOptions{Mode: fts.ModeForgiving, Tokenizer: fts.TokenizerWords},
+	); err != nil {
 		t.Errorf("deep forgiving nesting err = %v", err)
 	}
 
 	// Nested OrNode sanitization inside AndNode in ModeForgiving.
-	qNestedOr, err := fts.ParseQuery(`alpha AND (beta OR -gamma)`, fts.ModeForgiving, fts.TokenizerWords)
+	qNestedOr, err := fts.ParseQuery(
+		`alpha AND (beta OR -gamma)`,
+		fts.ParseOptions{Mode: fts.ModeForgiving, Tokenizer: fts.TokenizerWords},
+	)
 	if err != nil {
 		t.Fatalf("nested OrNode forgiving failed: %v", err)
 	}
@@ -250,7 +311,10 @@ func TestParseQueryTrigramAndColumns(t *testing.T) {
 		t.Errorf("sanitized inner OrNode = %#v, want TermNode(beta)", anNested.Children[1])
 	}
 
-	qAllNegOr, err := fts.ParseQuery(`alpha AND (-beta OR -gamma)`, fts.ModeForgiving, fts.TokenizerWords)
+	qAllNegOr, err := fts.ParseQuery(
+		`alpha AND (-beta OR -gamma)`,
+		fts.ParseOptions{Mode: fts.ModeForgiving, Tokenizer: fts.TokenizerWords},
+	)
 	if err != nil {
 		t.Fatalf("all-neg inner OrNode forgiving failed: %v", err)
 	}
@@ -259,7 +323,7 @@ func TestParseQueryTrigramAndColumns(t *testing.T) {
 	}
 
 	// Column scope must not leak across an empty/punctuation phrase in ModeForgiving.
-	qLeak, err := fts.ParseQueryWithOptions(`title:"???" foo`, optsForg)
+	qLeak, err := fts.ParseQuery(`title:"???" foo`, optsForg)
 	if err != nil {
 		t.Fatalf("title:\"???\" foo failed: %v", err)
 	}
@@ -268,7 +332,10 @@ func TestParseQueryTrigramAndColumns(t *testing.T) {
 	}
 
 	// Leading negation followed implicitly by positive term in ModeForgiving must AND, not OR.
-	qLeadNeg, err := fts.ParseQuery(`-alpha beta`, fts.ModeForgiving, fts.TokenizerWords)
+	qLeadNeg, err := fts.ParseQuery(
+		`-alpha beta`,
+		fts.ParseOptions{Mode: fts.ModeForgiving, Tokenizer: fts.TokenizerWords},
+	)
 	if err != nil {
 		t.Fatalf("-alpha beta forgiving failed: %v", err)
 	}
@@ -281,7 +348,7 @@ func TestParseQueryTrigramAndColumns(t *testing.T) {
 	}
 
 	// Column-scoped negation title:-foo and title:-"foo bar".
-	qColNeg, err := fts.ParseQueryWithOptions(`beta AND title:-foo AND title:-"bar baz"`, opts)
+	qColNeg, err := fts.ParseQuery(`beta AND title:-foo AND title:-"bar baz"`, opts)
 	if err != nil {
 		t.Fatalf("title:-foo failed: %v", err)
 	}
@@ -299,18 +366,18 @@ func TestParseQueryTrigramAndColumns(t *testing.T) {
 
 	// Unary '-' before empty/punctuation tokens must not steal the following term in ModeForgiving.
 	for _, q := range []string{`-"???" foo`, `-??? foo`, `title:-"???" foo`} {
-		got, err := fts.ParseQueryWithOptions(q, optsForg)
+		got, err := fts.ParseQuery(q, optsForg)
 		if err != nil {
-			t.Fatalf("ParseQueryWithOptions(%q): %v", q, err)
+			t.Fatalf("ParseQuery(%q): %v", q, err)
 		}
 		if tn, ok := got.Root.(*fts.TermNode); !ok || tn.Column != "" || tn.Term != "foo" {
-			t.Errorf("ParseQueryWithOptions(%q) = %#v, want TermNode{Column:\"\", Term:\"foo\"}", q, got.Root)
+			t.Errorf("ParseQuery(%q) = %#v, want TermNode{Column:\"\", Term:\"foo\"}", q, got.Root)
 		}
 	}
 
 	// Trailing clauses after stray ')' must preserve negation with AND.
 	for _, q := range []string{`-alpha) beta`, `alpha) -beta`} {
-		got, err := fts.ParseQuery(q, fts.ModeForgiving, fts.TokenizerWords)
+		got, err := fts.ParseQuery(q, fts.ParseOptions{Mode: fts.ModeForgiving, Tokenizer: fts.TokenizerWords})
 		if err != nil {
 			t.Fatalf("ParseQuery(%q): %v", q, err)
 		}

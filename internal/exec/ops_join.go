@@ -176,7 +176,7 @@ func evalKeyVectors(
 	vecs := make([]*Vector, len(evals))
 	var alloc int64
 	for i, ev := range evals {
-		v, err := ev.EvalBatchWithContext(ctx, chunk, mem, evalCtx)
+		v, err := ev.EvalBatch(ctx, chunk, mem, evalCtx)
 		if err != nil {
 			for j := range i {
 				vecs[j].Close()
@@ -246,7 +246,7 @@ func materializeJoinSide(
 			return nil, nil, nil, nil, 0, rowsIn, allocBytes, err
 		}
 
-		matChunk, cErr := NewChunkWithMemory(colTypes, n, mem)
+		matChunk, cErr := NewChunk(colTypes, n, mem)
 		if cErr != nil {
 			cleanup()
 			return nil, nil, nil, nil, 0, rowsIn, allocBytes, cErr
@@ -283,7 +283,7 @@ func reconcileJoinOutChunk(
 ) (int64, error) {
 	targetTypes := joinOutColumnTypes(leftTypes, rightTypes, side)
 	if *outChunk == nil {
-		ch, err := NewChunkWithMemory(targetTypes, DefaultBatchSize, mem)
+		ch, err := NewChunk(targetTypes, DefaultBatchSize, mem)
 		if err != nil {
 			return 0, err
 		}
@@ -298,7 +298,7 @@ func reconcileJoinOutChunk(
 			continue
 		}
 		if cur.Len == 0 {
-			newVec, err := NewVectorWithMemory(target, DefaultBatchSize, mem)
+			newVec, err := NewVector(target, DefaultBatchSize, mem)
 			if err != nil {
 				return allocDelta, err
 			}
@@ -392,11 +392,11 @@ func compileHashJoinNode(n *plan.PhysicalHashJoin) (*compiledHashJoin, error) {
 	buildKeys := make([]compiledJoinKey, len(n.EquiKeys))
 	probeKeys := make([]compiledJoinKey, len(n.EquiKeys))
 	for i, kp := range n.EquiKeys {
-		lEv, err := NewExprEvaluatorWithSchema(kp.LeftExpr, leftTypes, leftPRQL)
+		lEv, err := NewExprEvaluator(kp.LeftExpr, leftTypes, leftPRQL)
 		if err != nil {
 			return nil, err
 		}
-		rEv, err := NewExprEvaluatorWithSchema(kp.RightExpr, rightTypes, rightPRQL)
+		rEv, err := NewExprEvaluator(kp.RightExpr, rightTypes, rightPRQL)
 		if err != nil {
 			return nil, err
 		}
@@ -424,7 +424,7 @@ func compileHashJoinNode(n *plan.PhysicalHashJoin) (*compiledHashJoin, error) {
 
 	var resEval *ExprEvaluator
 	if n.Residual != nil {
-		resEval, err = NewExprEvaluatorWithSchema(n.Residual, joinedTypes, joinedPRQL)
+		resEval, err = NewExprEvaluator(n.Residual, joinedTypes, joinedPRQL)
 		if err != nil {
 			return nil, err
 		}
@@ -1118,7 +1118,7 @@ func compileIndexNestedLoopJoinNode(
 
 	lookupEvals := make([]*ExprEvaluator, len(n.LookupKeys))
 	for i, lk := range n.LookupKeys {
-		ev, err := NewExprEvaluatorWithSchema(lk, leftTypes, leftPRQL)
+		ev, err := NewExprEvaluator(lk, leftTypes, leftPRQL)
 		if err != nil {
 			return nil, err
 		}
@@ -1130,7 +1130,7 @@ func compileIndexNestedLoopJoinNode(
 
 	var resEval *ExprEvaluator
 	if n.Residual != nil {
-		resEval, err = NewExprEvaluatorWithSchema(n.Residual, joinedTypes, joinedPRQL)
+		resEval, err = NewExprEvaluator(n.Residual, joinedTypes, joinedPRQL)
 		if err != nil {
 			return nil, err
 		}
@@ -1585,7 +1585,7 @@ func compileNestedLoopJoinNode(n *plan.PhysicalNestedLoopJoin) (*compiledNestedL
 
 	var resEval *ExprEvaluator
 	if n.Residual != nil {
-		resEval, err = NewExprEvaluatorWithSchema(n.Residual, joinedTypes, joinedPRQL)
+		resEval, err = NewExprEvaluator(n.Residual, joinedTypes, joinedPRQL)
 		if err != nil {
 			return nil, err
 		}

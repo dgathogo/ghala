@@ -409,13 +409,16 @@ func evalScalarAndBatchSingleRow(
 	allNull bool,
 ) (record.Value, error) {
 	t.Helper()
-	ev, err := exec.NewExprEvaluator(expr, []exec.ColumnType{colType})
+	ev, err := exec.NewExprEvaluator(expr, []exec.ColumnType{colType}, nil)
 	if err != nil {
 		return record.Value{}, err
 	}
 	scVal, scErr := ev.EvalRow(&exec.EvalContext{Row: exec.SliceRowView{val}})
 
-	ch := exec.NewChunk([]exec.ColumnType{colType}, 2)
+	ch, err := exec.NewChunk([]exec.ColumnType{colType}, 2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer ch.Close()
 	if allNull {
 		if err := ch.Cols[0].AppendNull(); err != nil {
@@ -435,7 +438,7 @@ func evalScalarAndBatchSingleRow(
 	ch.Len = 2
 	ch.HasSel = true
 	ch.Sel = []uint32{1}
-	bVec, bErr := ev.EvalBatch(context.Background(), ch, nil)
+	bVec, bErr := ev.EvalBatch(context.Background(), ch, nil, nil)
 	if bErr == nil {
 		defer bVec.Close()
 	}
@@ -679,7 +682,10 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 			&prql.Literal{Type: prql.TypeInt, Value: int64(1)},
 			&prql.Param{Index: 1, Type: prql.TypeInt},
 		}, colInt)
-		res, err := exec.EvalScalar(paramItem, exec.SliceRowView{record.IntValue(9)}, exec.Params{record.IntValue(9)})
+		res, err := exec.EvalScalar(
+			paramItem,
+			&exec.EvalContext{Row: exec.SliceRowView{record.IntValue(9)}, Params: exec.Params{record.IntValue(9)}},
+		)
 		if err != nil || !res.Bool() {
 			t.Fatalf("param item match = (%v, %v)", res, err)
 		}
@@ -695,7 +701,7 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := exec.EvalScalar(toastExpr, exec.SliceRowView{tv}, nil); !errors.Is(
+		if _, err := exec.EvalScalar(toastExpr, &exec.EvalContext{Row: exec.SliceRowView{tv}}); !errors.Is(
 			err, record.ErrInvalidArgument,
 		) {
 			t.Fatalf("toast needle err = %v, want ErrInvalidArgument", err)
@@ -728,15 +734,19 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 				&prql.ColumnRef{Index: 99, Type: prql.TypeInt},
 			),
 			[]exec.ColumnType{ctInt},
+			nil,
 		)
 		if err != nil {
 			t.Fatal(err)
 		}
-		emptyCh := exec.NewChunk([]exec.ColumnType{ctInt}, 1)
+		emptyCh, err := exec.NewChunk([]exec.ColumnType{ctInt}, 1, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		defer emptyCh.Close()
 		emptyCh.HasSel = true
 		emptyCh.Sel = []uint32{}
-		emptyVec, err := evEmptySel.EvalBatch(context.Background(), emptyCh, nil)
+		emptyVec, err := evEmptySel.EvalBatch(context.Background(), emptyCh, nil, nil)
 		if err != nil {
 			t.Fatalf("empty sel EvalBatch: %v", err)
 		}
@@ -836,12 +846,15 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 		}
 		expr := makeInCall(items, colText)
 		ct := exec.ColumnType{Type: record.TypeText, Nullable: true}
-		ev, err := exec.NewExprEvaluator(expr, []exec.ColumnType{ct})
+		ev, err := exec.NewExprEvaluator(expr, []exec.ColumnType{ct}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		ch := exec.NewChunk([]exec.ColumnType{ct}, 1000)
+		ch, err := exec.NewChunk([]exec.ColumnType{ct}, 1000, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		defer ch.Close()
 		vals := []string{"US", "CA", "DE", "IT", "FR", "ES"}
 		for i := range 1000 {
@@ -854,7 +867,7 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 		var dstSel []uint32
 		allocs := testing.AllocsPerRun(20, func() {
 			var err error
-			dstSel, err = ev.EvalFilter(context.Background(), ch, dstSel[:0])
+			dstSel, err = ev.EvalFilter(context.Background(), ch, dstSel[:0], nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -874,7 +887,7 @@ func TestInHashSet_3VLAndAllTypes(t *testing.T) {
 				localSel := make([]uint32, 0, 500)
 				for range 20 {
 					var err error
-					localSel, err = ev.EvalFilter(context.Background(), ch, localSel[:0])
+					localSel, err = ev.EvalFilter(context.Background(), ch, localSel[:0], nil)
 					if err != nil || len(localSel) != 500 {
 						t.Errorf("goroutine %d err=%v len=%d", id, err, len(localSel))
 						return

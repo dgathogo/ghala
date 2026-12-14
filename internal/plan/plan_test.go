@@ -1012,7 +1012,7 @@ func TestOptimizeQuery_RegressionGuards(t *testing.T) {
 				if _, err := prql.FormatExpr(proj.Exprs[0]); err != nil {
 					t.Fatalf("%s FormatExpr(%#v): %v", tc.name, proj.Exprs[0], err)
 				}
-				if _, err := exec.EvalScalar(proj.Exprs[0], nil, nil); err != nil {
+				if _, err := exec.EvalScalar(proj.Exprs[0], nil); err != nil {
 					t.Fatalf("%s EvalScalar(%#v): %v", tc.name, proj.Exprs[0], err)
 				}
 			}
@@ -1233,7 +1233,7 @@ func TestOptimizeQuery_RegressionGuards(t *testing.T) {
 				if _, err := prql.FormatExpr(proj.Exprs[0]); err != nil {
 					t.Fatalf("%s FormatExpr(%#v): %v", tc.name, proj.Exprs[0], err)
 				}
-				if _, err := exec.EvalScalar(proj.Exprs[0], nil, nil); err != nil {
+				if _, err := exec.EvalScalar(proj.Exprs[0], nil); err != nil {
 					t.Fatalf("%s EvalScalar(%#v): %v", tc.name, proj.Exprs[0], err)
 				}
 			}

@@ -142,7 +142,7 @@ func TestJSONB_CompilePathAndGetCompiledPath(t *testing.T) {
 	}
 }
 
-func TestJSONB_EncodeToAndLargeContainerAllocs(t *testing.T) {
+func TestJSONB_EncodeAndLargeContainerAllocs(t *testing.T) {
 	samples := []string{
 		"null",
 		"true",
@@ -161,25 +161,17 @@ func TestJSONB_EncodeToAndLargeContainerAllocs(t *testing.T) {
 		`[[[1,2],{"b":[3,4],"a":[]}]]`,
 	}
 
-	prefix := []byte("HDR:")
 	for _, s := range samples {
 		want, err := Encode([]byte(s))
 		if err != nil {
 			t.Fatalf("Encode(%s): %v", s, err)
 		}
-		got, err := EncodeTo(append([]byte(nil), prefix...), []byte(s))
-		if err != nil {
-			t.Fatalf("EncodeTo(%s): %v", s, err)
-		}
-		if !bytes.HasPrefix(got, prefix) {
-			t.Fatalf("EncodeTo(%s) clobbered prefix: %x", s, got)
-		}
-		if !bytes.Equal(got[len(prefix):], want) {
-			t.Fatalf("EncodeTo(%s) mismatch:\n got %x\nwant %x", s, got[len(prefix):], want)
+		if len(want) == 0 {
+			t.Fatalf("Encode(%s) returned empty payload", s)
 		}
 	}
 
-	// RFC 7493 errors must preserve dst[:len(prefix)] cleanly.
+	// RFC 7493 errors must be rejected cleanly.
 	invalidUTF8 := append([]byte(`{"k":"`), 0xff, 0xfe, '"', '}')
 	badInputs := [][]byte{
 		[]byte(""),
@@ -190,20 +182,15 @@ func TestJSONB_EncodeToAndLargeContainerAllocs(t *testing.T) {
 		[]byte(`{} trailing`),
 	}
 	for _, raw := range badInputs {
-		buf := append([]byte(nil), prefix...)
-		out, err := EncodeTo(buf, raw)
-		if !errors.Is(err, ErrInvalidJSON) {
-			t.Fatalf("EncodeTo(%q) err = %v, want ErrInvalidJSON", raw, err)
-		}
-		if !bytes.Equal(out, prefix) {
-			t.Fatalf("EncodeTo(%q) mutated prefix: %q", raw, out)
+		if _, err := Encode(raw); !errors.Is(err, ErrInvalidJSON) {
+			t.Fatalf("Encode(%q) err = %v, want ErrInvalidJSON", raw, err)
 		}
 	}
 
 	// Depth limit parity with maxRenderDepth.
 	tooDeep := strings.Repeat("[", maxRenderDepth+2) + strings.Repeat("]", maxRenderDepth+2)
-	if _, err := EncodeTo(nil, []byte(tooDeep)); !errors.Is(err, ErrInvalidJSON) {
-		t.Fatalf("tooDeep EncodeTo err = %v, want ErrInvalidJSON", err)
+	if _, err := Encode([]byte(tooDeep)); !errors.Is(err, ErrInvalidJSON) {
+		t.Fatalf("tooDeep Encode err = %v, want ErrInvalidJSON", err)
 	}
 
 	// Build a bench_docs-style large document (~1200 objects in an array).
@@ -218,15 +205,15 @@ func TestJSONB_EncodeToAndLargeContainerAllocs(t *testing.T) {
 	big.WriteString(`]}`)
 	rawBig := []byte(big.String())
 
-	binBig, err := EncodeTo(nil, rawBig)
+	binBig, err := Encode(rawBig)
 	if err != nil {
-		t.Fatalf("EncodeTo big: %v", err)
+		t.Fatalf("Encode big: %v", err)
 	}
 	rendered, err := ToJSON(binBig)
 	if err != nil {
 		t.Fatalf("ToJSON big: %v", err)
 	}
-	if err := Validate(rendered); err != nil {
+	if _, err := Encode(rendered); err != nil {
 		t.Fatalf("round-trip invalid JSON: %v", err)
 	}
 	cp, err := CompilePath("$.items[1200].val")
@@ -241,27 +228,20 @@ func TestJSONB_EncodeToAndLargeContainerAllocs(t *testing.T) {
 		t.Fatalf("big path = (%v, %v), want v-1200", s, err)
 	}
 
-	// Warm dst and verify zero quadratic allocation storm on EncodeTo.
-	dst := make([]byte, 0, len(binBig)+64)
-	dst, err = EncodeTo(dst, rawBig)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Verify zero quadratic allocation storm on Encode.
 	allocs := testing.AllocsPerRun(20, func() {
-		var e error
-		dst, e = EncodeTo(dst[:0], rawBig)
-		if e != nil {
+		if _, e := Encode(rawBig); e != nil {
 			t.Fatal(e)
 		}
 	})
 	// Previously 1205 objects in an array triggered ~2400+ allocs & O(N^2) prefix copies.
 	// With pooled scratch + decoder reuse, only key strings inside kvPair remain bounded.
 	if allocs > 1300 {
-		t.Fatalf("EncodeTo large container allocs = %.1f, want <= 1300 (non-quadratic)", allocs)
+		t.Fatalf("Encode large container allocs = %.1f, want <= 1300 (non-quadratic)", allocs)
 	}
 
 	// Number parity check (-0 -> float64, large int -> float64).
-	negZero, err := EncodeTo(nil, []byte("-0"))
+	negZero, err := Encode([]byte("-0"))
 	if err != nil || len(negZero) != 9 || Type(negZero[0]) != TypeNumber {
 		t.Fatalf("-0 encoded = (%x, %v), want TypeNumber", negZero, err)
 	}
@@ -280,12 +260,10 @@ func TestJSONB_EncodeToAndLargeContainerAllocs(t *testing.T) {
 		go func(id int) {
 			defer wg.Done()
 			payload := fmt.Appendf(nil, `{"g":%d,"items":[{"k":"a"},{"k":"b"}]}`, id)
-			var local []byte
 			for range 25 {
-				var gerr error
-				local, gerr = EncodeTo(local[:0], payload)
+				local, gerr := Encode(payload)
 				if gerr != nil {
-					t.Errorf("EncodeTo race: %v", gerr)
+					t.Errorf("Encode race: %v", gerr)
 					return
 				}
 				if got, perr := GetPath(local, "$.items[1].k"); perr != nil || string(got[5:]) != "b" {

@@ -633,36 +633,81 @@ func TestIntersectTrigrams(t *testing.T) {
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
 	if err := p.View(ctx, func(rtx *pager.ReadTx) error {
-		if _, err := IntersectTrigrams(canceled, rtx, triID, []string{"pos"}, 0); !errors.Is(err, context.Canceled) {
+		if _, err := IntersectTrigrams(
+			canceled,
+			rtx,
+			triID,
+			[]string{"pos"},
+			TrigramOptions{},
+		); !errors.Is(
+			err,
+			context.Canceled,
+		) {
 			return fmt.Errorf("canceled: got %w", err)
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := IntersectTrigrams(ctx, nil, triID, []string{"pos"}, 0); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := IntersectTrigrams(
+		ctx,
+		nil,
+		triID,
+		[]string{"pos"},
+		TrigramOptions{},
+	); !errors.Is(
+		err,
+		ErrInvalidArgument,
+	) {
 		t.Fatalf("nil reader: got %v", err)
 	}
 
 	if err := p.View(ctx, func(rtx *pager.ReadTx) error {
-		if _, err := IntersectTrigrams(ctx, rtx, 0, []string{"pos"}, 0); !errors.Is(err, ErrInvalidArgument) {
+		if _, err := IntersectTrigrams(
+			ctx,
+			rtx,
+			0,
+			[]string{"pos"},
+			TrigramOptions{},
+		); !errors.Is(
+			err,
+			ErrInvalidArgument,
+		) {
 			return fmt.Errorf("manifestID=0: got %w", err)
 		}
-		if _, err := IntersectTrigrams(ctx, rtx, wordsID, []string{"pos"}, 0); !errors.Is(err, ErrInvalidArgument) {
+		if _, err := IntersectTrigrams(
+			ctx,
+			rtx,
+			wordsID,
+			[]string{"pos"},
+			TrigramOptions{},
+		); !errors.Is(
+			err,
+			ErrInvalidArgument,
+		) {
 			return fmt.Errorf("words tokenizer: got %w, want ErrInvalidArgument", err)
 		}
-		if _, err := IntersectTrigrams(ctx, rtx, triID, []string{"\xff\xfe\xfd"}, 0); !errors.Is(err, ErrInvalidUTF8) {
+		if _, err := IntersectTrigrams(
+			ctx,
+			rtx,
+			triID,
+			[]string{"\xff\xfe\xfd"},
+			TrigramOptions{},
+		); !errors.Is(
+			err,
+			ErrInvalidUTF8,
+		) {
 			return fmt.Errorf("invalid UTF-8: got %w, want ErrInvalidUTF8", err)
 		}
 
 		// Empty trigrams returns (nil, nil).
-		emptyRes, stEmpty, err := intersectTrigramsWithStats(ctx, rtx, triID, nil, 0)
+		emptyRes, stEmpty, err := intersectTrigramsWithStats(ctx, rtx, triID, nil, TrigramOptions{})
 		if err != nil || emptyRes != nil || stEmpty.blocksDecoded != 0 {
 			return fmt.Errorf("empty trigrams = (%v, %+v, %w)", emptyRes, stEmpty, err)
 		}
 
 		// Missing mandatory trigram fast-returns (nil, nil) with 0 blocks decoded.
-		missRes, stMiss, err := intersectTrigramsWithStats(ctx, rtx, triID, []string{"pos", "zzz"}, 0)
+		missRes, stMiss, err := intersectTrigramsWithStats(ctx, rtx, triID, []string{"pos", "zzz"}, TrigramOptions{})
 		if err != nil || missRes != nil || stMiss.blocksDecoded != 0 {
 			return fmt.Errorf("missing trigram = (%v, %+v, %w)", missRes, stMiss, err)
 		}
@@ -672,7 +717,7 @@ func TestIntersectTrigrams(t *testing.T) {
 		if err != nil || !accel {
 			return fmt.Errorf("ExtractMandatoryTrigrams: accel=%v err=%w", accel, err)
 		}
-		keys, err := IntersectTrigrams(ctx, rtx, triID, tris, 0)
+		keys, err := IntersectTrigrams(ctx, rtx, triID, tris, TrigramOptions{})
 		if err != nil {
 			return fmt.Errorf("IntersectTrigrams(PostgreSQL): %w", err)
 		}
@@ -681,7 +726,7 @@ func TestIntersectTrigrams(t *testing.T) {
 		}
 
 		// Limit=1 returns the smallest RowKey.
-		limKeys, err := IntersectTrigrams(ctx, rtx, triID, tris, 1)
+		limKeys, err := IntersectTrigrams(ctx, rtx, triID, tris, TrigramOptions{Limit: 1})
 		if err != nil {
 			return fmt.Errorf("IntersectTrigrams limit=1: %w", err)
 		}
@@ -691,7 +736,7 @@ func TestIntersectTrigrams(t *testing.T) {
 
 		// Updated RowKey 10 must no longer match "sqlite".
 		sqlTris, _, _ := fts.ExtractMandatoryTrigrams("sqlite", false)
-		sqlKeys, err := IntersectTrigrams(ctx, rtx, triID, sqlTris, 0)
+		sqlKeys, err := IntersectTrigrams(ctx, rtx, triID, sqlTris, TrigramOptions{})
 		if err != nil || len(sqlKeys) != 0 {
 			return fmt.Errorf("stale sqlite keys = %v, want empty (%w)", sqlKeys, err)
 		}
@@ -742,7 +787,13 @@ func TestSearchAndIntersectConcurrentReadTxRace(t *testing.T) {
 					if len(hits) < 2 {
 						return fmt.Errorf("expected >= 2 hits, got %d", len(hits))
 					}
-					keys, err := IntersectTrigrams(ctx, rtx, manifestID, []string{"gha", "hal", "ala"}, 0)
+					keys, err := IntersectTrigrams(
+						ctx,
+						rtx,
+						manifestID,
+						[]string{"gha", "hal", "ala"},
+						TrigramOptions{},
+					)
 					if err != nil {
 						return err
 					}
@@ -815,7 +866,7 @@ func bruteForceOracleSearch(
 	if mode == "" {
 		mode = fts.ModeForgiving
 	}
-	parsed, err := fts.ParseQueryWithOptions(query, fts.ParseOptions{
+	parsed, err := fts.ParseQuery(query, fts.ParseOptions{
 		Mode:           mode,
 		Tokenizer:      m.Tokenizer,
 		AllowedColumns: opts.ColumnNames,
@@ -1417,10 +1468,10 @@ func TestSearchAndIntersectFourSegmentLifecycle(t *testing.T) {
 			return err
 		}
 		// Segment 3: tombstone docs 2 and 3.
-		if err := AddTombstones(ctx, rw, wordsID, []int64{2, 3}); err != nil {
+		if err := FlushSegment(ctx, rw, wordsID, nil, []int64{2, 3}); err != nil {
 			return err
 		}
-		if err := AddTombstones(ctx, rw, triID, []int64{2, 3}); err != nil {
+		if err := FlushSegment(ctx, rw, triID, nil, []int64{2, 3}); err != nil {
 			return err
 		}
 		// Segment 4: re-insert doc 2 with distinct payload.
@@ -1469,17 +1520,17 @@ func TestSearchAndIntersectFourSegmentLifecycle(t *testing.T) {
 		}
 
 		dupTris := []string{"alp", "lph", "pha", "alp", "lph"}
-		triKeys, err := IntersectTrigrams(ctx, rtx, triID, dupTris, 0)
+		triKeys, err := IntersectTrigrams(ctx, rtx, triID, dupTris, TrigramOptions{})
 		if err != nil || !slices.Equal(triKeys, []int64{1, 2}) {
 			return fmt.Errorf("4-seg IntersectTrigrams(dup alpha) = (%v, %w), want [1 2]", triKeys, err)
 		}
 		rebTris, _, _ := fts.ExtractMandatoryTrigrams("reborn", false)
-		rebKeys, err := IntersectTrigrams(ctx, rtx, triID, append(rebTris, rebTris...), 0)
+		rebKeys, err := IntersectTrigrams(ctx, rtx, triID, append(rebTris, rebTris...), TrigramOptions{})
 		if err != nil || !slices.Equal(rebKeys, []int64{2}) {
 			return fmt.Errorf("4-seg IntersectTrigrams(reborn) = (%v, %w), want [2]", rebKeys, err)
 		}
 		staleTris, _, _ := fts.ExtractMandatoryTrigrams("updated", false)
-		staleKeys, err := IntersectTrigrams(ctx, rtx, triID, staleTris, 0)
+		staleKeys, err := IntersectTrigrams(ctx, rtx, triID, staleTris, TrigramOptions{})
 		if err != nil || len(staleKeys) != 0 {
 			return fmt.Errorf("4-seg stale IntersectTrigrams(updated) = (%v, %w), want empty", staleKeys, err)
 		}

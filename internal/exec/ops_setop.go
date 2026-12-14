@@ -161,7 +161,7 @@ func reconcileSetOpOutChunk(
 			if curType.Equal(target) {
 				continue
 			}
-			newVec, err := NewVectorWithMemory(target, max(cur.Len, DefaultBatchSize), mem)
+			newVec, err := NewVector(target, max(cur.Len, DefaultBatchSize), mem)
 			if err != nil {
 				return err
 			}
@@ -185,7 +185,7 @@ func reconcileSetOpOutChunk(
 		(*outChunk).Close()
 		*outChunk = nil
 	}
-	ch, err := NewChunkWithMemory(outTypes, DefaultBatchSize, mem)
+	ch, err := NewChunk(outTypes, DefaultBatchSize, mem)
 	if err != nil {
 		return err
 	}

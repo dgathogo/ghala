@@ -72,9 +72,6 @@ func TestWriteCatalog_SequenceStagingZeroCloneAndFlush(t *testing.T) {
 	if v, ok := w.StagedSequenceVal("t"); !ok || v != 600 {
 		t.Fatalf("w.StagedSequenceVal(t) = (%d, %v), want (600, true)", v, ok)
 	}
-	if !w.HasDirtySequences() {
-		t.Fatal("w.HasDirtySequences() = false, want true before commit")
-	}
 
 	// Not flushed to sys_schema B+Tree until commit or explicit flush.
 	if wm, ok, err := ReadSequenceWatermark(ctx, tx, "t"); err != nil {

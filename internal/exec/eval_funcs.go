@@ -323,7 +323,7 @@ func evalCompareBinary(
 		}
 	}
 	if op == token.TokenEq || op == token.TokenNeq {
-		tri, err := valcmp.Equal3VLWithOptions(left, right, opts)
+		tri, err := valcmp.Equal3VL(left, right, opts)
 		if err != nil {
 			if dynamicCompare && errors.Is(err, record.ErrTypeMismatch) {
 				return dynamicCrossTypeResult(op)
@@ -335,7 +335,7 @@ func evalCompareBinary(
 		}
 		return triBoolToValue(tri), nil
 	}
-	tri, cmpRes, err := valcmp.Compare3VLWithOptions(left, right, opts)
+	tri, cmpRes, err := valcmp.Compare3VL(left, right, opts)
 	if err != nil {
 		if dynamicCompare && errors.Is(err, record.ErrTypeMismatch) {
 			return dynamicCrossTypeResult(op)

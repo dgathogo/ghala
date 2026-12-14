@@ -547,7 +547,7 @@ func compileAggSpecs(
 			if len(a.Args) != 1 || a.Args[0].Value == nil {
 				return fmt.Errorf("%w: aggregate %q requires 1 argument", ErrInvalidArgument, a.Func)
 			}
-			argEval, err = NewExprEvaluatorWithSchema(a.Args[0].Value, inTypes, inPRQL)
+			argEval, err = NewExprEvaluator(a.Args[0].Value, inTypes, inPRQL)
 			return err
 		}
 
@@ -688,7 +688,7 @@ func compilePostExprs(
 	evals := make([]*ExprEvaluator, len(postExprs))
 	outTypes := make([]ColumnType, len(postExprs))
 	for i, expr := range postExprs {
-		ev, err := NewExprEvaluatorWithSchema(expr, intermTypes, intermPRQL)
+		ev, err := NewExprEvaluator(expr, intermTypes, intermPRQL)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -713,7 +713,7 @@ func evalPostChunk(
 	vecs := make([]*Vector, len(postEvals))
 	var alloc int64
 	for i, ev := range postEvals {
-		vec, err := ev.EvalBatchWithContext(ctx, intermChunk, mem, evalCtx)
+		vec, err := ev.EvalBatch(ctx, intermChunk, mem, evalCtx)
 		if err != nil {
 			for j := range i {
 				vecs[j].Close()
@@ -765,7 +765,7 @@ func evalAggArgVectors(
 		if specs[i].argEval == nil {
 			continue
 		}
-		v, err := specs[i].argEval.EvalBatchWithContext(ctx, chunk, mem, evalCtx)
+		v, err := specs[i].argEval.EvalBatch(ctx, chunk, mem, evalCtx)
 		if err != nil {
 			closeVectorSlice(vecs[:i])
 			return nil, alloc, err
@@ -1041,7 +1041,7 @@ func (o *simpleAggOp) Next(ctx context.Context) (*Chunk, error) {
 			return nil, err
 		}
 		if o.tmpl.directCountOut {
-			outChunk, err := NewChunkWithMemory(o.outSchema, 1, o.mem)
+			outChunk, err := NewChunk(o.outSchema, 1, o.mem)
 			if err != nil {
 				o.releaseStorage()
 				return nil, err
@@ -1075,7 +1075,7 @@ func (o *simpleAggOp) Next(ctx context.Context) (*Chunk, error) {
 	}
 
 	intermTypes := fallbackStorableTypes(o.dynTypes)
-	intermChunk, err := NewChunkWithMemory(intermTypes, 1, o.mem)
+	intermChunk, err := NewChunk(intermTypes, 1, o.mem)
 	if err != nil {
 		o.releaseStorage()
 		return nil, err
@@ -1179,7 +1179,7 @@ func compileHashAggregateNode(n *plan.PhysicalHashAggregate) (*compiledHashAgg, 
 	keyEnumIDs := make([]int, len(n.GroupKeys))
 	keyPRQL := make([]prql.Column, len(n.GroupKeys))
 	for i, k := range n.GroupKeys {
-		ev, err := NewExprEvaluatorWithSchema(k.Value, inTypes, inPRQL)
+		ev, err := NewExprEvaluator(k.Value, inTypes, inPRQL)
 		if err != nil {
 			return nil, err
 		}
@@ -1676,7 +1676,7 @@ func (o *hashAggOp) growBuckets() error {
 
 func widenHashAggKeyIntToFloat(src *Vector, mem *MemoryAccount) (*Vector, int64, error) {
 	n := src.Len()
-	dst, err := NewVectorWithMemory(ColumnType{Type: record.TypeFloat, Nullable: true}, max(n, 16), mem)
+	dst, err := NewVector(ColumnType{Type: record.TypeFloat, Nullable: true}, max(n, 16), mem)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1777,7 +1777,7 @@ func (o *hashAggOp) findOrCreateGroup(
 			}
 			kt := kv.ColumnType()
 			kt.Nullable = true
-			vec, err := NewVectorWithMemory(kt, max(len(o.groups)+1, 16), o.mem)
+			vec, err := NewVector(kt, max(len(o.groups)+1, 16), o.mem)
 			if err != nil {
 				return -1, err
 			}
@@ -1865,7 +1865,7 @@ func (o *hashAggOp) buildGroups(ctx context.Context) error {
 		if kt.Type == record.TypeNull {
 			continue
 		}
-		v, err := NewVectorWithMemory(kt, 16, o.mem)
+		v, err := NewVector(kt, 16, o.mem)
 		if err != nil {
 			return err
 		}
@@ -2043,7 +2043,7 @@ func (o *hashAggOp) Next(ctx context.Context) (*Chunk, error) {
 	intermTypes = append(intermTypes, fallbackStorableTypes(o.keyColTypes)...)
 	intermTypes = append(intermTypes, fallbackStorableTypes(o.aggDynTypes)...)
 
-	intermChunk, err := NewChunkWithMemory(intermTypes, batchN, o.mem)
+	intermChunk, err := NewChunk(intermTypes, batchN, o.mem)
 	if err != nil {
 		o.releaseStorage()
 		return nil, err

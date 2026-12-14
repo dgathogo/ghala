@@ -82,21 +82,8 @@ type Vector struct {
 	reservedBytes int64
 }
 
-// NewVector allocates a standalone columnar Vector with initial capacity cap.
-func NewVector(colType ColumnType, cap int) *Vector {
-	v, err := newVector(colType, cap, nil)
-	if err != nil {
-		panic(err)
-	}
-	return v
-}
-
-// NewVectorWithMemory allocates a columnar Vector tracked under mem.
-func NewVectorWithMemory(colType ColumnType, cap int, mem *MemoryAccount) (*Vector, error) {
-	return newVector(colType, cap, mem)
-}
-
-func newVector(colType ColumnType, cap int, mem *MemoryAccount) (*Vector, error) {
+// NewVector allocates a columnar Vector tracked under mem (nil disables memory tracking).
+func NewVector(colType ColumnType, cap int, mem *MemoryAccount) (*Vector, error) {
 	if !colType.Type.ValidColumnType() {
 		return nil, fmt.Errorf("%w: invalid vector column type %v", ErrInvalidArgument, colType.Type)
 	}
@@ -125,7 +112,7 @@ func newVector(colType ColumnType, cap int, mem *MemoryAccount) (*Vector, error)
 		}
 		v.children = make([]*Vector, len(colType.StructFields))
 		for i, field := range colType.StructFields {
-			child, err := newVector(field, cap, mem)
+			child, err := NewVector(field, cap, mem)
 			if err != nil {
 				for j := range i {
 					v.children[j].Close()
@@ -981,21 +968,8 @@ type Chunk struct {
 	reservedBytes int64
 }
 
-// NewChunk allocates a standalone Chunk with columns matching types and initial capacity cap.
-func NewChunk(types []ColumnType, cap int) *Chunk {
-	c, err := newChunk(types, cap, nil)
-	if err != nil {
-		panic(err)
-	}
-	return c
-}
-
-// NewChunkWithMemory allocates a Chunk whose backing buffers are reserved from mem.
-func NewChunkWithMemory(types []ColumnType, cap int, mem *MemoryAccount) (*Chunk, error) {
-	return newChunk(types, cap, mem)
-}
-
-func newChunk(types []ColumnType, cap int, mem *MemoryAccount) (*Chunk, error) {
+// NewChunk allocates a Chunk whose backing buffers are reserved from mem (nil disables tracking).
+func NewChunk(types []ColumnType, cap int, mem *MemoryAccount) (*Chunk, error) {
 	if cap < 0 {
 		cap = 0
 	}
@@ -1004,7 +978,7 @@ func newChunk(types []ColumnType, cap int, mem *MemoryAccount) (*Chunk, error) {
 	}
 	cols := make([]*Vector, len(types))
 	for i, ct := range types {
-		vec, err := newVector(ct, cap, mem)
+		vec, err := NewVector(ct, cap, mem)
 		if err != nil {
 			for j := range i {
 				cols[j].Close()
@@ -1162,19 +1136,6 @@ func (c *Chunk) GetRow(logicalIdx int, dst []record.Value) error {
 		dst[i] = col.GetValue(phys)
 	}
 	return nil
-}
-
-// Compact materializes the selected rows into a newly allocated dense Chunk.
-func (c *Chunk) Compact() *Chunk {
-	types := make([]ColumnType, len(c.Cols))
-	for i, col := range c.Cols {
-		types[i] = col.colType
-	}
-	dst := NewChunk(types, c.LogicalLen())
-	if err := c.CompactInto(dst); err != nil {
-		panic(err)
-	}
-	return dst
 }
 
 // CompactInto materializes the selected rows into dst without extra allocations when dst has capacity.

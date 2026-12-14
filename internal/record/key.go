@@ -227,34 +227,6 @@ func CompareKeyValue(spec KeyColumnSpec, a, b Value) (int, error) {
 	return c, nil
 }
 
-// CompareKeyTuples compares two value tuples according to specs.
-func CompareKeyTuples(specs []KeyColumnSpec, a, b []Value) (int, error) {
-	if err := validateKeySpecs(specs); err != nil {
-		return 0, err
-	}
-	if len(a) != len(specs) || len(b) != len(specs) {
-		return 0, ErrSchemaMismatch
-	}
-	for i, spec := range specs {
-		if err := validateKeyOperand(spec, a[i]); err != nil {
-			return 0, err
-		}
-		if err := validateKeyOperand(spec, b[i]); err != nil {
-			return 0, err
-		}
-	}
-	for i, spec := range specs {
-		c, err := CompareKeyValue(spec, a[i], b[i])
-		if err != nil {
-			return 0, err
-		}
-		if c != 0 {
-			return c, nil
-		}
-	}
-	return 0, nil
-}
-
 // EncodeKey encodes vals according to specs into a memcomparable composite key appended to dst.
 func EncodeKey(dst []byte, specs []KeyColumnSpec, vals []Value) ([]byte, error) {
 	base := len(dst)
@@ -730,17 +702,4 @@ func decodeEscapedBytesInto(dst, src []byte, pos int, desc bool) ([]byte, int, e
 		}
 	}
 	return nil, pos, ErrCorruptKey
-}
-
-// AppendRowKey appends a memcomparable 8-byte big-endian signed int64 RowKey to dst.
-func AppendRowKey(dst []byte, rowKey int64) []byte {
-	return binary.BigEndian.AppendUint64(dst, uint64(rowKey)^(1<<63))
-}
-
-// DecodeRowKey decodes an 8-byte memcomparable RowKey from src.
-func DecodeRowKey(src []byte) (int64, error) {
-	if len(src) != 8 {
-		return 0, ErrCorruptKey
-	}
-	return int64(binary.BigEndian.Uint64(src) ^ (1 << 63)), nil
 }

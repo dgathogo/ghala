@@ -196,7 +196,7 @@ func validateParentKeyUpdateRestrict(
 			}
 		}
 		if !newVal.IsNull() {
-			tri, _, err := valcmp.Compare3VLWithOptions(oldVal, newVal, valcmp.CompareOptions{
+			tri, _, err := valcmp.Compare3VL(oldVal, newVal, valcmp.CompareOptions{
 				LeftEnumID:  refCol.EnumID,
 				RightEnumID: refCol.EnumID,
 			})
@@ -351,7 +351,7 @@ func applyParentDeleteAction(
 			if !compatible {
 				continue
 			}
-			tri, _, err := valcmp.Compare3VLWithOptions(curFKVal, matchVal, valcmp.CompareOptions{
+			tri, _, err := valcmp.Compare3VL(curFKVal, matchVal, valcmp.CompareOptions{
 				LeftEnumID:  childCol.EnumID,
 				RightEnumID: childCol.EnumID,
 			})
@@ -667,7 +667,7 @@ func scanTableMatchingCol(
 					break
 				}
 			}
-			tri, _, cerr := valcmp.Compare3VLWithOptions(colVal, targetVal, opts)
+			tri, _, cerr := valcmp.Compare3VL(colVal, targetVal, opts)
 			if cerr != nil {
 				err = cerr
 				break

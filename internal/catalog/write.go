@@ -2065,19 +2065,6 @@ func (w *WriteCatalog) StagedSequenceVal(table string) (int64, bool) {
 	return entry.val, true
 }
 
-// HasDirtySequences reports whether any table has an unflushed staged sequence watermark.
-func (w *WriteCatalog) HasDirtySequences() bool {
-	if w == nil || len(w.seqs) == 0 {
-		return false
-	}
-	for _, entry := range w.seqs {
-		if entry.dirty {
-			return true
-		}
-	}
-	return false
-}
-
 // RegisterBeforeCommit ensures the catalog sequence flush callback is registered on rw.
 func (w *WriteCatalog) RegisterBeforeCommit() {
 	if w == nil || w.rw == nil || w.seqHooked {

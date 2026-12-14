@@ -124,7 +124,7 @@ func TestTOASTRoundTripPlainAndEncrypted(t *testing.T) {
 			}
 			for i, sz := range sizes {
 				raw := deterministicBytes(sz, byte(i+1))
-				ptr, err := WriteToast(ctx, tx, raw)
+				ptr, err := WriteToast(ctx, tx, raw, 0)
 				if err != nil {
 					t.Fatalf("WriteToast(%d): %v", sz, err)
 				}
@@ -247,18 +247,18 @@ func TestTOASTPreAllocationAndParameterGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginWrite: %v", err)
 	}
-	if _, err := WriteToast(ctx, tx, nil); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := WriteToast(ctx, tx, nil, 0); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("WriteToast empty = %v, want ErrInvalidArgument", err)
 	}
-	if _, err := WriteToast(ctx, nil, []byte("x")); !errors.Is(err, ErrInvalidArgument) {
+	if _, err := WriteToast(ctx, nil, []byte("x"), 0); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("WriteToast nil rw = %v, want ErrInvalidArgument", err)
 	}
-	if _, err := WriteToastWithLimit(ctx, tx, []byte("hello"), 4); !errors.Is(err, ErrValueTooLarge) {
-		t.Fatalf("WriteToastWithLimit = %v, want ErrValueTooLarge", err)
+	if _, err := WriteToast(ctx, tx, []byte("hello"), 4); !errors.Is(err, ErrValueTooLarge) {
+		t.Fatalf("WriteToast = %v, want ErrValueTooLarge", err)
 	}
-	_, err = WriteToastWithLimit(ctx, tx, []byte("hello"), MaxAllowedValueBytes+1)
+	_, err = WriteToast(ctx, tx, []byte("hello"), MaxAllowedValueBytes+1)
 	if !errors.Is(err, ErrInvalidArgument) {
-		t.Fatalf("WriteToastWithLimit > MaxAllowed = %v, want ErrInvalidArgument", err)
+		t.Fatalf("WriteToast > MaxAllowed = %v, want ErrInvalidArgument", err)
 	}
 	_ = tx.Rollback()
 
@@ -398,11 +398,11 @@ func TestTOASTHostileChainCorruptionAndCleanup(t *testing.T) {
 
 	dataA := deterministicBytes(2*8160+500, 1)
 	dataB := deterministicBytes(2*8160+500, 2)
-	ptrA, err := WriteToast(ctx, tx, dataA)
+	ptrA, err := WriteToast(ctx, tx, dataA, 0)
 	if err != nil {
 		t.Fatalf("WriteToast A: %v", err)
 	}
-	ptrB, err := WriteToast(ctx, tx, dataB)
+	ptrB, err := WriteToast(ctx, tx, dataB, 0)
 	if err != nil {
 		t.Fatalf("WriteToast B: %v", err)
 	}
@@ -539,7 +539,7 @@ func TestTOASTHostileChainCorruptionAndCleanup(t *testing.T) {
 	}
 	errInjected := errors.New("injected alloc failure")
 	faultRW := &failAfterAllocRW{PageReadWriter: wtx, failAt: 3, err: errInjected}
-	if _, err := WriteToast(ctx, faultRW, deterministicBytes(4*8160, 9)); !errors.Is(err, errInjected) {
+	if _, err := WriteToast(ctx, faultRW, deterministicBytes(4*8160, 9), 0); !errors.Is(err, errInjected) {
 		t.Fatalf("WriteToast fault = %v, want errInjected", err)
 	}
 	if wtx.PinnedCount() != 0 {
@@ -593,9 +593,9 @@ func TestEncodeAndDecodeRowWithTOAST(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginWrite: %v", err)
 	}
-	rowBytes, ptrs, err := EncodeRowWithTOAST(ctx, tx, schema, vals, 1900)
+	rowBytes, ptrs, err := EncodeRowWithTOASTTo(ctx, tx, schema, vals, 1900, nil)
 	if err != nil {
-		t.Fatalf("EncodeRowWithTOAST: %v", err)
+		t.Fatalf("EncodeRowWithTOASTTo: %v", err)
 	}
 	if len(ptrs) == 0 {
 		t.Fatalf("expected TOAST pointers to be allocated")
@@ -630,14 +630,6 @@ func TestEncodeAndDecodeRowWithTOAST(t *testing.T) {
 	}
 	if got[5].StructFields()[0].Int64() != 7 || got[5].StructFields()[1].Text() != vals[5].StructFields()[1].Text() {
 		t.Fatalf("DecodeRowWithTOAST struct mismatch")
-	}
-	proj, err := ReadTOASTColumns(ctx, rtx, rowBytes, schema, []int{5, 2, 1}, 0)
-	if err != nil {
-		t.Fatalf("ReadTOASTColumns: %v", err)
-	}
-	if proj[0].StructFields()[1].Text() != vals[5].StructFields()[1].Text() || proj[1].Text() != vals[2].Text() ||
-		proj[2].Text() != "short" {
-		t.Fatalf("ReadTOASTColumns mismatch")
 	}
 	if rtx.PinnedCount() != 0 {
 		t.Fatalf("pin leak: %d", rtx.PinnedCount())
@@ -688,7 +680,7 @@ func TestEncodeAndDecodeRowWithTOAST(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginWrite all: %v", err)
 	}
-	inlineRow, inlinePtrs, err := EncodeRowWithTOAST(ctx, txAll, allSchema, allVals, 1900)
+	inlineRow, inlinePtrs, err := EncodeRowWithTOASTTo(ctx, txAll, allSchema, allVals, 1900, nil)
 	if err != nil || len(inlinePtrs) != 0 || len(inlineRow) == 0 {
 		t.Fatalf("inline all-types err=%v ptrs=%d", err, len(inlinePtrs))
 	}
@@ -715,9 +707,9 @@ func TestEncodeAndDecodeRowWithTOAST(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginWrite 2048: %v", err)
 	}
-	row2048, ptrs2048, err := EncodeRowWithTOAST(ctx, tx2, schema2048, vals2048, MaxStructBytes)
+	row2048, ptrs2048, err := EncodeRowWithTOASTTo(ctx, tx2, schema2048, vals2048, MaxStructBytes, nil)
 	if err != nil {
-		t.Fatalf("EncodeRowWithTOAST 2048: %v", err)
+		t.Fatalf("EncodeRowWithTOASTTo 2048: %v", err)
 	}
 	if len(ptrs2048) == 0 || len(row2048) == 0 {
 		t.Fatalf("expected 2048-col row to TOAST cleanly")
@@ -731,11 +723,11 @@ func TestEncodeAndDecodeRowWithTOAST(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginWrite bad detoast: %v", err)
 	}
-	badUTF8Ptr, err := WriteToast(ctx, txBad, []byte{0xff, 0xfe})
+	badUTF8Ptr, err := WriteToast(ctx, txBad, []byte{0xff, 0xfe}, 0)
 	if err != nil {
 		t.Fatalf("WriteToast badUTF8: %v", err)
 	}
-	badJSONPtr, err := WriteToast(ctx, txBad, []byte{0x7f})
+	badJSONPtr, err := WriteToast(ctx, txBad, []byte{0x7f}, 0)
 	if err != nil {
 		t.Fatalf("WriteToast badJSON: %v", err)
 	}
@@ -765,7 +757,7 @@ func TestEncodeAndDecodeRowWithTOAST(t *testing.T) {
 	}
 	_ = rtxBad.Close()
 
-	// Failure mid-EncodeRowWithTOAST must free already allocated pointers and leave pre-existing ToastValue intact.
+	// Failure mid-EncodeRowWithTOASTTo must free already allocated pointers and leave pre-existing ToastValue intact.
 	prePtr := ptrs[0]
 	preToastVal, err := ToastValue(TypeText, prePtr)
 	if err != nil {
@@ -777,14 +769,14 @@ func TestEncodeAndDecodeRowWithTOAST(t *testing.T) {
 	}
 	errMid := errors.New("mid-row alloc fail")
 	faultRW := &failAfterAllocRW{PageReadWriter: tx3, failAt: 3, err: errMid}
-	_, _, err = EncodeRowWithTOAST(ctx, faultRW, schema, []Value{
+	_, _, err = EncodeRowWithTOASTTo(ctx, faultRW, schema, []Value{
 		IntValue(99),
 		TextValue("ok"),
 		preToastVal, // pre-existing must NOT be freed on failure
 		BlobValue(deterministicBytes(18000, 3)),
 		bigJSON,
 		StructValue([]Value{IntValue(1), TextValue(string(bytes.Repeat([]byte("z"), 10000)))}),
-	}, 1900)
+	}, 1900, nil)
 	if !errors.Is(err, errMid) {
 		t.Fatalf("expected errMid, got %v", err)
 	}
@@ -819,12 +811,12 @@ func TestTOASTSWMRRace(t *testing.T) {
 		t.Fatalf("BeginWrite: %v", err)
 	}
 	wantText := string(bytes.Repeat([]byte("race-"), 5000))
-	rowBytes, ptrs, err := EncodeRowWithTOAST(ctx, tx, schema, []Value{
+	rowBytes, ptrs, err := EncodeRowWithTOASTTo(ctx, tx, schema, []Value{
 		IntValue(1),
 		TextValue(wantText),
-	}, 1900)
+	}, 1900, nil)
 	if err != nil {
-		t.Fatalf("EncodeRowWithTOAST: %v", err)
+		t.Fatalf("EncodeRowWithTOASTTo: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("Commit: %v", err)
@@ -862,7 +854,7 @@ func TestTOASTSWMRRace(t *testing.T) {
 				errs <- err
 				return
 			}
-			tmpPtr, err := WriteToast(ctx, wtx, deterministicBytes(20000, byte(i)))
+			tmpPtr, err := WriteToast(ctx, wtx, deterministicBytes(20000, byte(i)), 0)
 			if err != nil {
 				_ = wtx.Rollback()
 				errs <- err
