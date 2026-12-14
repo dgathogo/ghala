@@ -58,8 +58,7 @@ type ReadTx struct {
 	prevReader  *ReadTx
 	nextReader  *ReadTx
 	pins        pinTable
-	stackPCs    [32]uintptr
-	stackLen    uint8
+	stackPCs    []uintptr
 	managed     bool
 	closed      bool
 }

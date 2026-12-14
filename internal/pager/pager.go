@@ -737,9 +737,8 @@ func (p *Pager) Stats() Stats {
 }
 
 type rawActiveReader struct {
-	info     ActiveReaderInfo
-	pcs      [32]uintptr
-	stackLen uint8
+	info ActiveReaderInfo
+	pcs  []uintptr
 }
 
 // ActiveReadersSnapshot returns diagnostic details for every currently open ReadTx
@@ -767,8 +766,7 @@ func (p *Pager) ActiveReadersSnapshot() []ActiveReaderInfo {
 				BlockingCheckpointStage1: cur.snapshotLSN < latestCommitted,
 				BlockingWALReset:         walNeedsReset,
 			},
-			pcs:      cur.stackPCs,
-			stackLen: cur.stackLen,
+			pcs: cur.stackPCs,
 		})
 	}
 	p.stateMu.RUnlock()
@@ -776,8 +774,8 @@ func (p *Pager) ActiveReadersSnapshot() []ActiveReaderInfo {
 	out := make([]ActiveReaderInfo, len(raw))
 	for i := range raw {
 		out[i] = raw[i].info
-		if raw[i].stackLen > 0 {
-			out[i].Stack = formatStackFrames(raw[i].pcs[:raw[i].stackLen])
+		if len(raw[i].pcs) > 0 {
+			out[i].Stack = formatStackFrames(raw[i].pcs)
 		}
 	}
 	return out
@@ -802,10 +800,13 @@ func formatStackFrames(pcs []uintptr) string {
 // BeginRead starts a non-blocking snapshot read transaction.
 func (p *Pager) BeginRead() (*ReadTx, error) {
 	startedAt := p.nowFn()
-	var stackPCs [32]uintptr
-	var stackLen uint8
+	var stackPCs []uintptr
 	if p.trackReaderStacks {
-		stackLen = uint8(runtime.Callers(2, stackPCs[:]))
+		var buf [32]uintptr
+		if n := runtime.Callers(2, buf[:]); n > 0 {
+			stackPCs = make([]uintptr, n)
+			copy(stackPCs, buf[:n])
+		}
 	}
 	p.stateMu.Lock()
 	if p.closed || p.closing {
@@ -829,7 +830,6 @@ func (p *Pager) BeginRead() (*ReadTx, error) {
 		meta:        meta,
 		startedAt:   startedAt,
 		stackPCs:    stackPCs,
-		stackLen:    stackLen,
 	}
 	tx.pins.init(p.pool)
 	if p.readerTail != nil {

@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/vfs"
@@ -79,6 +80,12 @@ func TestActiveReadersSnapshot_AgeBlockingAndStacks(t *testing.T) {
 		if snap[0].Stack != "" || snap[1].Stack != "" {
 			t.Fatalf("expected empty stacks when TrackReaderStacks=false, got %+v", snap)
 		}
+		if unsafe.Sizeof(r1.stackPCs) > 24 {
+			t.Fatalf("ReadTx.stackPCs inline size = %d, want <= 24 (slice header only)", unsafe.Sizeof(r1.stackPCs))
+		}
+		if r1.stackPCs != nil || r2.stackPCs != nil {
+			t.Fatalf("expected nil stackPCs when TrackReaderStacks=false, got %v / %v", r1.stackPCs, r2.stackPCs)
+		}
 
 		_ = r1.Close()
 		_ = r2.Close()
@@ -117,6 +124,11 @@ func TestActiveReadersSnapshot_AgeBlockingAndStacks(t *testing.T) {
 			_ = p.Close()
 			t.Fatalf("expected stack containing openHelperReader, got %+v", snap)
 		}
+		if len(r.stackPCs) == 0 {
+			_ = r.Close()
+			_ = p.Close()
+			t.Fatalf("expected captured stackPCs when TrackReaderStacks=true")
+		}
 		_ = r.Close()
 		if err := p.Close(); err != nil {
 			t.Fatalf("Close: %v", err)
@@ -128,44 +140,52 @@ func TestActiveReadersSnapshot_AgeBlockingAndStacks(t *testing.T) {
 }
 
 func TestActiveReadersSnapshot_ConcurrentRace(t *testing.T) {
-	ctx := t.Context()
-	p, err := Open(ctx, "readers_race.db", Options{
-		FS:                    vfs.NewMemFS(),
-		DisableAutoCheckpoint: true,
-		TrackReaderStacks:     true,
-	})
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer func() { _ = p.Close() }()
-
-	var stop atomic.Bool
-	var wg sync.WaitGroup
-	for range 4 {
-		wg.Go(func() {
-			for !stop.Load() {
-				rtx, berr := p.BeginRead()
-				if berr != nil {
-					return
-				}
-				_ = p.ActiveReadersSnapshot()
-				_ = rtx.Close()
+	for _, trackStacks := range []bool{false, true} {
+		name := "stacks_off"
+		if trackStacks {
+			name = "stacks_on"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			p, err := Open(ctx, "readers_race.db", Options{
+				FS:                    vfs.NewMemFS(),
+				DisableAutoCheckpoint: true,
+				TrackReaderStacks:     trackStacks,
+			})
+			if err != nil {
+				t.Fatalf("Open: %v", err)
 			}
+			defer func() { _ = p.Close() }()
+
+			var stop atomic.Bool
+			var wg sync.WaitGroup
+			for range 4 {
+				wg.Go(func() {
+					for !stop.Load() {
+						rtx, berr := p.BeginRead()
+						if berr != nil {
+							return
+						}
+						_ = p.ActiveReadersSnapshot()
+						_ = rtx.Close()
+					}
+				})
+			}
+			wg.Go(func() {
+				for range 8 {
+					_ = p.Update(ctx, func(rw PageReadWriter) error {
+						wp, aerr := rw.AllocPage(ctx, page.KindTableLeaf)
+						if aerr != nil {
+							return aerr
+						}
+						wp.Release()
+						return nil
+					})
+					_ = p.ActiveReadersSnapshot()
+				}
+				stop.Store(true)
+			})
+			wg.Wait()
 		})
 	}
-	wg.Go(func() {
-		for range 8 {
-			_ = p.Update(ctx, func(rw PageReadWriter) error {
-				wp, aerr := rw.AllocPage(ctx, page.KindTableLeaf)
-				if aerr != nil {
-					return aerr
-				}
-				wp.Release()
-				return nil
-			})
-			_ = p.ActiveReadersSnapshot()
-		}
-		stop.Store(true)
-	})
-	wg.Wait()
 }
