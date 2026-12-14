@@ -631,7 +631,7 @@ func prepareExplainQuery(queryText string, analyze bool) string {
 }
 
 func runExplain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	fs, cf := newFlagSet("explain", nil, true, stderr)
+	fs, cf := newFlagSet("explain", []string{"text", "json", "jsonl"}, true, stderr)
 	var analyze bool
 	fs.BoolVar(&analyze, "analyze", false, "execute query and include runtime operator metrics")
 	opts, rest, err := parseCommonFlags(fs, cf, args, true, stdin, stdinIfNoArgs)
@@ -642,7 +642,6 @@ func runExplain(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	if err != nil {
 		return err
 	}
-	prepared := prepareExplainQuery(queryText, analyze)
 
 	db, err := openDB(ctx, cf.dbPath, opts)
 	if err != nil {
@@ -650,6 +649,25 @@ func runExplain(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	}
 	defer func() { _ = db.Close() }()
 
+	if cf.format == "json" || cf.format == "jsonl" {
+		rep, err := db.Explain(ctx, queryText, ghala.WithExplainAnalyze(analyze))
+		if err != nil {
+			return err
+		}
+		var b []byte
+		if cf.format == "json" {
+			b, err = json.Marshal(rep, jsontext.WithIndent("  "))
+		} else {
+			b, err = json.Marshal(rep)
+		}
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(stdout, string(b))
+		return err
+	}
+
+	prepared := prepareExplainQuery(queryText, analyze)
 	rows, err := db.Query(ctx, prepared)
 	if err != nil {
 		return err

@@ -1920,3 +1920,43 @@ func TestDB_ActiveReaders_OpenReaderAt(t *testing.T) {
 		t.Fatalf("unexpected OpenReaderAt ActiveReaders: %+v", readers)
 	}
 }
+
+func TestDB_Explain(t *testing.T) {
+	ctx := t.Context()
+	d, err := ghala.Open(":memory:", ghala.WithWorkMem(2<<20))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	if _, err := d.Exec(ctx, `
+		create table notes { id = int primary_key, tag = text not_null };
+		insert notes [{ id = 1, tag = "go" }, { id = 2, tag = "db" }];
+	`); err != nil {
+		_ = d.Close()
+		t.Fatalf("Exec: %v", err)
+	}
+
+	rep, err := d.Explain(
+		ctx,
+		`from notes | filter tag == $1 | select { id }`,
+		ghala.WithExplainAnalyze(true),
+		ghala.WithExplainArgs("db"),
+	)
+	if err != nil {
+		_ = d.Close()
+		t.Fatalf("Explain: %v", err)
+	}
+	if !rep.Analyze || rep.Text == "" || rep.WorkMemLimitBytes != 2<<20 || rep.WorkMemPeakBytes <= 0 {
+		_ = d.Close()
+		t.Fatalf("unexpected ExplainReport: %+v", rep)
+	}
+	if rep.Plan.Name == "" {
+		_ = d.Close()
+		t.Fatalf("expected populated Plan tree: %+v", rep)
+	}
+
+	_ = d.Close()
+	if _, err := d.Explain(ctx, `from notes`); !errors.Is(err, ghala.ErrClosed) {
+		t.Fatalf("expected ErrClosed after Close, got %v", err)
+	}
+}

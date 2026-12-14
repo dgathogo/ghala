@@ -655,3 +655,54 @@ func TestCLI_StatsTablesTextJSONAndNoToast(t *testing.T) {
 		t.Fatalf("expected empty storage array on --tables for empty DB, got:\n%s", out.String())
 	}
 }
+
+func TestCLI_ExplainJSONAndText(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "explain.ghala")
+	var out, errBuf bytes.Buffer
+	if code := run(
+		[]string{
+			"exec", "--db", dbPath,
+			`create table items { id = int primary_key, name = text not_null }; insert items [{ id = 1, name = "a" }];`,
+		},
+		strings.NewReader(""), &out, &errBuf,
+	); code != 0 {
+		t.Fatalf("exec failed (%d): %s", code, errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"explain", "--db", dbPath, "--format", "json", "--analyze", `from items | filter id == 1`},
+		strings.NewReader(""), &out, &errBuf,
+	); code != 0 {
+		t.Fatalf("explain --format json --analyze failed (%d): %s", code, errBuf.String())
+	}
+	js := out.String()
+	for _, want := range []string{
+		`"analyze": true`,
+		`"plan":`,
+		`"compile_duration_ns":`,
+		`"work_mem_limit_bytes":`,
+		`"duration_ns":`,
+		`"rows_out":`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("explain json output missing %q:\n%s", want, js)
+		}
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"explain", "--db", dbPath, "--format", "jsonl", `from items`},
+		strings.NewReader(""), &out, &errBuf,
+	); code != 0 {
+		t.Fatalf("explain --format jsonl failed (%d): %s", code, errBuf.String())
+	}
+	jsonl := strings.TrimSpace(out.String())
+	if strings.Contains(jsonl, "\n") ||
+		!strings.Contains(jsonl, `"analyze":false`) ||
+		strings.Contains(jsonl, `"stats":`) {
+		t.Fatalf("unexpected explain jsonl output:\n%s", out.String())
+	}
+}

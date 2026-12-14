@@ -80,6 +80,17 @@ func (c *planCache) getEntry(
 	return nil, nil, stmtParamSpec{}, false
 }
 
+func (c *planCache) peek(epoch uint64, query string) bool {
+	if c == nil || c.capacity <= 0 {
+		return false
+	}
+	key := planCacheKey{schemaEpoch: epoch, query: query}
+	c.mu.Lock()
+	_, ok := c.items[key]
+	c.mu.Unlock()
+	return ok
+}
+
 func (c *planCache) recordMiss() {
 	if c == nil || c.capacity <= 0 {
 		return

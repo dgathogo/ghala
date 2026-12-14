@@ -2,6 +2,7 @@ package exec
 
 import (
 	"context"
+	"encoding/json/v2"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,21 +18,44 @@ import (
 
 // OperatorStats tracks per-operator execution counters and resource usage.
 type OperatorStats struct {
-	RowsIn       int64
-	RowsOut      int64
-	ChunksOut    int64
-	PagesRead    int64
-	AllocBytes   int64
-	PeakMemBytes int64
-	Duration     time.Duration
+	RowsIn       int64         `json:"rows_in"`
+	RowsOut      int64         `json:"rows_out"`
+	ChunksOut    int64         `json:"chunks_out"`
+	PagesRead    int64         `json:"pages_read"`
+	AllocBytes   int64         `json:"alloc_bytes"`
+	PeakMemBytes int64         `json:"peak_mem_bytes"`
+	Duration     time.Duration `json:"-"`
+}
+
+type operatorStatsJSON struct {
+	RowsIn       int64 `json:"rows_in"`
+	RowsOut      int64 `json:"rows_out"`
+	ChunksOut    int64 `json:"chunks_out"`
+	PagesRead    int64 `json:"pages_read"`
+	AllocBytes   int64 `json:"alloc_bytes"`
+	PeakMemBytes int64 `json:"peak_mem_bytes"`
+	DurationNs   int64 `json:"duration_ns"`
+}
+
+// MarshalJSON serializes s with duration formatted as integer nanoseconds (`duration_ns`).
+func (s OperatorStats) MarshalJSON() ([]byte, error) {
+	return json.Marshal(operatorStatsJSON{
+		RowsIn:       s.RowsIn,
+		RowsOut:      s.RowsOut,
+		ChunksOut:    s.ChunksOut,
+		PagesRead:    s.PagesRead,
+		AllocBytes:   s.AllocBytes,
+		PeakMemBytes: s.PeakMemBytes,
+		DurationNs:   s.Duration.Nanoseconds(),
+	})
 }
 
 // ExplainNode describes one operator in an execution plan tree, optionally annotated with runtime stats.
 type ExplainNode struct {
-	Name     string
-	Detail   string
-	Children []ExplainNode
-	Stats    *OperatorStats
+	Name     string         `json:"name"`
+	Detail   string         `json:"detail,omitempty"`
+	Children []ExplainNode  `json:"children,omitempty"`
+	Stats    *OperatorStats `json:"stats,omitempty"`
 }
 
 // Format renders n and its descendants deterministically; when analyze is true, runtime Stats are included.

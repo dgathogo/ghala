@@ -456,6 +456,112 @@ func (d *DB) StorageStats(ctx context.Context, opts ...StorageStatsOption) ([]St
 	return out, nil
 }
 
+// ExplainOption configures (*DB).Explain.
+type ExplainOption func(*db.ExplainOptions)
+
+// WithExplainAnalyze executes the query during Explain to populate runtime operator metrics.
+func WithExplainAnalyze(analyze bool) ExplainOption {
+	return func(o *db.ExplainOptions) {
+		o.Analyze = analyze
+	}
+}
+
+// WithExplainArgs binds positional or NamedParam values when planning or executing Explain.
+func WithExplainArgs(args ...any) ExplainOption {
+	return func(o *db.ExplainOptions) {
+		o.Args = args
+	}
+}
+
+// ExplainOperatorStats holds per-operator execution counters returned by DB.Explain.
+type ExplainOperatorStats struct {
+	RowsIn       int64         `json:"rows_in"`
+	RowsOut      int64         `json:"rows_out"`
+	ChunksOut    int64         `json:"chunks_out"`
+	PagesRead    int64         `json:"pages_read"`
+	AllocBytes   int64         `json:"alloc_bytes"`
+	PeakMemBytes int64         `json:"peak_mem_bytes"`
+	Duration     time.Duration `json:"-"`
+	DurationNs   int64         `json:"duration_ns"`
+}
+
+// ExplainNode describes one operator node in the physical plan returned by DB.Explain.
+type ExplainNode struct {
+	Name     string                `json:"name"`
+	Detail   string                `json:"detail,omitempty"`
+	Children []ExplainNode         `json:"children,omitempty"`
+	Stats    *ExplainOperatorStats `json:"stats,omitempty"`
+}
+
+// ExplainReport summarizes the structured plan and resource metrics produced by DB.Explain.
+type ExplainReport struct {
+	Plan              ExplainNode   `json:"plan"`
+	Text              string        `json:"text"`
+	Analyze           bool          `json:"analyze"`
+	PlanCacheHit      bool          `json:"plan_cache_hit"`
+	CompileDuration   time.Duration `json:"-"`
+	CompileDurationNs int64         `json:"compile_duration_ns"`
+	WorkMemLimitBytes int64         `json:"work_mem_limit_bytes"`
+	WorkMemPeakBytes  int64         `json:"work_mem_peak_bytes"`
+}
+
+// Explain compiles a single PRQL pipeline query under a read snapshot, optionally
+// executing it to populate runtime operator metrics, without mutating plan-cache state.
+func (d *DB) Explain(ctx context.Context, query string, opts ...ExplainOption) (*ExplainReport, error) {
+	if err := d.checkOpen(); err != nil {
+		return nil, err
+	}
+	var cfg db.ExplainOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	if len(cfg.Args) > 0 {
+		cfg.Args = translateArgs(cfg.Args)
+	}
+	raw, err := d.eng.Explain(ctx, query, cfg)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return &ExplainReport{
+		Plan:              convertDBExplainNode(raw.Plan),
+		Text:              raw.Text,
+		Analyze:           raw.Analyze,
+		PlanCacheHit:      raw.PlanCacheHit,
+		CompileDuration:   raw.CompileDuration,
+		CompileDurationNs: raw.CompileDuration.Nanoseconds(),
+		WorkMemLimitBytes: raw.WorkMemLimitBytes,
+		WorkMemPeakBytes:  raw.WorkMemPeakBytes,
+	}, nil
+}
+
+func convertDBExplainNode(n db.ExplainNode) ExplainNode {
+	out := ExplainNode{
+		Name:   n.Name,
+		Detail: n.Detail,
+	}
+	if n.Stats != nil {
+		out.Stats = &ExplainOperatorStats{
+			RowsIn:       n.Stats.RowsIn,
+			RowsOut:      n.Stats.RowsOut,
+			ChunksOut:    n.Stats.ChunksOut,
+			PagesRead:    n.Stats.PagesRead,
+			AllocBytes:   n.Stats.AllocBytes,
+			PeakMemBytes: n.Stats.PeakMemBytes,
+			Duration:     n.Stats.Duration,
+			DurationNs:   n.Stats.Duration.Nanoseconds(),
+		}
+	}
+	if len(n.Children) > 0 {
+		out.Children = make([]ExplainNode, len(n.Children))
+		for i, ch := range n.Children {
+			out.Children[i] = convertDBExplainNode(ch)
+		}
+	}
+	return out
+}
+
 // ReadOnly reports whether the database was opened in read-only mode.
 func (d *DB) ReadOnly() bool {
 	return d != nil && d.eng != nil && !d.closed.Load() && d.eng.ReadOnly()
