@@ -67,16 +67,11 @@ func ParseDSN(dsn string) (cleanPath string, opts db.Options, err error) {
 			}
 			opts.NoCreate = b
 		case "durability":
-			switch v {
-			case "process-crash":
-				opts.Durability = 0
-			case "os-crash":
-				opts.Durability = 1
-			case "power-loss":
-				opts.Durability = 2
-			default:
-				return "", db.Options{}, fmt.Errorf("%w: invalid durability %q", db.ErrInvalidArgument, v)
+			mode, perr := db.ParseDurabilityMode(v)
+			if perr != nil {
+				return "", db.Options{}, perr
 			}
+			opts.Durability = mode
 		case "busy_timeout":
 			if perr := parseBusyTimeout(v, &opts); perr != nil {
 				return "", db.Options{}, perr
@@ -140,6 +135,29 @@ func ParseDSN(dsn string) (cleanPath string, opts db.Options, err error) {
 				return "", db.Options{}, fmt.Errorf("%w: invalid reserved_bytes %q: %w", db.ErrInvalidArgument, v, perr)
 			}
 			opts.ReservedBytes = uint16(u)
+		case "track_reader_stacks":
+			b, perr := strconv.ParseBool(v)
+			if perr != nil {
+				return "", db.Options{}, fmt.Errorf(
+					"%w: invalid track_reader_stacks %q: %w",
+					db.ErrInvalidArgument,
+					v,
+					perr,
+				)
+			}
+			opts.TrackReaderStacks = b
+		case "slow_query_threshold":
+			d, perr := time.ParseDuration(v)
+			if perr != nil || d < 0 {
+				return "", db.Options{}, fmt.Errorf("%w: invalid slow_query_threshold %q", db.ErrInvalidArgument, v)
+			}
+			opts.SlowQueryThreshold = d
+		case "slow_query_capacity":
+			n, perr := strconv.Atoi(v)
+			if perr != nil || n < 0 || n > db.MaxSlowQueryLogCapacity {
+				return "", db.Options{}, fmt.Errorf("%w: invalid slow_query_capacity %q", db.ErrInvalidArgument, v)
+			}
+			opts.SlowQueryCapacity = n
 		case "encryption_key":
 			key, kerr := hex.DecodeString(v)
 			if kerr != nil || len(key) != 32 {

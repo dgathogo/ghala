@@ -2,7 +2,9 @@ package pager
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"ghala.dev/internal/page"
@@ -21,6 +23,20 @@ const (
 // Valid reports whether m is a defined DurabilityMode.
 func (m DurabilityMode) Valid() bool {
 	return m <= DurabilityPowerLoss
+}
+
+// ParseDurabilityMode parses a durability mode name ("process-crash", "os-crash", or "power-loss").
+func ParseDurabilityMode(s string) (DurabilityMode, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "process-crash":
+		return DurabilityProcessCrash, nil
+	case "os-crash":
+		return DurabilityOSCrash, nil
+	case "power-loss":
+		return DurabilityPowerLoss, nil
+	default:
+		return 0, fmt.Errorf("%w: invalid durability mode %q", vfs.ErrInvalidOptions, s)
+	}
 }
 
 // CheckpointMode controls WAL checkpointing and generation reset behavior.

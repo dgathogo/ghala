@@ -1770,3 +1770,39 @@ func TestEngine_MaterializedCurrentChunkRow(t *testing.T) {
 	}
 	_ = expRows.Close()
 }
+
+func TestOptionsValidateAndParseDurabilityMode(t *testing.T) {
+	if _, err := db.ParseDurabilityMode("bad"); !errors.Is(err, db.ErrInvalidArgument) {
+		t.Fatalf("ParseDurabilityMode(\"bad\") err = %v, want ErrInvalidArgument", err)
+	}
+	if m, err := db.ParseDurabilityMode("power-loss"); err != nil || m != pager.DurabilityPowerLoss {
+		t.Fatalf("ParseDurabilityMode(\"power-loss\") = (%v, %v)", m, err)
+	}
+
+	if err := (db.Options{}).Validate(); err != nil {
+		t.Fatalf("zero Options.Validate() = %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		opts db.Options
+		want error
+	}{
+		{"negative_work_mem", db.Options{WorkMemBytes: -1}, db.ErrInvalidArgument},
+		{"conflict_work_mem", db.Options{UnlimitedWorkMem: true, WorkMemBytes: 128}, db.ErrInvalidArgument},
+		{"bad_max_val", db.Options{MaxValueBytes: record.MaxAllowedValueBytes + 1}, db.ErrInvalidArgument},
+		{"neg_cache", db.Options{CacheSizeBytes: -1}, db.ErrInvalidArgument},
+		{"neg_wal", db.Options{MaxWALSizeBytes: -1}, db.ErrInvalidArgument},
+		{"bad_durability", db.Options{Durability: pager.DurabilityMode(99)}, db.ErrInvalidArgument},
+		{"neg_busy", db.Options{BusyTimeout: -time.Millisecond}, db.ErrInvalidArgument},
+		{"bad_key", db.Options{EncryptionKey: []byte("short")}, db.ErrInvalidKey},
+		{"neg_slow_thresh", db.Options{SlowQueryThreshold: -time.Millisecond}, db.ErrInvalidArgument},
+		{"neg_slow_cap", db.Options{SlowQueryCapacity: -1}, db.ErrInvalidArgument},
+		{"over_slow_cap", db.Options{SlowQueryCapacity: db.MaxSlowQueryLogCapacity + 1}, db.ErrInvalidArgument},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.opts.Validate(); !errors.Is(err, tc.want) {
+				t.Fatalf("Validate() = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}

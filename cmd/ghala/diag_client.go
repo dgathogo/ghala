@@ -131,6 +131,7 @@ func (c *diagClient) Stats(ctx context.Context) (ghala.Stats, error) {
 			WALFramesWritten:     raw.Pager.WALFramesWritten,
 			WALFramesCommitted:   raw.Pager.WALFramesCommitted,
 			WALFramesReplayed:    raw.Pager.WALFramesReplayed,
+			BackgroundErrors:     raw.Pager.BackgroundErrors,
 			EncryptedPageWrites:  raw.Pager.EncryptedPageWrites,
 			WALSizeBytes:         raw.Pager.WALSizeBytes,
 			ActiveReaders:        raw.Pager.ActiveReaders,

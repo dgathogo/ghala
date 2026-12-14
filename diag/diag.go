@@ -77,6 +77,7 @@ type pagerStatsPayload struct {
 	WALFramesWritten     uint64 `json:"wal_frames_written"`
 	WALFramesCommitted   uint64 `json:"wal_frames_committed"`
 	WALFramesReplayed    uint64 `json:"wal_frames_replayed"`
+	BackgroundErrors     uint64 `json:"background_errors"`
 	EncryptedPageWrites  uint64 `json:"encrypted_page_writes"`
 	WALSizeBytes         int64  `json:"wal_size_bytes"`
 	ActiveReaders        int64  `json:"active_readers"`
@@ -112,7 +113,7 @@ type readerPayload struct {
 	AgeNs                    int64  `json:"age_ns"`
 	BlockingCheckpointStage1 bool   `json:"blocking_checkpoint_stage1"`
 	BlockingWALReset         bool   `json:"blocking_wal_reset"`
-	Stack                    string `json:"stack"`
+	Stack                    string `json:"stack,omitempty"`
 }
 
 type readersResponse struct {
@@ -128,7 +129,7 @@ type slowQueryPayload struct {
 	Rows             int64  `json:"rows"`
 	PagesRead        int64  `json:"pages_read"`
 	PeakWorkMemBytes int64  `json:"peak_work_mem_bytes"`
-	ErrorCode        string `json:"error_code"`
+	ErrorCode        string `json:"error_code,omitempty"`
 	Query            string `json:"query"`
 }
 
@@ -204,6 +205,7 @@ func NewHandler(db *ghala.DB, opts ...Option) http.Handler {
 				WALFramesWritten:     st.Pager.WALFramesWritten,
 				WALFramesCommitted:   st.Pager.WALFramesCommitted,
 				WALFramesReplayed:    st.Pager.WALFramesReplayed,
+				BackgroundErrors:     st.Pager.BackgroundErrors,
 				EncryptedPageWrites:  st.Pager.EncryptedPageWrites,
 				WALSizeBytes:         st.Pager.WALSizeBytes,
 				ActiveReaders:        st.Pager.ActiveReaders,

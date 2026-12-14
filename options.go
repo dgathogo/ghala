@@ -36,6 +36,15 @@ func buildDBOptions(opts []Option) (db.Options, error) {
 	return cfg, nil
 }
 
+// ParseDurabilityMode parses a durability mode name ("process-crash", "os-crash", or "power-loss").
+func ParseDurabilityMode(s string) (DurabilityMode, error) {
+	mode, err := db.ParseDurabilityMode(s)
+	if err != nil {
+		return 0, err
+	}
+	return DurabilityMode(mode), nil
+}
+
 // WithDurability sets the WAL commit durability mode.
 func WithDurability(mode DurabilityMode) Option {
 	return optionFunc(func(cfg *db.Options) error {

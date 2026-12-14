@@ -280,12 +280,15 @@ func (d *DB) Checkpoint(ctx context.Context, mode CheckpointMode) (CheckpointRes
 		return CheckpointResult{}, mapError(err)
 	}
 	return CheckpointResult{
-		Mode:              CheckpointMode(res.Mode),
-		SafeCommitLSN:     res.SafeCommitLSN,
-		PagesCheckpointed: res.PagesCheckpointed,
-		WALReset:          res.WALReset,
-		WALGeneration:     res.WALGeneration,
-		WALSizeBytes:      res.WALSizeBytes,
+		Mode:               CheckpointMode(res.Mode),
+		SafeCommitLSN:      res.SafeCommitLSN,
+		PagesCheckpointed:  res.PagesCheckpointed,
+		WALReset:           res.WALReset,
+		WALGeneration:      res.WALGeneration,
+		WALSizeBytes:       res.WALSizeBytes,
+		BlockedByReaderLSN: res.BlockedByReaderLSN,
+		WALResetBytes:      res.WALResetBytes,
+		SyncDuration:       res.SyncDuration,
 	}, nil
 }
 

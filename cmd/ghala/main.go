@@ -37,24 +37,27 @@ var (
 )
 
 type commonFlags struct {
-	dbPath          string
-	socketPath      string
-	keyFile         string
-	keyStdin        bool
-	readOnly        bool
-	defaultReadOnly bool
-	noCreate        bool
-	durability      string
-	busyTimeout     time.Duration
-	cacheSize       int64
-	workMem         string
-	maxWALSize      int64
-	maxValueBytes   int64
-	autoCheckpoint  int64
-	reservedBytes   int
-	planCacheSize   int
-	format          string
-	allowedFormats  []string
+	dbPath             string
+	socketPath         string
+	keyFile            string
+	keyStdin           bool
+	readOnly           bool
+	defaultReadOnly    bool
+	noCreate           bool
+	durability         string
+	busyTimeout        time.Duration
+	cacheSize          int64
+	workMem            string
+	maxWALSize         int64
+	maxValueBytes      int64
+	autoCheckpoint     int64
+	reservedBytes      int
+	planCacheSize      int
+	trackReaderStacks  bool
+	slowQueryThreshold time.Duration
+	slowQueryCapacity  int
+	format             string
+	allowedFormats     []string
 }
 
 func main() {
@@ -245,6 +248,9 @@ func newFlagSet(
 	fs.Int64Var(&cf.autoCheckpoint, "auto-checkpoint", 0, "WAL page threshold triggering auto-checkpoint (0 disables)")
 	fs.IntVar(&cf.reservedBytes, "reserved-bytes", 0, "per-page reserved byte count")
 	fs.IntVar(&cf.planCacheSize, "plan-cache-size", 0, "compiled query plan cache capacity (0 disables)")
+	fs.BoolVar(&cf.trackReaderStacks, "track-reader-stacks", false, "capture caller stacks on ReadTx creation")
+	fs.DurationVar(&cf.slowQueryThreshold, "slow-query-threshold", 0, "minimum duration for slow-query capture")
+	fs.IntVar(&cf.slowQueryCapacity, "slow-query-capacity", 0, "slow-query ring buffer capacity (0 disables)")
 	if len(allowedFormats) > 0 {
 		cf.format = allowedFormats[0]
 		fs.StringVar(&cf.format, "format", allowedFormats[0], "output format: "+strings.Join(allowedFormats, ", "))
@@ -273,6 +279,9 @@ func validateSocketOnlyFlags(cf *commonFlags, setFlags map[string]bool) error {
 		"auto-checkpoint",
 		"reserved-bytes",
 		"plan-cache-size",
+		"track-reader-stacks",
+		"slow-query-threshold",
+		"slow-query-capacity",
 	}
 	for _, name := range disallowed {
 		if setFlags[name] {
@@ -340,6 +349,9 @@ func parseCommonFlags(
 	readOnly := cf.readOnly
 	if cf.defaultReadOnly && !setFlags["read-only"] && cf.dbPath == ":memory:" {
 		readOnly = false
+	}
+	if setFlags["read-only"] && setFlags["no-create"] && readOnly && cf.noCreate {
+		return nil, nil, fmt.Errorf("%w: --read-only and --no-create cannot both be set", ghala.ErrInvalidArgument)
 	}
 	if readOnly {
 		opts = append(opts, ghala.WithReadOnly(true))
@@ -457,16 +469,11 @@ func decodeHexKeyBytes(raw []byte, srcName string) ([]byte, error) {
 }
 
 func parseDurabilityFlag(mode string) (ghala.Option, error) {
-	switch mode {
-	case "process-crash":
-		return ghala.WithDurability(ghala.DurabilityProcessCrash), nil
-	case "os-crash":
-		return ghala.WithDurability(ghala.DurabilityOSCrash), nil
-	case "power-loss":
-		return ghala.WithDurability(ghala.DurabilityPowerLoss), nil
-	default:
-		return nil, fmt.Errorf("invalid --durability %q", mode)
+	parsed, err := ghala.ParseDurabilityMode(mode)
+	if err != nil {
+		return nil, err
 	}
+	return ghala.WithDurability(parsed), nil
 }
 
 func buildNumericOptions(cf *commonFlags, setFlags map[string]bool) ([]ghala.Option, error) {
@@ -527,6 +534,18 @@ func buildNumericOptions(cf *commonFlags, setFlags map[string]bool) ([]ghala.Opt
 			return nil, fmt.Errorf("negative --plan-cache-size %d", cf.planCacheSize)
 		}
 		opts = append(opts, ghala.WithPlanCacheSize(cf.planCacheSize))
+	}
+	if setFlags["track-reader-stacks"] {
+		opts = append(opts, ghala.WithTrackReaderStacks(cf.trackReaderStacks))
+	}
+	if setFlags["slow-query-threshold"] || setFlags["slow-query-capacity"] {
+		if cf.slowQueryThreshold < 0 {
+			return nil, fmt.Errorf("negative --slow-query-threshold %v", cf.slowQueryThreshold)
+		}
+		if cf.slowQueryCapacity < 0 {
+			return nil, fmt.Errorf("negative --slow-query-capacity %d", cf.slowQueryCapacity)
+		}
+		opts = append(opts, ghala.WithSlowQueryLog(cf.slowQueryThreshold, cf.slowQueryCapacity))
 	}
 	return opts, nil
 }
@@ -730,7 +749,7 @@ type statsJSON struct {
 	PlanCacheMisses  uint64               `json:"plan_cache_misses"`
 	PlanCacheEntries int                  `json:"plan_cache_entries"`
 	Pager            pagerStatsJSON       `json:"pager"`
-	Telemetry        []metricJSON         `json:"telemetry,omitempty"`
+	Telemetry        []metricJSON         `json:"telemetry"`
 	Storage          *[]storageObjectJSON `json:"storage,omitzero"`
 }
 
@@ -757,6 +776,7 @@ type pagerStatsJSON struct {
 	WALFramesWritten     uint64 `json:"wal_frames_written"`
 	WALFramesCommitted   uint64 `json:"wal_frames_committed"`
 	WALFramesReplayed    uint64 `json:"wal_frames_replayed"`
+	BackgroundErrors     uint64 `json:"background_errors"`
 	EncryptedPageWrites  uint64 `json:"encrypted_page_writes"`
 	WALSizeBytes         int64  `json:"wal_size_bytes"`
 	ActiveReaders        int64  `json:"active_readers"`
@@ -837,7 +857,8 @@ func printStats(
 			"pager_cache_hits=%d pager_cache_misses=%d dirty_spills=%d "+
 			"wal_frames_written=%d wal_frames_replayed=%d wal_size_bytes=%d\n"+
 			"active_readers=%d oldest_reader_lsn=%d oldest_reader_age=%s "+
-			"checkpoints_completed=%d free_pages=%d free_pages_pending=%d encrypted_page_writes=%d\n",
+			"checkpoints_completed=%d free_pages=%d free_pages_pending=%d encrypted_page_writes=%d "+
+			"background_errors=%d\n",
 		st.PlanCacheHits,
 		st.PlanCacheMisses,
 		st.PlanCacheEntries,
@@ -854,6 +875,7 @@ func printStats(
 		st.Pager.FreePagesAvailable,
 		st.Pager.FreePagesPending,
 		st.Pager.EncryptedPageWrites,
+		st.Pager.BackgroundErrors,
 	)
 	if err != nil || !showTables {
 		return err
@@ -938,6 +960,7 @@ func buildStatsJSON(
 			WALFramesWritten:     st.Pager.WALFramesWritten,
 			WALFramesCommitted:   st.Pager.WALFramesCommitted,
 			WALFramesReplayed:    st.Pager.WALFramesReplayed,
+			BackgroundErrors:     st.Pager.BackgroundErrors,
 			EncryptedPageWrites:  st.Pager.EncryptedPageWrites,
 			WALSizeBytes:         st.Pager.WALSizeBytes,
 			ActiveReaders:        st.Pager.ActiveReaders,
@@ -949,11 +972,9 @@ func buildStatsJSON(
 			FreePagesPending:     st.Pager.FreePagesPending,
 		},
 	}
-	if len(st.Telemetry) > 0 {
-		payload.Telemetry = make([]metricJSON, len(st.Telemetry))
-		for i, m := range st.Telemetry {
-			payload.Telemetry[i] = metricJSON{Name: m.Name, Value: m.Value, Kind: string(m.Kind)}
-		}
+	payload.Telemetry = make([]metricJSON, len(st.Telemetry))
+	for i, m := range st.Telemetry {
+		payload.Telemetry[i] = metricJSON{Name: m.Name, Value: m.Value, Kind: string(m.Kind)}
 	}
 	if showTables {
 		storage := buildStorageObjectsJSON(tableStats)

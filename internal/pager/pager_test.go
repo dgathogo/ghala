@@ -954,3 +954,30 @@ func TestPagerEdgeErrorsContextAndTruncateFaults(t *testing.T) {
 	_ = fs.SetFaults(simvfs.FaultConfig{})
 	_ = p2.Close()
 }
+
+func TestParseDurabilityMode(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    DurabilityMode
+		wantErr bool
+	}{
+		{"process-crash", DurabilityProcessCrash, false},
+		{"os-crash", DurabilityOSCrash, false},
+		{"power-loss", DurabilityPowerLoss, false},
+		{"  OS-Crash ", DurabilityOSCrash, false},
+		{"sync", 0, true},
+		{"", 0, true},
+	}
+	for _, tc := range cases {
+		got, err := ParseDurabilityMode(tc.in)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("ParseDurabilityMode(%q) err = %v, wantErr = %v", tc.in, err, tc.wantErr)
+		}
+		if err == nil && got != tc.want {
+			t.Fatalf("ParseDurabilityMode(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+		if tc.wantErr && !errors.Is(err, vfs.ErrInvalidOptions) {
+			t.Fatalf("ParseDurabilityMode(%q) err = %v, want vfs.ErrInvalidOptions", tc.in, err)
+		}
+	}
+}

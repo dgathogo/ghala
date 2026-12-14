@@ -471,3 +471,51 @@ func TestUnixServer_LifecyclePermissionsAndConcurrency(t *testing.T) {
 		t.Fatalf("ListenUnix exit err: %v", err)
 	}
 }
+
+func TestHandler_BackgroundErrorsAndOmitEmptyTags(t *testing.T) {
+	d, err := ghala.Open(
+		":memory:",
+		ghala.WithSlowQueryLog(0, 8),
+	)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	if _, err := d.Exec(t.Context(), `create table t { id = int primary_key }; insert t [{ id = 1 }]`); err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	rtx, err := d.BeginRead(t.Context())
+	if err != nil {
+		t.Fatalf("BeginRead: %v", err)
+	}
+	defer func() { _ = rtx.Close() }()
+
+	var got int64
+	if err := rtx.QueryRow(t.Context(), `from t | select { id }`).Scan(&got); err != nil {
+		t.Fatalf("QueryRow: %v", err)
+	}
+
+	h := diag.NewHandler(d)
+
+	// /stats exposes pager.background_errors.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/stats", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"background_errors":0`) {
+		t.Fatalf("GET /stats missing background_errors (%d): %s", rec.Code, rec.Body.String())
+	}
+
+	// /readers omits empty stack cleanly when WithTrackReaderStacks is false.
+	rRec := httptest.NewRecorder()
+	h.ServeHTTP(rRec, httptest.NewRequest(http.MethodGet, "/readers", nil))
+	if rRec.Code != http.StatusOK || strings.Contains(rRec.Body.String(), `"stack":""`) {
+		t.Fatalf("GET /readers should omit empty stack (%d): %s", rRec.Code, rRec.Body.String())
+	}
+
+	// /slow-queries omits empty error_code cleanly on succeeded statements.
+	sRec := httptest.NewRecorder()
+	h.ServeHTTP(sRec, httptest.NewRequest(http.MethodGet, "/slow-queries", nil))
+	if sRec.Code != http.StatusOK || strings.Contains(sRec.Body.String(), `"error_code":""`) {
+		t.Fatalf("GET /slow-queries should omit empty error_code (%d): %s", sRec.Code, sRec.Body.String())
+	}
+}

@@ -129,6 +129,7 @@ type PagerStats struct {
 	WALFramesWritten     uint64
 	WALFramesCommitted   uint64
 	WALFramesReplayed    uint64
+	BackgroundErrors     uint64
 	EncryptedPageWrites  uint64
 	WALSizeBytes         int64
 	ActiveReaders        int64
@@ -200,12 +201,15 @@ func (m CheckpointMode) Valid() bool {
 
 // CheckpointResult reports the outcome of a Checkpoint call.
 type CheckpointResult struct {
-	Mode              CheckpointMode
-	SafeCommitLSN     uint64
-	PagesCheckpointed uint32
-	WALReset          bool
-	WALGeneration     uint64
-	WALSizeBytes      int64
+	Mode               CheckpointMode
+	SafeCommitLSN      uint64
+	PagesCheckpointed  uint32
+	WALReset           bool
+	WALGeneration      uint64
+	WALSizeBytes       int64
+	BlockedByReaderLSN uint64
+	WALResetBytes      int64
+	SyncDuration       time.Duration
 }
 
 // ColumnType describes a query result column.
@@ -270,6 +274,7 @@ func convertPagerStats(p pager.Stats) PagerStats {
 		WALFramesWritten:     p.WALFramesWritten,
 		WALFramesCommitted:   p.WALFramesCommitted,
 		WALFramesReplayed:    p.WALFramesReplayed,
+		BackgroundErrors:     p.BackgroundErrors,
 		EncryptedPageWrites:  p.EncryptedPageWrites,
 		WALSizeBytes:         p.WALSizeBytes,
 		ActiveReaders:        p.ActiveReaders,

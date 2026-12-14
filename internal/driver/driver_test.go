@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -686,7 +687,7 @@ func TestDriver_EncryptedConnectRetryAfterCancel(t *testing.T) {
 func TestParseDSNOptionParity(t *testing.T) {
 	keyHex := hex.EncodeToString(bytes.Repeat([]byte{0x11}, 32))
 	_, opts, err := ghaladriver.ParseDSN(
-		"parity.ghala?read_only=true&no_create=false&durability=power-loss&busy_timeout=5s&cache_size=65536&work_mem=32768&max_wal_size=1048576&max_value_bytes=4096&auto_checkpoint=100&reserved_bytes=32&plan_cache_size=32&encryption_key=" + keyHex,
+		"parity.ghala?read_only=true&no_create=false&durability=power-loss&busy_timeout=5s&cache_size=65536&work_mem=32768&max_wal_size=1048576&max_value_bytes=4096&auto_checkpoint=100&reserved_bytes=32&plan_cache_size=32&track_reader_stacks=true&slow_query_threshold=25ms&slow_query_capacity=64&encryption_key=" + keyHex,
 	)
 	if err != nil {
 		t.Fatalf("ParseDSN read_only=true: %v", err)
@@ -695,8 +696,68 @@ func TestParseDSNOptionParity(t *testing.T) {
 		opts.BusyTimeout != 5*time.Second || opts.CacheSizeBytes != 65536 || opts.WorkMemBytes != 32768 ||
 		opts.MaxWALSizeBytes != 1048576 || opts.MaxValueBytes != 4096 ||
 		opts.AutoCheckpointPages != 100 || opts.DisableAutoCheckpoint ||
-		opts.ReservedBytes != 32 || opts.PlanCacheSize != 32 || len(opts.EncryptionKey) != 32 {
+		opts.ReservedBytes != 32 || opts.PlanCacheSize != 32 || !opts.TrackReaderStacks ||
+		opts.SlowQueryThreshold != 25*time.Millisecond || opts.SlowQueryCapacity != 64 ||
+		len(opts.EncryptionKey) != 32 {
 		t.Fatalf("unexpected parsed opts: %+v", opts)
+	}
+
+	// Verify every db.Options field is either parsed from DSN or in the explicit Go-only allowlist.
+	dsnCovered := map[string]bool{
+		"ReadOnly":              true,
+		"NoCreate":              true,
+		"EncryptionKey":         true,
+		"ReservedBytes":         true,
+		"CacheSizeBytes":        true,
+		"WorkMemBytes":          true,
+		"UnlimitedWorkMem":      true, // work_mem=unlimited
+		"MaxValueBytes":         true,
+		"MaxWALSizeBytes":       true,
+		"Durability":            true,
+		"AutoCheckpointPages":   true,
+		"DisableAutoCheckpoint": true, // auto_checkpoint=0
+		"BusyTimeout":           true,
+		"NoBusyTimeout":         true, // busy_timeout=0s
+		"PlanCacheSize":         true,
+		"TrackReaderStacks":     true,
+		"SlowQueryThreshold":    true,
+		"SlowQueryCapacity":     true,
+	}
+	goOnlyOptions := map[string]bool{
+		"FS":         true,
+		"EmbedFS":    true,
+		"TraceHooks": true,
+		"Logger":     true,
+		"Now":        true,
+	}
+	optTyp := reflect.TypeFor[db.Options]()
+	for f := range optTyp.Fields() {
+		if !dsnCovered[f.Name] && !goOnlyOptions[f.Name] {
+			t.Fatalf("db.Options.%s is neither parsed by ParseDSN nor listed in Go-only allowlist", f.Name)
+		}
+		if dsnCovered[f.Name] {
+			val := reflect.ValueOf(opts).FieldByName(f.Name)
+			switch f.Name {
+			case "NoCreate", "UnlimitedWorkMem", "DisableAutoCheckpoint", "NoBusyTimeout":
+				continue
+			}
+			if val.IsZero() {
+				t.Fatalf("DSN parity test failed to populate db.Options.%s", f.Name)
+			}
+		}
+	}
+
+	for _, badDSN := range []string{
+		":memory:?track_reader_stacks=maybe",
+		":memory:?slow_query_threshold=notadur",
+		":memory:?slow_query_threshold=-1ms",
+		":memory:?slow_query_capacity=-1",
+		":memory:?slow_query_capacity=999999",
+		":memory:?slow_query_capacity=notint",
+	} {
+		if _, _, err := ghaladriver.ParseDSN(badDSN); !errors.Is(err, db.ErrInvalidArgument) {
+			t.Fatalf("ParseDSN(%q) err = %v, want ErrInvalidArgument", badDSN, err)
+		}
 	}
 
 	_, unlimOpts, err := ghaladriver.ParseDSN("parity.ghala?work_mem=unlimited")

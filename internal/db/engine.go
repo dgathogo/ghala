@@ -123,6 +123,64 @@ type Engine struct {
 	vacDoneCh     chan struct{}
 }
 
+// ParseDurabilityMode parses a durability mode name ("process-crash", "os-crash", or "power-loss").
+func ParseDurabilityMode(s string) (pager.DurabilityMode, error) {
+	mode, err := pager.ParseDurabilityMode(s)
+	if err != nil {
+		return 0, NormalizeError(err)
+	}
+	return mode, nil
+}
+
+// Validate checks field-level bounds and mutual conflicts on Options without normalizing defaults.
+func (o Options) Validate() error {
+	if o.WorkMemBytes < 0 {
+		return fmt.Errorf("%w: negative WorkMemBytes %d", ErrInvalidArgument, o.WorkMemBytes)
+	}
+	if o.UnlimitedWorkMem && o.WorkMemBytes > 0 {
+		return fmt.Errorf(
+			"%w: UnlimitedWorkMem and WorkMemBytes (%d) cannot both be set",
+			ErrInvalidArgument,
+			o.WorkMemBytes,
+		)
+	}
+	if o.MaxValueBytes > record.MaxAllowedValueBytes {
+		return fmt.Errorf(
+			"%w: MaxValueBytes %d exceeds %d",
+			ErrInvalidArgument,
+			o.MaxValueBytes,
+			record.MaxAllowedValueBytes,
+		)
+	}
+	if o.CacheSizeBytes < 0 {
+		return fmt.Errorf("%w: negative CacheSizeBytes %d", ErrInvalidArgument, o.CacheSizeBytes)
+	}
+	if o.MaxWALSizeBytes < 0 {
+		return fmt.Errorf("%w: negative MaxWALSizeBytes %d", ErrInvalidArgument, o.MaxWALSizeBytes)
+	}
+	if !o.Durability.Valid() {
+		return fmt.Errorf("%w: invalid DurabilityMode %d", ErrInvalidArgument, o.Durability)
+	}
+	if o.BusyTimeout < 0 {
+		return fmt.Errorf("%w: negative BusyTimeout %s", ErrInvalidArgument, o.BusyTimeout)
+	}
+	if len(o.EncryptionKey) != 0 && len(o.EncryptionKey) != 32 {
+		return fmt.Errorf("%w: encryption key must be 32 bytes", ErrInvalidKey)
+	}
+	if o.SlowQueryThreshold < 0 {
+		return fmt.Errorf("%w: negative SlowQueryThreshold %s", ErrInvalidArgument, o.SlowQueryThreshold)
+	}
+	if o.SlowQueryCapacity < 0 || o.SlowQueryCapacity > MaxSlowQueryLogCapacity {
+		return fmt.Errorf(
+			"%w: SlowQueryCapacity %d must be between 0 and %d",
+			ErrInvalidArgument,
+			o.SlowQueryCapacity,
+			MaxSlowQueryLogCapacity,
+		)
+	}
+	return nil
+}
+
 func validateAndNormalizeOptions(path string, opts Options, isReaderAt bool) (Options, error) {
 	if isReaderAt {
 		if opts.EmbedFS != nil {
@@ -155,40 +213,14 @@ func validateAndNormalizeOptions(path string, opts Options, isReaderAt bool) (Op
 		}
 	}
 
-	if opts.WorkMemBytes < 0 {
-		return opts, fmt.Errorf("%w: negative WorkMemBytes %d", ErrInvalidArgument, opts.WorkMemBytes)
-	}
-	if opts.UnlimitedWorkMem && opts.WorkMemBytes > 0 {
-		return opts, fmt.Errorf(
-			"%w: UnlimitedWorkMem and WorkMemBytes (%d) cannot both be set",
-			ErrInvalidArgument,
-			opts.WorkMemBytes,
-		)
+	if err := opts.Validate(); err != nil {
+		return opts, err
 	}
 	if !opts.UnlimitedWorkMem && opts.WorkMemBytes == 0 {
 		opts.WorkMemBytes = exec.DefaultWorkMemBytes
 	}
 	if opts.MaxValueBytes == 0 {
 		opts.MaxValueBytes = record.DefaultMaxValueBytes
-	} else if opts.MaxValueBytes > record.MaxAllowedValueBytes {
-		return opts, fmt.Errorf(
-			"%w: MaxValueBytes %d exceeds %d",
-			ErrInvalidArgument,
-			opts.MaxValueBytes,
-			record.MaxAllowedValueBytes,
-		)
-	}
-	if opts.CacheSizeBytes < 0 {
-		return opts, fmt.Errorf("%w: negative CacheSizeBytes %d", ErrInvalidArgument, opts.CacheSizeBytes)
-	}
-	if opts.MaxWALSizeBytes < 0 {
-		return opts, fmt.Errorf("%w: negative MaxWALSizeBytes %d", ErrInvalidArgument, opts.MaxWALSizeBytes)
-	}
-	if !opts.Durability.Valid() {
-		return opts, fmt.Errorf("%w: invalid DurabilityMode %d", ErrInvalidArgument, opts.Durability)
-	}
-	if opts.BusyTimeout < 0 {
-		return opts, fmt.Errorf("%w: negative BusyTimeout %s", ErrInvalidArgument, opts.BusyTimeout)
 	}
 	if !opts.NoBusyTimeout && opts.BusyTimeout == 0 {
 		opts.BusyTimeout = DefaultBusyTimeout
@@ -198,25 +230,11 @@ func validateAndNormalizeOptions(path string, opts Options, isReaderAt bool) (Op
 	} else if opts.PlanCacheSize < 0 {
 		opts.PlanCacheSize = 0
 	}
-	if len(opts.EncryptionKey) != 0 && len(opts.EncryptionKey) != 32 {
-		return opts, fmt.Errorf("%w: encryption key must be 32 bytes", ErrInvalidKey)
-	}
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
 	if opts.TraceHooks.isZero() {
 		opts.TraceHooks = nil
-	}
-	if opts.SlowQueryThreshold < 0 {
-		return opts, fmt.Errorf("%w: negative SlowQueryThreshold %s", ErrInvalidArgument, opts.SlowQueryThreshold)
-	}
-	if opts.SlowQueryCapacity < 0 || opts.SlowQueryCapacity > MaxSlowQueryLogCapacity {
-		return opts, fmt.Errorf(
-			"%w: SlowQueryCapacity %d must be between 0 and %d",
-			ErrInvalidArgument,
-			opts.SlowQueryCapacity,
-			MaxSlowQueryLogCapacity,
-		)
 	}
 	return opts, nil
 }
