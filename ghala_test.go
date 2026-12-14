@@ -2021,3 +2021,106 @@ func TestDB_SlowQueryLog(t *testing.T) {
 		t.Fatalf("expected nil SlowQueries on closed DB, got %+v", got)
 	}
 }
+
+func TestVerify_PreservesPartialReportOnError(t *testing.T) {
+	ctx := t.Context()
+	dbPath := filepath.Join(t.TempDir(), "partial_verify.ghala")
+
+	d, err := ghala.Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if _, err := d.Exec(ctx, `
+		create table t1 { id = int primary_key, v = text not_null };
+		insert t1 [{ id = 1, v = "ok" }];
+	`); err != nil {
+		_ = d.Close()
+		t.Fatalf("Exec: %v", err)
+	}
+	stats, err := d.StorageStats(ctx)
+	if err != nil {
+		_ = d.Close()
+		t.Fatalf("StorageStats: %v", err)
+	}
+	var t1Root uint32
+	for _, s := range stats {
+		if s.TableName == "t1" && s.Kind == "table" {
+			t1Root = s.RootPageID
+			break
+		}
+	}
+	if t1Root == 0 {
+		_ = d.Close()
+		t.Fatal("failed to locate t1 RootPageID")
+	}
+	if _, err := d.Checkpoint(ctx, ghala.CheckpointRestart); err != nil {
+		_ = d.Close()
+		t.Fatalf("Checkpoint: %v", err)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Corrupt byte inside t1's root page while keeping Page 0, freelist, and sys_schema valid.
+	f, err := os.OpenFile(dbPath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatalf("OpenFile: %v", err)
+	}
+	var b [1]byte
+	off := int64(t1Root)*8192 + 50
+	if _, err := f.ReadAt(b[:], off); err != nil {
+		_ = f.Close()
+		t.Fatalf("ReadAt: %v", err)
+	}
+	b[0] ^= 0xff
+	if _, err := f.WriteAt(b[:], off); err != nil {
+		_ = f.Close()
+		t.Fatalf("WriteAt: %v", err)
+	}
+	_ = f.Close()
+
+	rep, err := ghala.VerifyFile(ctx, dbPath)
+	if !errors.Is(err, ghala.ErrCorrupt) {
+		t.Fatalf("VerifyFile err = %v, want ErrCorrupt", err)
+	}
+	if rep.TotalPages == 0 || rep.SchemaPages == 0 {
+		t.Fatalf("expected partial VerifyReport preserved on error, got %+v", rep)
+	}
+
+	ro, err := ghala.Open(dbPath, ghala.WithReadOnly(true))
+	if err != nil {
+		t.Fatalf("Open read-only: %v", err)
+	}
+	defer func() { _ = ro.Close() }()
+
+	dbRep, err := ro.Verify(ctx)
+	if !errors.Is(err, ghala.ErrCorrupt) || dbRep.TotalPages == 0 || dbRep.SchemaPages == 0 {
+		t.Fatalf("DB.Verify partial report=%+v err=%v", dbRep, err)
+	}
+	rtx, err := ro.BeginRead(ctx)
+	if err != nil {
+		t.Fatalf("BeginRead: %v", err)
+	}
+	defer func() { _ = rtx.Close() }()
+	rtxRep, err := rtx.Verify(ctx)
+	if !errors.Is(err, ghala.ErrCorrupt) || rtxRep.TotalPages == 0 || rtxRep.SchemaPages == 0 {
+		t.Fatalf("ReadTx.Verify partial report=%+v err=%v", rtxRep, err)
+	}
+	_ = rtx.Close()
+	_ = ro.Close()
+
+	rw, err := ghala.Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open rw: %v", err)
+	}
+	defer func() { _ = rw.Close() }()
+	wtx, err := rw.BeginWrite(ctx)
+	if err != nil {
+		t.Fatalf("BeginWrite: %v", err)
+	}
+	defer func() { _ = wtx.Rollback() }()
+	wtxRep, err := wtx.Verify(ctx)
+	if !errors.Is(err, ghala.ErrCorrupt) || wtxRep.TotalPages == 0 || wtxRep.SchemaPages == 0 {
+		t.Fatalf("WriteTx.Verify partial report=%+v err=%v", wtxRep, err)
+	}
+}

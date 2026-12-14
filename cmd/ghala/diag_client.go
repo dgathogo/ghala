@@ -196,6 +196,74 @@ func (c *diagClient) Storage(ctx context.Context, includeToast bool) ([]ghala.St
 	return out, nil
 }
 
+func (c *diagClient) Readers(ctx context.Context) ([]ghala.ActiveReaderInfo, error) {
+	var raw struct {
+		Readers []struct {
+			ReaderID                 uint64 `json:"reader_id"`
+			SnapshotLSN              uint64 `json:"snapshot_lsn"`
+			AgeNs                    int64  `json:"age_ns"`
+			BlockingCheckpointStage1 bool   `json:"blocking_checkpoint_stage1"`
+			BlockingWALReset         bool   `json:"blocking_wal_reset"`
+			Stack                    string `json:"stack"`
+		} `json:"readers"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/readers", nil, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]ghala.ActiveReaderInfo, len(raw.Readers))
+	for i, r := range raw.Readers {
+		out[i] = ghala.ActiveReaderInfo{
+			ReaderID:                 r.ReaderID,
+			SnapshotLSN:              r.SnapshotLSN,
+			Age:                      time.Duration(r.AgeNs) * time.Nanosecond,
+			BlockingCheckpointStage1: r.BlockingCheckpointStage1,
+			BlockingWALReset:         r.BlockingWALReset,
+			Stack:                    r.Stack,
+		}
+	}
+	return out, nil
+}
+
+func (c *diagClient) SlowQueries(ctx context.Context) ([]ghala.SlowQueryEntry, error) {
+	var raw struct {
+		SlowQueries []struct {
+			TimestampUTC     string `json:"timestamp_utc"`
+			ActiveDurationNs int64  `json:"active_duration_ns"`
+			TotalLifetimeNs  int64  `json:"total_lifetime_ns"`
+			StmtKind         string `json:"stmt_kind"`
+			PlanCacheHit     bool   `json:"plan_cache_hit"`
+			Rows             int64  `json:"rows"`
+			PagesRead        int64  `json:"pages_read"`
+			PeakWorkMemBytes int64  `json:"peak_work_mem_bytes"`
+			ErrorCode        string `json:"error_code"`
+			Query            string `json:"query"`
+		} `json:"slow_queries"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/slow-queries", nil, &raw); err != nil {
+		return nil, err
+	}
+	out := make([]ghala.SlowQueryEntry, len(raw.SlowQueries))
+	for i, sq := range raw.SlowQueries {
+		ts, err := time.Parse(time.RFC3339Nano, sq.TimestampUTC)
+		if err != nil {
+			return nil, fmt.Errorf("invalid slow query timestamp %q: %w", sq.TimestampUTC, err)
+		}
+		out[i] = ghala.SlowQueryEntry{
+			TimestampUTC:     ts,
+			ActiveDuration:   time.Duration(sq.ActiveDurationNs) * time.Nanosecond,
+			TotalLifetime:    time.Duration(sq.TotalLifetimeNs) * time.Nanosecond,
+			StmtKind:         sq.StmtKind,
+			PlanCacheHit:     sq.PlanCacheHit,
+			Rows:             sq.Rows,
+			PagesRead:        sq.PagesRead,
+			PeakWorkMemBytes: sq.PeakWorkMemBytes,
+			ErrorCode:        sq.ErrorCode,
+			Query:            sq.Query,
+		}
+	}
+	return out, nil
+}
+
 func (c *diagClient) Explain(ctx context.Context, query string, analyze bool) (*ghala.ExplainReport, error) {
 	req := struct {
 		Query   string `json:"query"`

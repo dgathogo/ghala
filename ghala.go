@@ -125,7 +125,8 @@ func (d *DB) SQLDB() *sql.DB {
 	return d.sqlDB
 }
 
-// VerifyFile opens path read-only and performs full-page-accounting structural verification.
+// VerifyFile opens path read-only and performs full-page-accounting structural verification,
+// returning any partial VerifyReport counts collected before an error.
 func VerifyFile(ctx context.Context, path string, opts ...Option) (VerifyReport, error) {
 	cfg, err := buildDBOptions(opts)
 	defer clear(cfg.EncryptionKey)
@@ -134,7 +135,7 @@ func VerifyFile(ctx context.Context, path string, opts ...Option) (VerifyReport,
 	}
 	rep, err := db.VerifyFile(ctx, path, cfg)
 	if err != nil {
-		return VerifyReport{}, mapError(err)
+		return convertVerifyReport(rep), mapError(err)
 	}
 	return convertVerifyReport(rep), nil
 }
@@ -343,14 +344,15 @@ func (d *DB) Verify(ctx context.Context) (VerifyReport, error) {
 	return d.VerifyWithOptions(ctx, VerifyOptions{})
 }
 
-// VerifyWithOptions performs structural verification configured by opts.
+// VerifyWithOptions performs structural verification configured by opts, returning any partial
+// VerifyReport counts collected before an error.
 func (d *DB) VerifyWithOptions(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
 	if err := d.checkOpen(); err != nil {
 		return VerifyReport{}, err
 	}
 	rep, err := d.eng.Verify(ctx, db.VerifyOptions{MaxValueBytes: opts.MaxValueBytes})
 	if err != nil {
-		return VerifyReport{}, mapError(err)
+		return convertVerifyReport(rep), mapError(err)
 	}
 	return convertVerifyReport(rep), nil
 }
@@ -702,14 +704,15 @@ func (tx *ReadTx) Verify(ctx context.Context) (VerifyReport, error) {
 	return tx.VerifyWithOptions(ctx, VerifyOptions{})
 }
 
-// VerifyWithOptions verifies the database as of this ReadTx snapshot using opts.
+// VerifyWithOptions verifies the database as of this ReadTx snapshot using opts, returning any
+// partial VerifyReport counts collected before an error.
 func (tx *ReadTx) VerifyWithOptions(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
 	if tx == nil || tx.tx == nil {
 		return VerifyReport{}, ErrTxState
 	}
 	rep, err := tx.tx.Verify(ctx, db.VerifyOptions{MaxValueBytes: opts.MaxValueBytes})
 	if err != nil {
-		return VerifyReport{}, mapError(err)
+		return convertVerifyReport(rep), mapError(err)
 	}
 	return convertVerifyReport(rep), nil
 }
@@ -778,14 +781,15 @@ func (tx *WriteTx) Verify(ctx context.Context) (VerifyReport, error) {
 	return tx.VerifyWithOptions(ctx, VerifyOptions{})
 }
 
-// VerifyWithOptions verifies the database as of this WriteTx's uncommitted state using opts.
+// VerifyWithOptions verifies the database as of this WriteTx's uncommitted state using opts,
+// returning any partial VerifyReport counts collected before an error.
 func (tx *WriteTx) VerifyWithOptions(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
 	if tx == nil || tx.tx == nil {
 		return VerifyReport{}, ErrTxState
 	}
 	rep, err := tx.tx.Verify(ctx, db.VerifyOptions{MaxValueBytes: opts.MaxValueBytes})
 	if err != nil {
-		return VerifyReport{}, mapError(err)
+		return convertVerifyReport(rep), mapError(err)
 	}
 	return convertVerifyReport(rep), nil
 }

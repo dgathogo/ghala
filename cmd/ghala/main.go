@@ -151,6 +151,7 @@ Commands:
   schema       Print database DDL schema
   stats        Print live pager and plan-cache statistics
   inspect      Inspect database header, WAL, page, or freelist offline read-only
+  doctor       Collect a read-only sanitized diagnostic support bundle
   verify       Verify database file pages and indexes offline/online
   backup       Write a consistent database backup to destination path
   vacuum       Compact database pages, reclaim freelist, and rotate encryption salt
@@ -180,6 +181,8 @@ func dispatchSubcommand(
 		return runStats(ctx, args, stdin, stdout, stderr)
 	case "inspect":
 		return runInspect(args, stdin, stdout, stderr)
+	case "doctor":
+		return runDoctor(ctx, args, stdin, stdout, stderr)
 	case "verify":
 		return runVerify(ctx, args, stdin, stdout, stderr)
 	case "backup":
@@ -947,13 +950,40 @@ func printStats(
 	return nil
 }
 
-func writeStatsJSON(
+func buildStorageObjectsJSON(tableStats []ghala.StorageObjectStats) []storageObjectJSON {
+	storage := make([]storageObjectJSON, len(tableStats))
+	for i, obj := range tableStats {
+		item := storageObjectJSON{
+			ObjectName: obj.ObjectName,
+			TableName:  obj.TableName,
+			Kind:       obj.Kind,
+			PageCount:  obj.PageCount,
+			Bytes:      obj.Bytes,
+		}
+		if obj.Kind != "toast" && obj.RootPageID != 0 {
+			rp := obj.RootPageID
+			item.RootPageID = &rp
+		}
+		if obj.HasTreeMetrics {
+			lp := obj.LeafPages
+			ip := obj.InteriorPages
+			th := obj.TreeHeight
+			fp := obj.ApproxFillPct
+			item.LeafPages = &lp
+			item.InteriorPages = &ip
+			item.TreeHeight = &th
+			item.ApproxFillPct = &fp
+		}
+		storage[i] = item
+	}
+	return storage
+}
+
+func buildStatsJSON(
 	st ghala.Stats,
 	tableStats []ghala.StorageObjectStats,
 	showTables bool,
-	pretty bool,
-	w io.Writer,
-) error {
+) statsJSON {
 	payload := statsJSON{
 		PlanCacheHits:    st.PlanCacheHits,
 		PlanCacheMisses:  st.PlanCacheMisses,
@@ -985,33 +1015,20 @@ func writeStatsJSON(
 		}
 	}
 	if showTables {
-		storage := make([]storageObjectJSON, len(tableStats))
-		for i, obj := range tableStats {
-			item := storageObjectJSON{
-				ObjectName: obj.ObjectName,
-				TableName:  obj.TableName,
-				Kind:       obj.Kind,
-				PageCount:  obj.PageCount,
-				Bytes:      obj.Bytes,
-			}
-			if obj.Kind != "toast" && obj.RootPageID != 0 {
-				rp := obj.RootPageID
-				item.RootPageID = &rp
-			}
-			if obj.HasTreeMetrics {
-				lp := obj.LeafPages
-				ip := obj.InteriorPages
-				th := obj.TreeHeight
-				fp := obj.ApproxFillPct
-				item.LeafPages = &lp
-				item.InteriorPages = &ip
-				item.TreeHeight = &th
-				item.ApproxFillPct = &fp
-			}
-			storage[i] = item
-		}
+		storage := buildStorageObjectsJSON(tableStats)
 		payload.Storage = &storage
 	}
+	return payload
+}
+
+func writeStatsJSON(
+	st ghala.Stats,
+	tableStats []ghala.StorageObjectStats,
+	showTables bool,
+	pretty bool,
+	w io.Writer,
+) error {
+	payload := buildStatsJSON(st, tableStats, showTables)
 	var b []byte
 	var err error
 	if pretty {
