@@ -1,4 +1,4 @@
-package ghala
+package db
 
 import (
 	"container/list"
@@ -143,13 +143,11 @@ func (r *Rows) initSchemaMeta() {
 		return
 	}
 	r.schemaInit = true
-	r.cols = r.rows.ColumnNamesRef()
-	pcols := r.rows.PRQLColumnsRef()
 	var b strings.Builder
-	if len(pcols) > 0 {
-		writePRQLSchemaKey(&b, pcols)
+	if len(r.prqlCols) > 0 {
+		writePRQLSchemaKey(&b, r.prqlCols)
 	} else {
-		writeNameSchemaKey(&b, r.cols)
+		writeNameSchemaKey(&b, r.colNames)
 	}
 	r.schemaKey = b.String()
 }
@@ -158,13 +156,12 @@ func (r *Rows) ensureColMeta() []colMeta {
 	if r.colMeta != nil {
 		return r.colMeta
 	}
-	pcols := r.rows.PRQLColumnsRef()
-	if len(pcols) > 0 {
-		r.colMeta = colMetaFromPRQL(pcols)
+	if len(r.prqlCols) > 0 {
+		r.colMeta = colMetaFromPRQL(r.prqlCols)
 		return r.colMeta
 	}
-	r.colMeta = make([]colMeta, len(r.cols))
-	for i, name := range r.cols {
+	r.colMeta = make([]colMeta, len(r.colNames))
+	for i, name := range r.colNames {
 		r.colMeta[i] = colMeta{name: name}
 	}
 	return r.colMeta
@@ -228,6 +225,14 @@ func writeNameSchemaKey(b *strings.Builder, cols []string) {
 	b.WriteByte(']')
 }
 
+// ScanStruct scans the current row into the struct pointed to by dst.
+func (r *Rows) ScanStruct(dst any) error {
+	if r == nil {
+		return fmt.Errorf("%w: ScanStruct called on nil Rows", ErrInvalidArgument)
+	}
+	return r.scanStruct(dst)
+}
+
 func (r *Rows) scanStruct(dst any) error {
 	if dst == nil {
 		return fmt.Errorf("%w: ScanStruct destination must be a non-nil pointer to struct", ErrInvalidArgument)
@@ -241,7 +246,7 @@ func (r *Rows) scanStruct(dst any) error {
 		return fmt.Errorf("%w: ScanStruct destination %T must point to a struct", ErrInvalidArgument, dst)
 	}
 
-	ch, phys, ok := r.rows.CurrentChunkRow()
+	ch, phys, ok := r.CurrentChunkRow()
 	if !ok {
 		return fmt.Errorf("%w: no current row", ErrInvalidArgument)
 	}

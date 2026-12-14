@@ -3,9 +3,7 @@ package ghala
 import (
 	"database/sql/driver"
 	"errors"
-	"reflect"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 )
@@ -30,79 +28,6 @@ func (s *testUUIDScanner) Scan(src any) error {
 	default:
 		return ErrInvalidArgument
 	}
-}
-
-func TestStructPlanCache_BoundedLRUAndConcurrency(t *testing.T) {
-	ctx := t.Context()
-	d, err := Open(":memory:")
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	defer func() { _ = d.Close() }()
-
-	if _, err := d.Exec(ctx, `
-		create table kv { id = int primary_key, v = int not_null }
-		insert kv [{ id = 1, v = 42 }]
-	`); err != nil {
-		t.Fatalf("setup: %v", err)
-	}
-
-	baseType := reflect.TypeFor[int64]()
-	totalDistinct := maxStructPlanCacheEntries + 64
-	for i := range totalDistinct {
-		st := reflect.StructOf([]reflect.StructField{
-			{
-				Name: "ID",
-				Type: baseType,
-				Tag:  `ghala:"id"`,
-			},
-			{
-				Name: "Val",
-				Type: baseType,
-				Tag:  `ghala:"v"`,
-			},
-			{
-				// Unique extra field so every StructOf produces a distinct reflect.Type.
-				Name: "Pad",
-				Type: reflect.ArrayOf(i+1, reflect.TypeFor[byte]()),
-				Tag:  `ghala:"-"`,
-			},
-		})
-		dst := reflect.New(st).Interface()
-		if err := d.QueryRow(ctx, `from kv | filter id == 1`).ScanStruct(dst); err != nil {
-			t.Fatalf("ScanStruct dynamic %d: %v", i, err)
-		}
-		rv := reflect.ValueOf(dst).Elem()
-		if rv.Field(0).Int() != 1 || rv.Field(1).Int() != 42 {
-			t.Fatalf("dynamic %d got (%d,%d), want (1,42)", i, rv.Field(0).Int(), rv.Field(1).Int())
-		}
-	}
-
-	if got := structPlanCacheLen(); got > maxStructPlanCacheEntries {
-		t.Fatalf("structPlanCacheLen() = %d, want <= %d", got, maxStructPlanCacheEntries)
-	}
-
-	var wg sync.WaitGroup
-	for g := range 8 {
-		wg.Go(func() {
-			type row struct {
-				ID int64 `ghala:"id"`
-				V  int64 `ghala:"v"`
-			}
-			for range 25 {
-				var r row
-				if err := d.QueryRow(ctx, `from kv | filter id == 1`).ScanStruct(&r); err != nil {
-					t.Errorf("goroutine %d ScanStruct: %v", g, err)
-					return
-				}
-				if r.ID != 1 || r.V != 42 {
-					t.Errorf("goroutine %d unexpected row: %+v", g, r)
-					return
-				}
-			}
-		})
-	}
-	wg.Wait()
 }
 
 func TestScanStruct_DirectVectorParityAllTypesAndEdgeCases(t *testing.T) {

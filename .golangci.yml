@@ -327,9 +327,6 @@ linters:
             - ghala.dev/internal/page
             - ghala.dev/internal/pager
             - ghala.dev/internal/record
-            - ghala.dev/internal/jsonb
-            - ghala.dev/internal/prql
-            - ghala.dev/internal/exec
             - ghala.dev/internal/db
             - ghala.dev/internal/driver
         diag-layering:
