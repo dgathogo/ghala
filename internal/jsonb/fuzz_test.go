@@ -27,7 +27,8 @@ func sentinelErr(err error) bool {
 		errors.Is(err, ErrNotAnArray) ||
 		errors.Is(err, ErrBufferTooSmall) ||
 		errors.Is(err, ErrVarLengthTooLarge) ||
-		errors.Is(err, ErrInvalidUTF8)
+		errors.Is(err, ErrInvalidUTF8) ||
+		errors.Is(err, ErrInvalidJSONPath)
 }
 
 // FuzzEncode asserts Encode either produces binary JSONB or a sentinel error

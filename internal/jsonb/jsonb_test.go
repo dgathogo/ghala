@@ -321,7 +321,7 @@ func TestJSONB_RenderEscapingAndSelfReference(t *testing.T) {
 		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // elem[0]: off 0, len 0 (header overlap)
 		0x00, 0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00, // elem[1]: off 0, len 31 (header overlap, cycle)
 	}
-	hostileArr = append(hostileArr, make([]byte, 40)...)
+	hostileArr = append(hostileArr, make([]byte, 39)...)
 	if _, err := ToJSON(hostileArr); !errors.Is(err, ErrInvalidJSONB) {
 		t.Fatalf("expected ErrInvalidJSONB for self-referential array, got %v", err)
 	}
@@ -334,7 +334,7 @@ func TestJSONB_RenderEscapingAndSelfReference(t *testing.T) {
 		0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, // key off 0, len 1
 		0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, // val off 0, len 2
 	}
-	hostileObj = append(hostileObj, make([]byte, 16)...)
+	hostileObj = append(hostileObj, make([]byte, 15)...)
 	if _, err := ToJSON(hostileObj); !errors.Is(err, ErrInvalidJSONB) {
 		t.Fatalf("expected ErrInvalidJSONB for self-referential object, got %v", err)
 	}
@@ -380,12 +380,47 @@ func TestJSONB_RenderEscapingAndSelfReference(t *testing.T) {
 		t.Fatalf("rendered >64KiB string length = %d, want %d", len(renderedBig), len(bigStr)+2)
 	}
 
-	// Accessors must also reject header-overlapping offsets.
+	// Accessors must also reject header-overlapping, out-of-bounds, and zero-length offsets.
 	if _, err := Get(hostileObj, "x"); !errors.Is(err, ErrInvalidJSONB) {
 		t.Fatalf("expected ErrInvalidJSONB from Get, got %v", err)
 	}
 	if _, err := GetIndex(hostileArr, 1); !errors.Is(err, ErrInvalidJSONB) {
 		t.Fatalf("expected ErrInvalidJSONB from GetIndex, got %v", err)
+	}
+	if _, err := GetIndex(hostileArr, 0); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("expected ErrInvalidJSONB from GetIndex(len=0), got %v", err)
+	}
+	// Valid header length with key matched but valLen == 0 and valOff OOB.
+	zeroValObj := make([]byte, 26)
+	zeroValObj[0] = byte(TypeObject)
+	binary.LittleEndian.PutUint32(zeroValObj[1:5], uint32(len(zeroValObj)))
+	binary.LittleEndian.PutUint32(zeroValObj[5:9], 1)
+	binary.LittleEndian.PutUint32(zeroValObj[9:13], 25)
+	binary.LittleEndian.PutUint32(zeroValObj[13:17], 1)
+	binary.LittleEndian.PutUint32(zeroValObj[17:21], 25)
+	binary.LittleEndian.PutUint32(zeroValObj[21:25], 0)
+	zeroValObj[25] = 'x'
+	if _, err := Get(zeroValObj, "x"); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("expected ErrInvalidJSONB from Get(valLen=0), got %v", err)
+	}
+	binary.LittleEndian.PutUint32(zeroValObj[17:21], 99)
+	binary.LittleEndian.PutUint32(zeroValObj[21:25], 1)
+	if _, err := Get(zeroValObj, "x"); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("expected ErrInvalidJSONB from Get(valOff OOB), got %v", err)
+	}
+	zeroLenArr := make([]byte, 18)
+	zeroLenArr[0] = byte(TypeArray)
+	binary.LittleEndian.PutUint32(zeroLenArr[1:5], uint32(len(zeroLenArr)))
+	binary.LittleEndian.PutUint32(zeroLenArr[5:9], 1)
+	binary.LittleEndian.PutUint32(zeroLenArr[9:13], 17)
+	binary.LittleEndian.PutUint32(zeroLenArr[13:17], 0)
+	if _, err := GetIndex(zeroLenArr, 0); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("expected ErrInvalidJSONB from GetIndex(elemLen=0), got %v", err)
+	}
+	binary.LittleEndian.PutUint32(zeroLenArr[9:13], 99)
+	binary.LittleEndian.PutUint32(zeroLenArr[13:17], 1)
+	if _, err := GetIndex(zeroLenArr, 0); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("expected ErrInvalidJSONB from GetIndex(elemOff OOB), got %v", err)
 	}
 }
 
@@ -801,5 +836,117 @@ func TestJSONB_WireValidationUnification(t *testing.T) {
 	dupObj[41] = 'a'
 	if _, err := ToJSON(dupObj); !errors.Is(err, ErrInvalidJSONB) {
 		t.Fatalf("ToJSON(duplicate keys) = %v, want ErrInvalidJSONB", err)
+	}
+
+	// 6. Valid out-of-order object (including empty key kLen==0) passes Validate and ToJSON.
+	unorderedValid := make([]byte, 9+32+4)
+	unorderedValid[0] = byte(TypeObject)
+	binary.LittleEndian.PutUint32(unorderedValid[1:5], uint32(len(unorderedValid)))
+	binary.LittleEndian.PutUint32(unorderedValid[5:9], 2)
+	// pair[0]: key="" (off=41, len=0), val=null (off=43, len=1)
+	binary.LittleEndian.PutUint32(unorderedValid[9:13], 41)
+	binary.LittleEndian.PutUint32(unorderedValid[13:17], 0)
+	binary.LittleEndian.PutUint32(unorderedValid[17:21], 43)
+	binary.LittleEndian.PutUint32(unorderedValid[21:25], 1)
+	// pair[1]: key="a" (off=42, len=1), val=true (off=41, len=1)
+	binary.LittleEndian.PutUint32(unorderedValid[25:29], 42)
+	binary.LittleEndian.PutUint32(unorderedValid[29:33], 1)
+	binary.LittleEndian.PutUint32(unorderedValid[33:37], 41)
+	binary.LittleEndian.PutUint32(unorderedValid[37:41], 1)
+	unorderedValid[41] = byte(TypeTrue)
+	unorderedValid[42] = 'a'
+	unorderedValid[43] = byte(TypeNull)
+	if err := Validate(unorderedValid); err != nil {
+		t.Fatalf("Validate(unorderedValid) = %v, want nil", err)
+	}
+	if got, err := ToJSONString(unorderedValid); err != nil || got != `{"": null, "a": true}` {
+		t.Fatalf("ToJSONString(unorderedValid) = (%q, %v), want ({\"\": null, \"a\": true}, nil)", got, err)
+	}
+
+	// 7. Overlapping object spans with padding (usedBytes <= payloadBudget) must fail Validate & ToJSON.
+	overlapObjPadded := make([]byte, 9+32+8)
+	overlapObjPadded[0] = byte(TypeObject)
+	binary.LittleEndian.PutUint32(overlapObjPadded[1:5], uint32(len(overlapObjPadded)))
+	binary.LittleEndian.PutUint32(overlapObjPadded[5:9], 2)
+	// pair[0]: key="a" (41,1), val=null (42,1)
+	binary.LittleEndian.PutUint32(overlapObjPadded[9:13], 41)
+	binary.LittleEndian.PutUint32(overlapObjPadded[13:17], 1)
+	binary.LittleEndian.PutUint32(overlapObjPadded[17:21], 42)
+	binary.LittleEndian.PutUint32(overlapObjPadded[21:25], 1)
+	// pair[1]: key="b" (43,1), val overlaps pair[0].val at (42,1)
+	binary.LittleEndian.PutUint32(overlapObjPadded[25:29], 43)
+	binary.LittleEndian.PutUint32(overlapObjPadded[29:33], 1)
+	binary.LittleEndian.PutUint32(overlapObjPadded[33:37], 42)
+	binary.LittleEndian.PutUint32(overlapObjPadded[37:41], 1)
+	overlapObjPadded[41] = 'a'
+	overlapObjPadded[42] = byte(TypeNull)
+	overlapObjPadded[43] = 'b'
+	if err := Validate(overlapObjPadded); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("Validate(padded overlapping object) = %v, want ErrInvalidJSONB", err)
+	}
+	if _, err := ToJSON(overlapObjPadded); !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("ToJSON(padded overlapping object) = %v, want ErrInvalidJSONB", err)
+	}
+
+	// 8. Truncated wire errors wrap both ErrInvalidJSONB and ErrBufferTooSmall.
+	for name, call := range map[string]func() error{
+		"Get(empty)":             func() error { _, err := Get(nil, "a"); return err },
+		"GetIndex(empty)":        func() error { _, err := GetIndex(nil, 0); return err },
+		"StringBytes(short)":     func() error { _, err := StringBytes([]byte{byte(TypeString), 1}); return err },
+		"AppendJSON(empty)":      func() error { _, err := AppendJSON(nil, nil); return err },
+		"ValidateRootO1(empty)":  func() error { return ValidateRootO1(nil) },
+		"ValidateRootO1(int64)":  func() error { return ValidateRootO1([]byte{byte(TypeInt64), 1}) },
+		"ValidateRootO1(string)": func() error { return ValidateRootO1([]byte{byte(TypeString), 5, 0, 0, 0, 'a'}) },
+	} {
+		err := call()
+		if !errors.Is(err, ErrBufferTooSmall) || !errors.Is(err, ErrInvalidJSONB) {
+			t.Fatalf("%s = %v, want ErrInvalidJSONB + ErrBufferTooSmall", name, err)
+		}
+	}
+
+	// 9. AppendJSON rejects oversized invalid root before growing dst.
+	oversizedInvalid := make([]byte, MaxVarLength+1)
+	oversizedInvalid[0] = byte(TypeNull)
+	var prealloc [4]byte
+	out, err := AppendJSON(prealloc[:0], oversizedInvalid)
+	if !errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("AppendJSON(oversized TypeNull) = %v, want ErrInvalidJSONB", err)
+	}
+	if cap(out) != cap(prealloc) {
+		t.Fatalf("AppendJSON(oversized TypeNull) grew dst cap from %d to %d before validation", cap(prealloc), cap(out))
+	}
+	containerProbe := make([]byte, 512)
+	containerProbe[0] = byte(TypeObject)
+	if got := estimateJSONSize(containerProbe); got != 512-512/4+64 {
+		t.Fatalf("estimateJSONSize(512 obj) = %d, want %d", got, 512-512/4+64)
+	}
+
+	// 10. Encode rejects oversized object and array containers with ErrVarLengthTooLarge.
+	chunk := strings.Repeat("x", 2*1024*1024)
+	var bigArrJSON strings.Builder
+	bigArrJSON.WriteByte('[')
+	var bigObjJSON strings.Builder
+	bigObjJSON.WriteByte('{')
+	for i := range 9 {
+		if i > 0 {
+			bigArrJSON.WriteByte(',')
+			bigObjJSON.WriteByte(',')
+		}
+		bigArrJSON.WriteByte('"')
+		bigArrJSON.WriteString(chunk)
+		bigArrJSON.WriteByte('"')
+		bigObjJSON.WriteByte('"')
+		bigObjJSON.WriteByte(byte('a' + i))
+		bigObjJSON.WriteString(`":"`)
+		bigObjJSON.WriteString(chunk)
+		bigObjJSON.WriteByte('"')
+	}
+	bigArrJSON.WriteByte(']')
+	bigObjJSON.WriteByte('}')
+	if _, err := Encode([]byte(bigArrJSON.String())); !errors.Is(err, ErrVarLengthTooLarge) {
+		t.Fatalf("Encode(oversized array) = %v, want ErrVarLengthTooLarge", err)
+	}
+	if _, err := Encode([]byte(bigObjJSON.String())); !errors.Is(err, ErrVarLengthTooLarge) {
+		t.Fatalf("Encode(oversized object) = %v, want ErrVarLengthTooLarge", err)
 	}
 }

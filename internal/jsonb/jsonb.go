@@ -87,6 +87,8 @@ var (
 	ErrInvalidJSONPath = errors.New("invalid JSON path")
 )
 
+var errTruncatedJSONB = fmt.Errorf("%w: %w", ErrInvalidJSONB, ErrBufferTooSmall)
+
 // Encode validates raw JSON, sorts object keys lexicographically, and produces
 // a binary JSONB representation.
 //
@@ -274,6 +276,10 @@ func (e *streamEncoder) encodeObject(depth int) error {
 			valStart: valStart,
 			valEnd:   len(e.buf) - base,
 		})
+		numPairs := len(e.pairs) - pairBase
+		if numPairs > MaxVarLength/16 || 9+numPairs*16+(len(e.buf)-base) > MaxVarLength {
+			return ErrVarLengthTooLarge
+		}
 	}
 	if _, err := e.dec.ReadToken(); err != nil { // consume '}'
 		return ErrInvalidJSON
@@ -346,6 +352,10 @@ func (e *streamEncoder) encodeArray(depth int) error {
 			return err
 		}
 		e.elems = append(e.elems, elemRef{start: start - base, end: len(e.buf) - base})
+		elemCount := len(e.elems) - elemBase
+		if elemCount > MaxVarLength/8 || 9+elemCount*8+(len(e.buf)-base) > MaxVarLength {
+			return ErrVarLengthTooLarge
+		}
 	}
 	if _, err := e.dec.ReadToken(); err != nil { // consume ']'
 		return ErrInvalidJSON
@@ -383,8 +393,8 @@ func (e *streamEncoder) encodeArray(depth int) error {
 // Get looks up a key in a JSONB object using O(log K) binary search on the sorted key directory.
 // Returns a zero-copy slice of the child JSONB value, or an error.
 func Get(bin []byte, targetKey string) ([]byte, error) {
-	if len(bin) < 9 {
-		return nil, ErrBufferTooSmall
+	if len(bin) == 0 {
+		return nil, errTruncatedJSONB
 	}
 	if Type(bin[0]) != TypeObject {
 		return nil, ErrNotAnObject
@@ -666,7 +676,7 @@ func DecodeScalar(bin []byte) (any, error) {
 		return false, nil
 	case TypeInt64:
 		if len(bin) < 9 {
-			return nil, ErrBufferTooSmall
+			return nil, errTruncatedJSONB
 		}
 		if len(bin) != 9 {
 			return nil, ErrInvalidJSONB
@@ -674,7 +684,7 @@ func DecodeScalar(bin []byte) (any, error) {
 		return int64(binary.LittleEndian.Uint64(bin[1:9])), nil
 	case TypeNumber:
 		if len(bin) < 9 {
-			return nil, ErrBufferTooSmall
+			return nil, errTruncatedJSONB
 		}
 		if len(bin) != 9 {
 			return nil, ErrInvalidJSONB
@@ -700,8 +710,8 @@ func DecodeScalar(bin []byte) (any, error) {
 // GetIndex retrieves an element by index from a JSONB array in O(1) time.
 // Returns a zero-copy slice of the element, or an error.
 func GetIndex(bin []byte, index int) ([]byte, error) {
-	if len(bin) < 9 {
-		return nil, ErrBufferTooSmall
+	if len(bin) == 0 {
+		return nil, errTruncatedJSONB
 	}
 	if Type(bin[0]) != TypeArray {
 		return nil, ErrNotAnArray
@@ -730,8 +740,8 @@ func GetIndex(bin []byte, index int) ([]byte, error) {
 // AppendJSON appends canonical formatted JSON text for the binary JSONB
 // payload bin to dst and returns the extended buffer.
 func AppendJSON(dst, bin []byte) ([]byte, error) {
-	if len(bin) == 0 {
-		return dst, ErrBufferTooSmall
+	if err := ValidateRootO1(bin); err != nil {
+		return dst, err
 	}
 	base := len(dst)
 	dst = slices.Grow(dst, estimateJSONSize(bin))
@@ -776,7 +786,7 @@ func estimateJSONSize(bin []byte) int {
 	}
 	tag := Type(bin[0])
 	if len(bin) > 256 && (tag == TypeObject || tag == TypeArray) {
-		return len(bin)*3/4 + 64
+		return len(bin) - len(bin)/4 + 64
 	}
 	return len(bin) + 16
 }
@@ -787,7 +797,7 @@ func appendJSONB(dst, bin []byte, depth int) ([]byte, error) {
 		return nil, ErrInvalidJSONB
 	}
 	if len(bin) == 0 {
-		return nil, ErrBufferTooSmall
+		return nil, errTruncatedJSONB
 	}
 
 	tag := Type(bin[0])
@@ -812,7 +822,7 @@ func appendJSONB(dst, bin []byte, depth int) ([]byte, error) {
 
 	case TypeNumber:
 		if len(bin) < 9 {
-			return nil, ErrBufferTooSmall
+			return nil, errTruncatedJSONB
 		}
 		if len(bin) != 9 {
 			return nil, ErrInvalidJSONB
@@ -829,7 +839,7 @@ func appendJSONB(dst, bin []byte, depth int) ([]byte, error) {
 
 	case TypeInt64:
 		if len(bin) < 9 {
-			return nil, ErrBufferTooSmall
+			return nil, errTruncatedJSONB
 		}
 		if len(bin) != 9 {
 			return nil, ErrInvalidJSONB
@@ -955,7 +965,7 @@ func appendObject(dst, bin []byte, depth int) ([]byte, error) {
 // StringBytes validates and returns the UTF-8 payload slice of a TypeString JSONB value.
 func StringBytes(bin []byte) ([]byte, error) {
 	if len(bin) < 5 {
-		return nil, ErrBufferTooSmall
+		return nil, errTruncatedJSONB
 	}
 	if Type(bin[0]) != TypeString {
 		return nil, ErrInvalidJSONB
@@ -966,7 +976,7 @@ func StringBytes(bin []byte) ([]byte, error) {
 	}
 	need := 5 + int(strLen)
 	if len(bin) < need {
-		return nil, ErrBufferTooSmall
+		return nil, errTruncatedJSONB
 	}
 	if len(bin) != need {
 		return nil, ErrInvalidJSONB
@@ -1000,14 +1010,14 @@ func checkDisjointSpans(spans []byteSpan) bool {
 
 func containerHeader(bin []byte, entryBytes int) (count, payloadStart int, err error) {
 	if len(bin) < 9 {
-		return 0, 0, ErrBufferTooSmall
+		return 0, 0, errTruncatedJSONB
 	}
 	totalLen := binary.LittleEndian.Uint32(bin[1:5])
 	if totalLen > MaxVarLength {
 		return 0, 0, ErrVarLengthTooLarge
 	}
 	if len(bin) < int(totalLen) {
-		return 0, 0, ErrBufferTooSmall
+		return 0, 0, errTruncatedJSONB
 	}
 	if totalLen < 9 || len(bin) != int(totalLen) {
 		return 0, 0, ErrInvalidJSONB
@@ -1023,7 +1033,7 @@ func containerHeader(bin []byte, entryBytes int) (count, payloadStart int, err e
 // budget, and span disjointness (zero-alloc when entries are stored in order).
 func ValidateArrayDir(bin []byte) (int, error) {
 	if len(bin) == 0 {
-		return 0, ErrBufferTooSmall
+		return 0, errTruncatedJSONB
 	}
 	if Type(bin[0]) != TypeArray {
 		return 0, ErrInvalidJSONB
@@ -1075,7 +1085,7 @@ func ValidateArrayDir(bin []byte) (int, error) {
 // (zero-alloc when entries are stored in order).
 func ValidateObjectDir(bin []byte) (int, error) {
 	if len(bin) == 0 {
-		return 0, ErrBufferTooSmall
+		return 0, errTruncatedJSONB
 	}
 	if Type(bin[0]) != TypeObject {
 		return 0, ErrInvalidJSONB
@@ -1172,7 +1182,7 @@ func validateDepth(bin []byte, depth int) error {
 		return fmt.Errorf("%w: container depth exceeds %d", ErrInvalidJSONB, MaxDepth)
 	}
 	if len(bin) == 0 {
-		return ErrBufferTooSmall
+		return errTruncatedJSONB
 	}
 	switch Type(bin[0]) {
 	case TypeNull, TypeTrue, TypeFalse:
@@ -1182,7 +1192,7 @@ func validateDepth(bin []byte, depth int) error {
 		return nil
 	case TypeInt64:
 		if len(bin) < 9 {
-			return ErrBufferTooSmall
+			return errTruncatedJSONB
 		}
 		if len(bin) != 9 {
 			return ErrInvalidJSONB
@@ -1190,7 +1200,7 @@ func validateDepth(bin []byte, depth int) error {
 		return nil
 	case TypeNumber:
 		if len(bin) < 9 {
-			return ErrBufferTooSmall
+			return errTruncatedJSONB
 		}
 		if len(bin) != 9 {
 			return ErrInvalidJSONB
@@ -1234,7 +1244,7 @@ func validateDepth(bin []byte, depth int) error {
 // ValidateRootO1 performs O(1) root-header framing validation across all 8 tags.
 func ValidateRootO1(bin []byte) error {
 	if len(bin) == 0 {
-		return ErrBufferTooSmall
+		return errTruncatedJSONB
 	}
 	switch Type(bin[0]) {
 	case TypeNull, TypeTrue, TypeFalse:
@@ -1244,7 +1254,7 @@ func ValidateRootO1(bin []byte) error {
 		return nil
 	case TypeInt64:
 		if len(bin) < 9 {
-			return ErrBufferTooSmall
+			return errTruncatedJSONB
 		}
 		if len(bin) != 9 {
 			return ErrInvalidJSONB
@@ -1252,7 +1262,7 @@ func ValidateRootO1(bin []byte) error {
 		return nil
 	case TypeNumber:
 		if len(bin) < 9 {
-			return ErrBufferTooSmall
+			return errTruncatedJSONB
 		}
 		if len(bin) != 9 {
 			return ErrInvalidJSONB
@@ -1264,7 +1274,7 @@ func ValidateRootO1(bin []byte) error {
 		return nil
 	case TypeString:
 		if len(bin) < 5 {
-			return ErrBufferTooSmall
+			return errTruncatedJSONB
 		}
 		strLen := binary.LittleEndian.Uint32(bin[1:5])
 		if strLen > MaxVarLength {
@@ -1272,7 +1282,7 @@ func ValidateRootO1(bin []byte) error {
 		}
 		need := 5 + int(strLen)
 		if len(bin) < need {
-			return ErrBufferTooSmall
+			return errTruncatedJSONB
 		}
 		if len(bin) != need {
 			return ErrInvalidJSONB

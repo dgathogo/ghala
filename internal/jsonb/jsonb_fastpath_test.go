@@ -14,9 +14,12 @@ import (
 func TestJSONB_CompilePathAndGetCompiledPath(t *testing.T) {
 	doc := []byte(`{
 		"kind": "alpha",
+		"short": "ab",
+		"empty": "",
 		"count": 42,
 		"ratio": 1.25,
 		"flag": true,
+		"flagf": false,
 		"nil": null,
 		"meta": {"tags": ["x", "y"]},
 		"matrix": [[10, 20], [30, 40]]
@@ -39,6 +42,14 @@ func TestJSONB_CompilePathAndGetCompiledPath(t *testing.T) {
 		"$.missing",
 		"$.items[99].val",
 		"$.kind.nested",
+		"$.short.x",
+		"$.short[0]",
+		"$.empty.x",
+		"$.empty[0]",
+		"$.flag.nested",
+		"$.flag[0]",
+		"$.flagf.nested",
+		"$.flagf[0]",
 		"$.meta[0]",
 		"$.nil.x",
 		"$.nil[0]",
@@ -95,14 +106,29 @@ func TestJSONB_CompilePathAndGetCompiledPath(t *testing.T) {
 		t.Fatalf("GetCompiledPath(zero) = %v, want ErrInvalidJSONPath", err)
 	}
 
-	// Corrupt payloads preserve error parity.
+	// Short valid non-container scalars (< 9 bytes) must return ErrNotAnObject/ErrNotAnArray.
+	for _, rawScalar := range []string{`null`, `true`, `false`, `""`, `"ab"`} {
+		sb, err := Encode([]byte(rawScalar))
+		if err != nil {
+			t.Fatalf("Encode(%s): %v", rawScalar, err)
+		}
+		if _, err := Get(sb, "x"); !errors.Is(err, ErrNotAnObject) {
+			t.Fatalf("Get(%s) = %v, want ErrNotAnObject", rawScalar, err)
+		}
+		if _, err := GetIndex(sb, 0); !errors.Is(err, ErrNotAnArray) {
+			t.Fatalf("GetIndex(%s) = %v, want ErrNotAnArray", rawScalar, err)
+		}
+	}
+
+	// Corrupt payloads preserve error parity (both ErrBufferTooSmall and ErrInvalidJSONB).
 	cpNested, err := CompilePath("$.meta.tags[0]")
 	if err != nil {
 		t.Fatal(err)
 	}
 	truncated := slices.Clone(bin[:5])
-	if _, err := GetCompiledPath(truncated, cpNested); !errors.Is(err, ErrBufferTooSmall) {
-		t.Fatalf("truncated GetCompiledPath = %v, want ErrBufferTooSmall", err)
+	if _, err := GetCompiledPath(truncated, cpNested); !errors.Is(err, ErrBufferTooSmall) ||
+		!errors.Is(err, ErrInvalidJSONB) {
+		t.Fatalf("truncated GetCompiledPath = %v, want ErrInvalidJSONB + ErrBufferTooSmall", err)
 	}
 
 	// Zero allocations on compiled traversal.
