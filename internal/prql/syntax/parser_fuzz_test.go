@@ -175,6 +175,7 @@ func FuzzParseDDL(f *testing.F) {
 		"create index idx users { x }",
 		"create text index idx_name on users { name }",
 		"create table child { id = int primary_key, uid = int references users(id) on delete cascade }",
+		"create table checked { id = int primary_key, age = int check (age >= 0) check (age <= 150) }",
 		"drop index idx_user_zip",
 		"create table t { col = " + strings.Repeat("n", 100) + " }",
 	}

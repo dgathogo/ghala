@@ -337,7 +337,7 @@ func TestRenameColumnInExprASTSafe(t *testing.T) {
 		{"excluded_qualified", "excluded.oldcol > oldcol", "oldcol", "newcol", "excluded.newcol > newcol"},
 		{"fstring_interp", `f"v={oldcol}"`, "oldcol", "newcol", `f"v={newcol}"`},
 		{"fstring_trailing_comment", `f"v={oldcol}" # {oldcol}`, "oldcol", "newcol", `f"v={newcol}" # {oldcol}`},
-		{"fstring_keyword_ident", `f"v={oldcol}"`, "oldcol", "create", `f"v={create}"`},
+		{"fstring_keyword_ident", `f"v={oldcol}"`, "oldcol", "create", "f\"v={`create`}\""},
 		{"fstring_nonplain_ident", `f"v={oldcol}"`, "oldcol", "first name", "f\"v={`first name`}\""},
 		{"fstring_complex_expr", `f"v={oldcol + 1}"`, "oldcol", "newcol", `f"v={newcol + 1}"`},
 		{"fstring_complex_quoted_target", `f"v={oldcol + 1}"`, "oldcol", "first name", "f\"v={`first name` + 1}\""},

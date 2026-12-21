@@ -1,6 +1,7 @@
 package syntax
 
 import (
+	"strings"
 	"testing"
 
 	"ghala.dev/internal/prql/token"
@@ -67,6 +68,9 @@ func TestParseColumnCheckErrors(t *testing.T) {
 		`create table t { age = int check }`,
 		`create table t { age = int check age >= 0 }`,
 		`create table t { age = int check (age >= ) }`,
+		`create table t { age = int default 1 default 2 }`,
+		`create table t { pid = int references p1(id) references p2(id) }`,
+		`create table t { age = int ` + strings.Repeat("check (1) ", MaxASTDepth+1) + `}`,
 	} {
 		if _, err := ParseDDL(input); err == nil {
 			t.Errorf("parse %q succeeded, want error", input)

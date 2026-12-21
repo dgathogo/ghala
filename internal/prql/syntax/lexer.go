@@ -55,11 +55,14 @@ type Lexer struct {
 	pos          int  // current byte offset in input
 	readPos      int  // reading position in input (after current rune)
 	ch           rune // current rune under inspection
+	eof          bool // true only when readPos has passed end of input
 	line         int  // current 1-based line
 	col          int  // current 1-based column
 	bracketDepth int  // nesting depth of [] and {} (suppresses newlines)
 	spaceBefore  bool // inline whitespace was skipped before the current token
 	tooLarge     bool // input exceeds limit; every NextToken errors
+	contEnd      int  // memoized end offset of last lineContinues scan
+	contResult   bool // memoized result of last lineContinues scan
 }
 
 // NewLexer initializes a Lexer enforcing the default MaxQueryBytes limit.
@@ -97,12 +100,14 @@ func (l *Lexer) readRune() {
 	if l.readPos >= len(l.input) {
 		l.pos = l.readPos
 		l.ch = 0
+		l.eof = true
 		return
 	}
 	r, width := utf8.DecodeRuneInString(l.input[l.readPos:])
 	l.pos = l.readPos
 	l.readPos += width
 	l.ch = r
+	l.eof = false
 	if r == '\n' {
 		l.line++
 		l.col = 0
@@ -202,7 +207,7 @@ func (l *Lexer) nextToken() (token.Token, error) {
 
 	startPos := l.currentPos()
 
-	if l.ch == 0 {
+	if l.eof {
 		return token.Token{Type: token.TokenEOF, Literal: "", Pos: startPos}, nil
 	}
 
@@ -416,10 +421,10 @@ func (l *Lexer) nextToken() (token.Token, error) {
 		// lowercasing, no escapes), matching PRQL.
 		l.readRune() // consume opening backtick
 		identStart := l.pos
-		for l.ch != '`' && l.ch != 0 {
+		for l.ch != '`' && !l.eof {
 			l.readRune()
 		}
-		if l.ch == 0 {
+		if l.eof {
 			return token.Token{
 				Type:    token.TokenIllegal,
 				Literal: "",
@@ -516,7 +521,7 @@ func (l *Lexer) skipWhitespace() {
 
 func (l *Lexer) skipComment() {
 	// Skip until end of line or EOF
-	for l.ch != '\n' && l.ch != 0 {
+	for l.ch != '\n' && !l.eof {
 		l.readRune()
 	}
 }
@@ -525,7 +530,11 @@ func (l *Lexer) skipComment() {
 // wrap, meaning the current newline is not a logical separator. It skips
 // whitespace, blank lines, and comments while looking ahead.
 func (l *Lexer) lineContinues() bool {
+	if l.readPos < l.contEnd {
+		return l.contResult
+	}
 	i := l.readPos // position just after the current '\n'
+	res := false
 	for i < len(l.input) {
 		r, w := utf8.DecodeRuneInString(l.input[i:])
 		switch r {
@@ -540,11 +549,18 @@ func (l *Lexer) lineContinues() bool {
 				i += cw
 			}
 		case '\\':
-			return true
+			res = true
+			l.contEnd = i
+			l.contResult = res
+			return res
 		default:
-			return false
+			l.contEnd = i
+			l.contResult = res
+			return res
 		}
 	}
+	l.contEnd = len(l.input)
+	l.contResult = false
 	return false
 }
 
@@ -566,7 +582,7 @@ func (l *Lexer) readString(quote rune, raw bool) (string, error) {
 
 	hasEscape := false
 	for {
-		if l.ch == 0 {
+		if l.eof {
 			return "", ErrUnterminatedString
 		}
 		// PRQL raw strings are single-line: a newline before the closing quote
@@ -574,20 +590,27 @@ func (l *Lexer) readString(quote rune, raw bool) (string, error) {
 		if raw && (l.ch == '\n' || l.ch == '\r') {
 			return "", ErrUnterminatedString
 		}
-		if l.ch == quote && l.countQuoteRun(quote) >= delim {
-			body := l.input[start:l.pos]
-			for range delim {
-				l.readRune() // consume the closing delimiter
+		if l.ch == quote {
+			run := l.countQuoteRun(quote)
+			if run >= delim {
+				body := l.input[start:l.pos]
+				for range delim {
+					l.readRune() // consume the closing delimiter
+				}
+				if raw || !hasEscape {
+					return body, nil
+				}
+				return decodeEscapes(body)
 			}
-			if raw || !hasEscape {
-				return body, nil
+			for range run {
+				l.readRune()
 			}
-			return decodeEscapes(body)
+			continue
 		}
 		if l.ch == '\\' && !raw {
 			hasEscape = true
 			l.readRune() // consume the backslash
-			if l.ch == 0 {
+			if l.eof {
 				return "", ErrUnterminatedString
 			}
 			l.readRune() // consume the escaped character
@@ -603,7 +626,7 @@ func (l *Lexer) readBlob(quote rune) (string, error) {
 	l.readRune() // consume opening quote
 	start := l.pos
 	for {
-		if l.ch == 0 {
+		if l.eof {
 			return "", ErrUnterminatedString
 		}
 		if l.ch == quote {
@@ -725,16 +748,25 @@ func (l *Lexer) readFString(quote rune) (string, error) {
 
 	var out strings.Builder
 	depth := 0
+	interpStartLen := 0
 	for {
-		if l.ch == 0 {
+		if l.eof {
 			return "", ErrUnterminatedString
 		}
 		if depth == 0 {
-			if l.ch == quote && l.countQuoteRun(quote) >= delim {
-				for range delim {
+			if l.ch == quote {
+				run := l.countQuoteRun(quote)
+				if run >= delim {
+					for range delim {
+						l.readRune()
+					}
+					return out.String(), nil
+				}
+				for range run {
+					out.WriteRune(quote)
 					l.readRune()
 				}
-				return out.String(), nil
+				continue
 			}
 			if l.ch == '\\' {
 				dec, err := l.writeDecodedOuterEscape(&out)
@@ -754,6 +786,7 @@ func (l *Lexer) readFString(quote rune) (string, error) {
 					out.WriteByte('{')
 					l.readRune()
 				} else {
+					interpStartLen = out.Len()
 					depth = 1
 				}
 				continue
@@ -783,7 +816,7 @@ func (l *Lexer) readFString(quote rune) (string, error) {
 			out.WriteByte('}')
 			l.readRune()
 		case '#':
-			for l.ch != 0 && l.ch != '\n' {
+			for !l.eof && l.ch != '\n' {
 				out.WriteRune(l.ch)
 				l.readRune()
 			}
@@ -791,11 +824,11 @@ func (l *Lexer) readFString(quote rune) (string, error) {
 			out.WriteByte('`')
 			l.readRune()
 			identStart := l.pos
-			for l.ch != 0 && l.ch != '`' {
+			for !l.eof && l.ch != '`' {
 				out.WriteRune(l.ch)
 				l.readRune()
 			}
-			if l.ch == 0 {
+			if l.eof {
 				return "", ErrUnterminatedQuotedIdent
 			}
 			if l.pos == identStart {
@@ -812,12 +845,47 @@ func (l *Lexer) readFString(quote rune) (string, error) {
 				return "", err
 			}
 		case '\\':
-			dec, err := l.writeDecodedOuterEscape(&out)
+			dec, nextIdx, err := DecodeEscape(l.input, l.pos)
 			if err != nil {
 				return "", err
 			}
-			if dec == `"` || dec == `'` {
-				if err := l.scanOuterEscapedNested(&out, quote, rune(dec[0])); err != nil {
+			for l.pos < nextIdx && !l.eof {
+				l.readRune()
+			}
+			if depth == 1 && out.Len() == interpStartLen && dec == "{" {
+				// Prevent "{{" from being misread as an escaped literal '{' by parseFStringParts.
+				out.WriteByte(' ')
+			}
+			out.WriteString(dec)
+			switch dec {
+			case "{":
+				depth++
+			case "}":
+				depth--
+			case "#":
+				for !l.eof && l.ch != '\n' {
+					out.WriteRune(l.ch)
+					l.readRune()
+				}
+			case "`":
+				identStart := l.pos
+				for !l.eof && l.ch != '`' {
+					out.WriteRune(l.ch)
+					l.readRune()
+				}
+				if l.eof {
+					return "", ErrUnterminatedQuotedIdent
+				}
+				if l.pos == identStart {
+					return "", ErrEmptyIdent
+				}
+				if l.pos-identStart > MaxIdentBytes {
+					return "", ErrIdentTooLong
+				}
+				out.WriteByte('`')
+				l.readRune()
+			case `"`, `'`:
+				if err := l.scanOuterEscapedNested(&out, quote, delim, rune(dec[0])); err != nil {
 					return "", err
 				}
 			}
@@ -844,7 +912,7 @@ func (l *Lexer) writeDecodedOuterEscape(out *strings.Builder) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for l.pos < nextIdx && l.ch != 0 {
+	for l.pos < nextIdx && !l.eof {
 		l.readRune()
 	}
 	out.WriteString(dec)
@@ -861,23 +929,31 @@ func (l *Lexer) copyNestedStringVerbatim(out *strings.Builder, q rune, raw bool)
 		l.readRune()
 	}
 	for {
-		if l.ch == 0 {
+		if l.eof {
 			return ErrUnterminatedString
 		}
 		if raw && (l.ch == '\n' || l.ch == '\r') {
 			return ErrUnterminatedString
 		}
-		if l.ch == q && l.countQuoteRun(q) >= nDelim {
-			for range nDelim {
+		if l.ch == q {
+			run := l.countQuoteRun(q)
+			if run >= nDelim {
+				for range nDelim {
+					out.WriteRune(q)
+					l.readRune()
+				}
+				return nil
+			}
+			for range run {
 				out.WriteRune(q)
 				l.readRune()
 			}
-			return nil
+			continue
 		}
 		if !raw && l.ch == '\\' {
 			out.WriteByte('\\')
 			l.readRune()
-			if l.ch == 0 {
+			if l.eof {
 				return ErrUnterminatedString
 			}
 			out.WriteRune(l.ch)
@@ -889,9 +965,9 @@ func (l *Lexer) copyNestedStringVerbatim(out *strings.Builder, q rune, raw bool)
 	}
 }
 
-func (l *Lexer) scanOuterEscapedNested(out *strings.Builder, outerQ, nestedQ rune) error {
+func (l *Lexer) scanOuterEscapedNested(out *strings.Builder, outerQ rune, outerDelim int, nestedQ rune) error {
 	innerEsc := false
-	for l.ch != 0 {
+	for !l.eof {
 		if l.ch == '\\' {
 			dec, err := l.writeDecodedOuterEscape(out)
 			if err != nil {
@@ -904,7 +980,16 @@ func (l *Lexer) scanOuterEscapedNested(out *strings.Builder, outerQ, nestedQ run
 			continue
 		}
 		if l.ch == outerQ {
-			return ErrUnterminatedString
+			run := l.countQuoteRun(outerQ)
+			if run >= outerDelim {
+				return ErrUnterminatedString
+			}
+			for range run {
+				out.WriteRune(outerQ)
+				l.readRune()
+			}
+			innerEsc = false
+			continue
 		}
 		out.WriteRune(l.ch)
 		l.readRune()
@@ -1034,6 +1119,7 @@ func TokenizeIntoWithLimit(dst []token.Token, input string, maxBytes int) ([]tok
 	for {
 		tok, err := l.NextToken()
 		if err != nil {
+			clear(dst)
 			return nil, err
 		}
 		if tok.Type == token.TokenEOF {

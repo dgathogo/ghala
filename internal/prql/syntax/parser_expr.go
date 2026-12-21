@@ -33,6 +33,9 @@ const (
 	// MaxASTDepth is the maximum expression, parenthesized group, and type
 	// nesting depth permitted by the parser.
 	MaxASTDepth = 128
+
+	maxFStringDepth     = 16
+	maxTotalInterpBytes = 2 * MaxQueryBytes
 )
 
 // Parser parses PRQL tokens into AST nodes.
@@ -41,6 +44,8 @@ type Parser struct {
 	pos          int
 	depth        int
 	parenDepth   int
+	fstringDepth int
+	interpBytes  *int
 	maxDepth     int
 	source       string         // original input, for capturing source spans
 	params       map[string]int // named parameter -> positional index
@@ -1003,7 +1008,7 @@ func (p *Parser) parseFStringParts(body string, pos token.Pos, kind string) ([]F
 			}
 			flush()
 			if IsPlainInterpIdent(inner) {
-				parts = append(parts, FStringPart{Expr: &IdentExpr{Name: inner, Position: pos}})
+				parts = append(parts, FStringPart{Expr: &IdentExpr{Name: strings.ToLower(inner), Position: pos}})
 			} else {
 				expr, err := p.parseInterpolatedExpr(inner, pos)
 				if err != nil {
@@ -1032,6 +1037,17 @@ func (p *Parser) parseInterpolatedExpr(inner string, pos token.Pos) (Expr, error
 	if p.depth+1 > p.maxASTDepth() {
 		return nil, &ParseError{Pos: pos, Msg: "maximum expression nesting depth exceeded"}
 	}
+	if p.fstringDepth+1 > maxFStringDepth {
+		return nil, &ParseError{Pos: pos, Msg: "maximum f-string nesting depth exceeded"}
+	}
+	if p.interpBytes == nil {
+		var n int
+		p.interpBytes = &n
+	}
+	if *p.interpBytes+len(inner) > maxTotalInterpBytes {
+		return nil, &ParseError{Pos: pos, Msg: "maximum cumulative f-string interpolation size exceeded"}
+	}
+	*p.interpBytes += len(inner)
 	tokens, bufp, err := acquireTokens(inner)
 	if err != nil {
 		return nil, err
@@ -1044,6 +1060,8 @@ func (p *Parser) parseInterpolatedExpr(inner string, pos token.Pos) (Expr, error
 		tokens:       tokens,
 		depth:        p.depth,
 		parenDepth:   1,
+		fstringDepth: p.fstringDepth + 1,
+		interpBytes:  p.interpBytes,
 		maxDepth:     p.maxASTDepth(),
 		source:       inner,
 		params:       p.params,
@@ -1150,6 +1168,8 @@ func SkipQuotedString(s string, start int, q byte, raw bool) (int, bool) {
 			if run == delim {
 				return i + delim, true
 			}
+			i += run
+			continue
 		}
 		if !raw && c == '\\' {
 			i++
@@ -1169,8 +1189,14 @@ func SkipQuotedString(s string, start int, q byte, raw bool) (int, bool) {
 // IsPlainInterpIdent reports whether s is a bare non-keyword identifier
 // eligible for plain column/identifier handling inside f-string interpolation.
 func IsPlainInterpIdent(s string) bool {
-	switch strings.ToLower(s) {
-	case "", "true", "false", "null", "this", "that":
+	if len(s) == 0 || len(s) > MaxIdentBytes {
+		return false
+	}
+	lower := strings.ToLower(s)
+	if len(lower) > MaxIdentBytes {
+		return false
+	}
+	if token.LookupKeyword(lower) != token.TokenIdentifier {
 		return false
 	}
 	for i, r := range s {

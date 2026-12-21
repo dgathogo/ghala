@@ -1,6 +1,7 @@
 package syntax
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -266,4 +267,90 @@ func TestV1ParserEdgeCases(t *testing.T) {
 
 	// Ensure token import is used even if above uses only ast.
 	_ = token.TokenEOF
+}
+
+func TestFStringInterpValidationDepthAndTokenPoolClearing(t *testing.T) {
+	t.Run("plain_interp_lowercases_ident", func(t *testing.T) {
+		toks, err := TokenizeAll(`f"{UserName}"`)
+		if err != nil {
+			t.Fatalf("TokenizeAll: %v", err)
+		}
+		expr, err := NewParser(toks).ParseExpression(token.PrecLowest)
+		if err != nil {
+			t.Fatalf("ParseExpression: %v", err)
+		}
+		fs := expr.(*FStringExpr)
+		id, ok := fs.Parts[0].Expr.(*IdentExpr)
+		if !ok || id.Name != "username" {
+			t.Fatalf("f-string IdentExpr = %+v, want lowercase 'username'", fs.Parts[0].Expr)
+		}
+	})
+
+	t.Run("plain_interp_rejects_oversized_and_keywords", func(t *testing.T) {
+		over := strings.Repeat("a", MaxIdentBytes+1)
+		if IsPlainInterpIdent(over) {
+			t.Fatalf("IsPlainInterpIdent(%d bytes) = true, want false", len(over))
+		}
+		if _, err := ParsePipeline(`from t | derive { x = f"{` + over + `}" }`); !errors.Is(err, ErrIdentTooLong) {
+			t.Fatalf("oversized f-string ident err = %v, want ErrIdentTooLong", err)
+		}
+		for _, kw := range []string{"case", "delete", "let", "func", "create", "update", "begin"} {
+			if IsPlainInterpIdent(kw) {
+				t.Errorf("IsPlainInterpIdent(%q) = true, want false", kw)
+			}
+		}
+		if _, err := ParsePipeline(`from t | derive { x = f"{case}" }`); err == nil {
+			t.Fatalf("expected error for bare keyword inside f-string interpolation")
+		}
+	})
+
+	t.Run("nested_fstring_depth_bounded", func(t *testing.T) {
+		// Build 20 levels of descending odd-quote nested f-strings (outermost=41, innermost=3).
+		var prefix, suffix strings.Builder
+		for lvl := range 20 {
+			prefix.WriteString("f" + strings.Repeat(`"`, 41-2*lvl) + "{")
+			suffix.WriteString("}" + strings.Repeat(`"`, 3+2*lvl))
+		}
+		query := "from t | derive { x = " + prefix.String() + "1" + suffix.String() + " }"
+		_, err := ParsePipeline(query)
+		if err == nil || !strings.Contains(err.Error(), "nesting depth") {
+			t.Fatalf("expected f-string nesting depth error, got %v", err)
+		}
+	})
+
+	t.Run("release_tokens_and_tokenize_error_clear_slots", func(t *testing.T) {
+		secret := "super_secret_token_literal"
+		toks, bufp, err := acquireTokens(`from t | filter x == "` + secret + `"`)
+		if err != nil {
+			t.Fatalf("acquireTokens: %v", err)
+		}
+		n := len(toks)
+		if n == 0 {
+			t.Fatalf("expected tokens")
+		}
+		releaseTokens(bufp)
+		full := (*bufp)[:cap(*bufp)]
+		if len(*bufp) != 0 {
+			t.Fatalf("len(*bufp) after releaseTokens = %d, want 0", len(*bufp))
+		}
+		for i := range n {
+			if full[i].Literal != "" {
+				t.Fatalf("slot %d still retains literal %q after releaseTokens", i, full[i].Literal)
+			}
+		}
+
+		// Lex error must also clear partial tokens written into a reused caller dst buffer.
+		badInput := `from t "` + secret
+		hint := len(badInput)/4 + 14
+		dst := make([]token.Token, 0, hint)
+		if _, err := TokenizeIntoWithLimit(dst, badInput, MaxQueryBytes); err == nil {
+			t.Fatalf("expected lex error for unterminated string")
+		}
+		fullDst := dst[:cap(dst)]
+		for i := range fullDst {
+			if fullDst[i].Literal != "" {
+				t.Fatalf("dst[%d] retains literal %q after lex error", i, fullDst[i].Literal)
+			}
+		}
+	})
 }

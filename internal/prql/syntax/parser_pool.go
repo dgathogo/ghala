@@ -22,6 +22,9 @@ func releaseTokens(bufp *[]token.Token) {
 	if bufp == nil || cap(*bufp) > maxPooledTokens {
 		return
 	}
+	s := *bufp
+	clear(s)
+	*bufp = s[:0]
 	tokenBufPool.Put(bufp)
 }
 

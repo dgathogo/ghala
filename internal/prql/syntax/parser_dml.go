@@ -84,13 +84,8 @@ func ParseStatementsWithLimit(input string, maxBytes int) ([]Statement, error) {
 			break
 		}
 		if !pendingExplain && p.explainPrefixedDecl() {
-			explainPos = p.advance().Pos // consume 'explain'
-			pendingExplain = true
-			pendingAnalyze = false
-			if p.cur().Type == token.TokenIdentifier && p.cur().Literal == "analyze" {
-				p.advance()
-				pendingAnalyze = true
-			}
+			explainPos = p.cur().Pos
+			pendingExplain, pendingAnalyze = p.consumeExplain()
 			continue
 		}
 		stmt, err := p.ParseStatement()
@@ -101,6 +96,9 @@ func ParseStatementsWithLimit(input string, maxBytes int) ([]Statement, error) {
 			switch s := stmt.(type) {
 			case *LetStmt:
 			case *PipelineStmt:
+				if s.Explain {
+					return nil, &ParseError{Pos: explainPos, Msg: "duplicate explain modifier"}
+				}
 				s.Explain = true
 				s.Analyze = pendingAnalyze
 				pendingExplain = false

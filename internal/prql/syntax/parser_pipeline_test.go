@@ -715,3 +715,10 @@ func TestDeclarationKeywordsParse(t *testing.T) {
 		}
 	}
 }
+
+func TestDuplicateExplainRejectedAfterExplainLet(t *testing.T) {
+	input := "explain let a = (from users)\nexplain analyze from a"
+	if _, err := ParseStatements(input); err == nil {
+		t.Fatalf("ParseStatements(%q) succeeded, want error for duplicate explain", input)
+	}
+}

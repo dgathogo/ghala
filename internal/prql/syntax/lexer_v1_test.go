@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"ghala.dev/internal/prql/token"
 )
@@ -134,4 +135,111 @@ func TestV1TokenizeCapWithLargeLimit(t *testing.T) {
 	if cap(toks) > maxHint {
 		t.Fatalf("cap(toks) = %d, want <= %d (preallocation should be capped)", cap(toks), maxHint)
 	}
+}
+
+func TestLexerNULLinearScansAndFStringEscapes(t *testing.T) {
+	t.Run("raw_nul_does_not_truncate_stream", func(t *testing.T) {
+		// Inside '#' comment, raw NUL must not terminate the stream early.
+		toks, err := TokenizeAll("from users # x\x00\nfilter id == 1")
+		if err != nil {
+			t.Fatalf("TokenizeAll comment NUL err = %v", err)
+		}
+		foundFilter := false
+		for _, tok := range toks {
+			if tok.Literal == "filter" {
+				foundFilter = true
+			}
+		}
+		if !foundFilter {
+			t.Fatalf("raw NUL in comment truncated tokens: %+v", toks)
+		}
+
+		// At top level, raw NUL must emit TokenIllegal (not TokenEOF).
+		lex := NewLexer("\x00x")
+		tok, err := lex.NextToken()
+		if err != nil {
+			t.Fatalf("top-level NUL NextToken err = %v", err)
+		}
+		if tok.Type != token.TokenIllegal {
+			t.Fatalf("top-level NUL tok.Type = %v, want TokenIllegal", tok.Type)
+		}
+
+		// Inside regular string and f-string, raw NUL must not return ErrUnterminatedString.
+		for _, s := range []string{"\"a\x00b\"", "f\"a\x00b\""} {
+			got, err := TokenizeAll(s)
+			if err != nil {
+				t.Fatalf("TokenizeAll(%q) err = %v, want nil", s, err)
+			}
+			if len(got) == 0 || got[0].Literal != "a\x00b" {
+				t.Fatalf("TokenizeAll(%q) = %+v, want literal a\\x00b", s, got)
+			}
+		}
+	})
+
+	t.Run("line_continues_linear_time", func(t *testing.T) {
+		input := strings.Repeat("\n#", 50_000)
+		start := time.Now()
+		if _, err := TokenizeAll(input); err != nil {
+			t.Fatalf("TokenizeAll alternating newline/# err = %v", err)
+		}
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("lineContinues took %v on 100 KB input (quadratic scan)", elapsed)
+		}
+	})
+
+	t.Run("multi_quote_run_linear_time", func(t *testing.T) {
+		const n = 20_000
+		payload := strings.Repeat(`"`, n+1) + "x" + strings.Repeat(`"`, n)
+		for _, tc := range []struct {
+			name  string
+			input string
+		}{
+			{"string", payload},
+			{"fstring", "f" + payload},
+		} {
+			start := time.Now()
+			_, _ = TokenizeAll(tc.input)
+			if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+				t.Fatalf("%s multi-quote scan took %v (quadratic scan)", tc.name, elapsed)
+			}
+		}
+
+		start := time.Now()
+		_, _ = SkipQuotedString(payload, 0, '"', false)
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("SkipQuotedString multi-quote scan took %v (quadratic scan)", elapsed)
+		}
+	})
+
+	t.Run("fstring_outer_escapes_and_triple_quote_nested", func(t *testing.T) {
+		// Unbalanced escaped '{' inside interpolation must fail closed.
+		if _, err := ParsePipeline(`from t | derive { s = f"{\x7b a = 1 }" }`); err == nil {
+			t.Fatalf("expected parse error for unclosed escaped brace inside f-string interpolation")
+		}
+		// Balanced escaped '{' inside interpolation must parse as an Expr (not literal "{ a = 1 }").
+		toksEq, err := TokenizeAll(`f"{\x7b a = 1 }}"`)
+		if err != nil {
+			t.Fatalf("TokenizeAll balanced escaped brace: %v", err)
+		}
+		exprEq, err := NewParser(toksEq).ParseExpression(token.PrecLowest)
+		if err != nil {
+			t.Fatalf("ParseExpression balanced escaped brace: %v", err)
+		}
+		fsEq, ok := exprEq.(*FStringExpr)
+		if !ok || len(fsEq.Parts) != 1 || fsEq.Parts[0].Expr == nil {
+			t.Fatalf("balanced escaped brace parsed as %+v, want single Expr part", exprEq)
+		}
+		// Escaped '#' comment inside interpolation must not close early at quoted '}'.
+		if _, err := TokenizeAll("f\"{\\x23 \\\"}\n1}\""); err != nil {
+			t.Fatalf("TokenizeAll escaped # comment in f-string = %v, want nil", err)
+		}
+		// Triple-quoted f-string with outer-escaped single-quoted string containing a single '"'.
+		toks, err := TokenizeAll(`f"""{\'a"b\'}"""`)
+		if err != nil {
+			t.Fatalf("TokenizeAll triple-quoted f-string with nested single quote = %v, want nil", err)
+		}
+		if len(toks) == 0 || toks[0].Type != token.TokenFString {
+			t.Fatalf("unexpected tokens: %+v", toks)
+		}
+	})
 }

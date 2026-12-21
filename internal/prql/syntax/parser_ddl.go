@@ -704,11 +704,14 @@ func (p *Parser) parseColumnDef() (ColumnDef, error) {
 
 	// Parse optional column attributes: primary_key, not_null, unique,
 	// autoincrement, default, references, check.
+	var checkTexts []string
+	maxChecks := p.maxASTDepth()
+attrLoop:
 	for isIdentLike(p.cur()) && p.cur().Type != token.TokenQuotedIdent {
 		// Stop before the next newline-separated column or table primary_key.
 		if p.peek().Type == token.TokenAssign ||
 			(p.cur().Literal == "primary_key" && p.peek().Type == token.TokenLBrace) {
-			return col, nil
+			break attrLoop
 		}
 		switch p.cur().Literal {
 		case "primary_key":
@@ -724,6 +727,12 @@ func (p *Parser) parseColumnDef() (ColumnDef, error) {
 			col.AutoIncrement = true
 			p.advance()
 		case "default":
+			if col.Default != nil {
+				return ColumnDef{}, &ParseError{
+					Pos: p.cur().Pos,
+					Msg: "duplicate default constraint on column " + col.Name,
+				}
+			}
 			p.advance() // consume 'default'
 			def, err := p.ParseExpression(token.PrecUnary)
 			if err != nil {
@@ -731,6 +740,12 @@ func (p *Parser) parseColumnDef() (ColumnDef, error) {
 			}
 			col.Default = def
 		case "references":
+			if col.References != nil {
+				return ColumnDef{}, &ParseError{
+					Pos: p.cur().Pos,
+					Msg: "duplicate references constraint on column " + col.Name,
+				}
+			}
 			p.advance() // consume 'references'
 			ref, err := p.parseForeignKeyRef()
 			if err != nil {
@@ -738,6 +753,12 @@ func (p *Parser) parseColumnDef() (ColumnDef, error) {
 			}
 			col.References = ref
 		case "check":
+			if len(checkTexts) >= maxChecks {
+				return ColumnDef{}, &ParseError{
+					Pos: p.cur().Pos,
+					Msg: fmt.Sprintf("too many check constraints on column %s (max %d)", col.Name, maxChecks),
+				}
+			}
 			p.advance() // consume 'check'
 			if p.cur().Type != token.TokenLParen {
 				return ColumnDef{}, &ParseError{
@@ -757,7 +778,6 @@ func (p *Parser) parseColumnDef() (ColumnDef, error) {
 			}
 			if col.Check == nil {
 				col.Check = expr
-				col.CheckText = text
 			} else {
 				col.Check = &BinaryExpr{
 					Left:     col.Check,
@@ -765,14 +785,35 @@ func (p *Parser) parseColumnDef() (ColumnDef, error) {
 					Op:       token.TokenAnd,
 					Position: openPos,
 				}
-				col.CheckText = "(" + col.CheckText + ") && (" + text + ")"
 			}
+			checkTexts = append(checkTexts, text)
 		default:
-			return col, nil
+			break attrLoop
 		}
 	}
+	col.CheckText = joinCheckTexts(checkTexts)
 
 	return col, nil
+}
+
+func joinCheckTexts(texts []string) string {
+	switch len(texts) {
+	case 0:
+		return ""
+	case 1:
+		return texts[0]
+	}
+	var b strings.Builder
+	for range len(texts) - 1 {
+		b.WriteByte('(')
+	}
+	b.WriteString(texts[0])
+	for _, t := range texts[1:] {
+		b.WriteString(") && (")
+		b.WriteString(t)
+		b.WriteByte(')')
+	}
+	return b.String()
 }
 
 // parseForeignKeyRef parses `references <table>(<col>) [on delete <action>]`.
