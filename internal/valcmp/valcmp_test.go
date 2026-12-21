@@ -6,6 +6,7 @@ import (
 	"math"
 	"testing"
 
+	"ghala.dev/internal/jsonb"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/valcmp"
 )
@@ -888,11 +889,21 @@ func TestCompareJSONB_HostileDAGAndMalformed(t *testing.T) {
 		badStrVals[0],
 		validStrArr,
 		valcmp.CompareOptions{},
-	); !errors.Is(err, record.ErrInvalidJSONB) {
-		t.Fatalf("Compare3VL(invalid utf8 string) = %v, want ErrInvalidJSONB", err)
+	); !errors.Is(err, record.ErrInvalidJSONB) ||
+		!errors.Is(err, record.ErrInvalidUTF8) ||
+		errors.Is(err, jsonb.ErrInvalidJSONB) {
+		t.Fatalf(
+			"Compare3VL(invalid utf8 string) = %v, want record.ErrInvalidJSONB+ErrInvalidUTF8 (no jsonb leak)",
+			err,
+		)
 	}
-	if _, err := valcmp.HashValue(1, badStrVals[0]); !errors.Is(err, record.ErrInvalidJSONB) {
-		t.Fatalf("HashValue(invalid utf8 string) = %v, want ErrInvalidJSONB", err)
+	if _, err := valcmp.HashValue(1, badStrVals[0]); !errors.Is(err, record.ErrInvalidJSONB) ||
+		!errors.Is(err, record.ErrInvalidUTF8) ||
+		errors.Is(err, jsonb.ErrInvalidJSONB) {
+		t.Fatalf(
+			"HashValue(invalid utf8 string) = %v, want record.ErrInvalidJSONB+ErrInvalidUTF8 (no jsonb leak)",
+			err,
+		)
 	}
 
 	badKeyObj := make([]byte, 9+16+2)
@@ -918,10 +929,20 @@ func TestCompareJSONB_HostileDAGAndMalformed(t *testing.T) {
 		badKeyVals[0],
 		validObj,
 		valcmp.CompareOptions{},
-	); !errors.Is(err, record.ErrInvalidJSONB) {
-		t.Fatalf("Compare3VL(invalid utf8 key) = %v, want ErrInvalidJSONB", err)
+	); !errors.Is(err, record.ErrInvalidJSONB) ||
+		!errors.Is(err, record.ErrInvalidUTF8) ||
+		errors.Is(err, jsonb.ErrInvalidJSONB) {
+		t.Fatalf(
+			"Compare3VL(invalid utf8 key) = %v, want record.ErrInvalidJSONB+ErrInvalidUTF8 (no jsonb leak)",
+			err,
+		)
 	}
-	if _, err := valcmp.HashValue(1, badKeyVals[0]); !errors.Is(err, record.ErrInvalidJSONB) {
-		t.Fatalf("HashValue(invalid utf8 key) = %v, want ErrInvalidJSONB", err)
+	if _, err := valcmp.HashValue(1, badKeyVals[0]); !errors.Is(err, record.ErrInvalidJSONB) ||
+		!errors.Is(err, record.ErrInvalidUTF8) ||
+		errors.Is(err, jsonb.ErrInvalidJSONB) {
+		t.Fatalf(
+			"HashValue(invalid utf8 key) = %v, want record.ErrInvalidJSONB+ErrInvalidUTF8 (no jsonb leak)",
+			err,
+		)
 	}
 }

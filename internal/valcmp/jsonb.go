@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 
@@ -15,7 +16,13 @@ func mapJSONBErr(err error) error {
 	if err == nil {
 		return nil
 	}
-	return fmt.Errorf("%w: %w", record.ErrInvalidJSONB, err)
+	if errors.Is(err, jsonb.ErrVarLengthTooLarge) {
+		return fmt.Errorf("%w: %s", record.ErrValueTooLarge, err.Error())
+	}
+	if errors.Is(err, jsonb.ErrInvalidUTF8) {
+		return fmt.Errorf("%w: %w: %s", record.ErrInvalidJSONB, record.ErrInvalidUTF8, err.Error())
+	}
+	return fmt.Errorf("%w: %s", record.ErrInvalidJSONB, err.Error())
 }
 
 func jsonbKindRank(tag jsonb.Type) (int, error) {
