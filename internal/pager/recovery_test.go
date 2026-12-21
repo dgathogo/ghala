@@ -672,3 +672,174 @@ func TestWALRecoveryDynamicCompatFlags(t *testing.T) {
 		return nil
 	})
 }
+
+type recordingWriteFS struct {
+	vfs.FS
+	target string
+	writes []struct {
+		off int64
+		n   int
+	}
+	truncs []int64
+}
+
+func (r *recordingWriteFS) Open(path string, opts vfs.OpenOptions) (vfs.File, error) {
+	f, err := r.FS.Open(path, opts)
+	if err != nil || path != r.target {
+		return f, err
+	}
+	return &recordingWriteFile{File: f, parent: r}, nil
+}
+
+type recordingWriteFile struct {
+	vfs.File
+	parent *recordingWriteFS
+}
+
+func (f *recordingWriteFile) WriteAt(p []byte, off int64) (int, error) {
+	f.parent.writes = append(f.parent.writes, struct {
+		off int64
+		n   int
+	}{off: off, n: len(p)})
+	return f.File.WriteAt(p, off)
+}
+
+func (f *recordingWriteFile) Truncate(size int64) error {
+	f.parent.truncs = append(f.parent.truncs, size)
+	return f.File.Truncate(size)
+}
+
+func TestWALRecoveryStaleGenSingleHalfAndTornEOFFuzzPenalty(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("stale_gen_reset_writes_single_alternate_half_before_truncate", func(t *testing.T) {
+		fs, _, _ := setupRawDBWithWAL(
+			t,
+			4096,
+			nil,
+			func(sb *page.Superblock, _ *page.Cipher, dbFile vfs.File) {
+				sb.Meta = page.SuperblockMeta{
+					MetaSeq:       2,
+					WALGeneration: 2,
+					TotalPages:    1,
+				}
+				var p0 page.Buffer
+				if err := sb.EncodeFull(&p0, nil); err != nil {
+					t.Fatalf("EncodeFull: %v", err)
+				}
+				if err := writeFullAt(dbFile, p0[:], 0); err != nil {
+					t.Fatalf("write page0: %v", err)
+				}
+			},
+			func(wf vfs.File, sb *page.Superblock, c *page.Cipher) {
+				var zeros [WALHeaderSize]byte
+				_, _ = wf.WriteAt(zeros[:], 0)
+				writeWALHeaderSlot(t, wf, page.WALHeaderSlot{DBSalt: sb.DBSalt, WALGeneration: 1, BaseCheckpointLSN: 0})
+				_, _ = appendWALPageFrame(t, wf, WALHeaderSize, sb, c, 1, 1, 1, 1, 99)
+			},
+		)
+
+		rfs := &recordingWriteFS{FS: fs, target: "rec.db-wal"}
+		p, err := Open(ctx, "rec.db", Options{FS: rfs})
+		if err != nil {
+			t.Fatalf("Open stale-gen WAL: %v", err)
+		}
+		_ = p.Close()
+
+		if len(rfs.writes) != 1 || rfs.writes[0].off != page.WALHeaderSlot1Off ||
+			rfs.writes[0].n != page.WALHeaderSlot1Off {
+			t.Fatalf("stale-gen WAL writes = %+v, want single 4096B write at offset 4096", rfs.writes)
+		}
+		if len(rfs.truncs) != 1 || rfs.truncs[0] != WALHeaderSize {
+			t.Fatalf("stale-gen WAL truncs = %+v, want [%d]", rfs.truncs, WALHeaderSize)
+		}
+	})
+
+	t.Run("encrypted_torn_eof_header_and_payload_add_nonce_penalty", func(t *testing.T) {
+		key := testKey(55)
+		// Clean baseline (no torn tail) to measure exact +1 penalty delta.
+		fsClean, _, _ := setupRawDBWithWAL(t, 4096, key, nil, func(wf vfs.File, sb *page.Superblock, _ *page.Cipher) {
+			var zeros [WALHeaderSize]byte
+			_, _ = wf.WriteAt(zeros[:], 0)
+			writeWALHeaderSlot(t, wf, page.WALHeaderSlot{
+				Flags:             page.WALFlagEncrypted,
+				DBSalt:            sb.DBSalt,
+				WALGeneration:     1,
+				BaseCheckpointLSN: 0,
+			})
+		})
+		pClean, err := Open(ctx, "rec.db", Options{FS: fsClean, EncryptionKey: key})
+		if err != nil {
+			t.Fatalf("Open clean encrypted WAL: %v", err)
+		}
+		baseWrites := pClean.Stats().EncryptedPageWrites
+		_ = pClean.Close()
+
+		// 1. Partial <48B trailing frame header.
+		fsHdr, _, _ := setupRawDBWithWAL(t, 4096, key, nil, func(wf vfs.File, sb *page.Superblock, _ *page.Cipher) {
+			var zeros [WALHeaderSize]byte
+			_, _ = wf.WriteAt(zeros[:], 0)
+			writeWALHeaderSlot(t, wf, page.WALHeaderSlot{
+				Flags:             page.WALFlagEncrypted,
+				DBSalt:            sb.DBSalt,
+				WALGeneration:     1,
+				BaseCheckpointLSN: 0,
+			})
+			var partial [17]byte
+			partial[0] = 0xAA
+			_, _ = wf.WriteAt(partial[:], WALHeaderSize)
+		})
+		p1, err := Open(ctx, "rec.db", Options{FS: fsHdr, EncryptionKey: key})
+		if err != nil {
+			t.Fatalf("Open torn <48B header: %v", err)
+		}
+		if w := p1.Stats().EncryptedPageWrites; w != baseWrites+1 {
+			t.Fatalf("torn header EncryptedPageWrites = %d, want %d (+1 penalty)", w, baseWrites+1)
+		}
+		wf1, _ := fsHdr.Open("rec.db-wal", vfs.OpenOptions{ReadOnly: true})
+		sz1, _ := wf1.Size()
+		_ = wf1.Close()
+		if sz1 != WALHeaderSize {
+			t.Fatalf("torn header WAL size = %d, want %d", sz1, WALHeaderSize)
+		}
+		_ = p1.Close()
+
+		// 2. Valid 48B FramePage header + truncated <8192B payload.
+		fsPay, _, _ := setupRawDBWithWAL(t, 4096, key, nil, func(wf vfs.File, sb *page.Superblock, _ *page.Cipher) {
+			var zeros [WALHeaderSize]byte
+			_, _ = wf.WriteAt(zeros[:], 0)
+			writeWALHeaderSlot(t, wf, page.WALHeaderSlot{
+				Flags:             page.WALFlagEncrypted,
+				DBSalt:            sb.DBSalt,
+				WALGeneration:     1,
+				BaseCheckpointLSN: 0,
+			})
+			var fh [WALFrameHeaderSize]byte
+			if err := page.EncodeWALFrameHeader(&fh, page.WALFrameHeader{
+				Type:   page.FramePage,
+				PageID: 1,
+				LSN:    1,
+				TxID:   1,
+			}, sb.DBSalt, 1); err != nil {
+				t.Fatalf("EncodeWALFrameHeader: %v", err)
+			}
+			_, _ = wf.WriteAt(fh[:], WALHeaderSize)
+			var partial [1024]byte
+			_, _ = wf.WriteAt(partial[:], WALHeaderSize+WALFrameHeaderSize)
+		})
+		p2, err := Open(ctx, "rec.db", Options{FS: fsPay, EncryptionKey: key})
+		if err != nil {
+			t.Fatalf("Open torn <8192B payload: %v", err)
+		}
+		if w := p2.Stats().EncryptedPageWrites; w != baseWrites+1 {
+			t.Fatalf("torn payload EncryptedPageWrites = %d, want %d (+1 penalty)", w, baseWrites+1)
+		}
+		wf2, _ := fsPay.Open("rec.db-wal", vfs.OpenOptions{ReadOnly: true})
+		sz2, _ := wf2.Size()
+		_ = wf2.Close()
+		if sz2 != WALHeaderSize {
+			t.Fatalf("torn payload WAL size = %d, want %d", sz2, WALHeaderSize)
+		}
+		_ = p2.Close()
+	})
+}

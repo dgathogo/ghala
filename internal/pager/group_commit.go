@@ -2,6 +2,7 @@ package pager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 
@@ -370,19 +371,42 @@ func (p *Pager) runUpdateLeader(req *updateReq) error {
 	survivingCount := 0
 	var leaderErr error
 	hasLeaderErr := false
+	completed := false
+	defer func() {
+		if completed {
+			return
+		}
+		rbErr := tx.rollbackInternal()
+		abortErr := errors.New("pager: update batch aborted by panic")
+		if rbErr != nil {
+			abortErr = errors.Join(abortErr, rbErr)
+		}
+		for j := range batch {
+			if j > 0 && !notified[j] {
+				batch[j].done <- abortErr
+				notified[j] = true
+			}
+		}
+		p.handoffUpdateLeader()
+	}()
 
 	for k, r := range batch {
 		cbErr, fatalErr := p.executeBatchCallback(tx, r)
 		if fatalErr != nil {
+			if k == 0 && cbErr != nil {
+				leaderErr = cbErr
+				hasLeaderErr = true
+			}
 			for j := range batch {
 				if j > 0 && !notified[j] {
 					batch[j].done <- fatalErr
 					notified[j] = true
 				}
 			}
+			completed = true
 			p.handoffUpdateLeader()
 			if hasLeaderErr {
-				return leaderErr
+				return errors.Join(leaderErr, fatalErr)
 			}
 			return fatalErr
 		}
@@ -403,8 +427,12 @@ func (p *Pager) runUpdateLeader(req *updateReq) error {
 	if survivingCount == 0 {
 		tx.groupCommitSize = len(batch)
 		rbErr := tx.rollbackInternal()
+		completed = true
 		p.handoffUpdateLeader()
 		if hasLeaderErr {
+			if rbErr != nil {
+				return errors.Join(leaderErr, rbErr)
+			}
 			return leaderErr
 		}
 		return rbErr
@@ -415,8 +443,10 @@ func (p *Pager) runUpdateLeader(req *updateReq) error {
 	for k, r := range batch {
 		if k > 0 && survived[k] {
 			r.done <- commitErr
+			notified[k] = true
 		}
 	}
+	completed = true
 	p.handoffUpdateLeader()
 	if survived[0] {
 		return commitErr

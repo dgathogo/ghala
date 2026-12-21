@@ -283,6 +283,11 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 	// sp.savedGen remains valid if caller mutates and calls RollbackTo(spIdx) again,
 	// because tx.curGen > sp.savedGen and Step 4 removes all gen > sp.savedGen.
 	savedGen := sp.savedGen
+	// Undo state is now mutated; ignore caller cancellation for remaining rollback I/O.
+	opCtx := context.Background()
+	if ctx != nil {
+		opCtx = context.WithoutCancel(ctx)
+	}
 
 	// 2. Preserve any pre-savepoint dirty page spilled and evicted during the rolled-back savepoint
 	// BEFORE truncating WAL records past sp.walRecLen.
@@ -314,7 +319,7 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 		}
 		for pid, rec := range needReload {
 			buf := tx.allocUndoBuf()
-			if err := tx.loadFromWALOrBuf(ctx, pid, rec.lsn, rec.off, buf); err != nil {
+			if err := tx.loadFromWALOrBuf(opCtx, pid, rec.lsn, rec.off, buf); err != nil {
 				tx.freeUndoBuf(buf)
 				for _, b := range restored {
 					tx.freeUndoBuf(b)
@@ -409,7 +414,7 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 	// 6. Restore captured beforeImages into the buffer pool with needsWALFlush=true.
 	for pid, buf := range restored {
 		prevLSN := tx.lastSpilledLSN(pid)
-		if err := tx.pager.pool.restoreDirtySlot(ctx, tx.id, pid, buf, prevLSN); err != nil {
+		if err := tx.pager.pool.restoreDirtySlot(opCtx, tx.id, pid, buf, prevLSN); err != nil {
 			tx.freeUndoBuf(buf)
 			delete(restored, pid)
 			for _, rem := range restored {

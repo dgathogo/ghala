@@ -299,8 +299,10 @@ func (p *Pager) runBackupWithSnapshot(
 	}
 	tmpFile = nil
 
-	// Remove incompatible/stale destination WAL only after tmpFile is durable & closed.
-	if removeOldWALPreRename {
+	// Remove an orphaned incompatible WAL before Rename; when an existing destination DB
+	// was opened (dstLockFile != nil), defer removal until after Rename succeeds so a
+	// failed Rename preserves the old DB and its committed WAL intact.
+	if removeOldWALPreRename && dstLockFile == nil {
 		if err := dstFS.Remove(dstWALPath); err != nil && !errors.Is(err, vfs.ErrNotExist) {
 			cleanup()
 			return err

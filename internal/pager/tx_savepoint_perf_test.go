@@ -1,8 +1,10 @@
 package pager
 
 import (
+	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"ghala.dev/internal/page"
@@ -938,4 +940,198 @@ func TestWALWriteBufferFlushErrorPreservesPreSavepointFramesAndReusesSlot(t *tes
 	}); err != nil {
 		t.Fatalf("View after reopen: %v", err)
 	}
+}
+
+type cancelAfterFirstErrCtx struct {
+	context.Context
+	calls atomic.Int32
+}
+
+func (c *cancelAfterFirstErrCtx) Err() error {
+	if c.calls.Add(1) > 2 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestSavepointRollbackCancelSafetyNestedOpenAndReloadFault(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("nested_open_savepoints_revert_pre_and_post_outer", func(t *testing.T) {
+		fs := newTestSimFS(t, 4096, simvfs.FaultConfig{})
+		p, err := Open(ctx, "sp_nested_open.db", Options{
+			FS:             fs,
+			CacheSizeBytes: MinCacheFrames * page.PageSize,
+		})
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer func() { _ = p.Close() }()
+
+		tx, err := p.BeginWrite(ctx)
+		if err != nil {
+			t.Fatalf("BeginWrite: %v", err)
+		}
+		w, err := tx.AllocPage(ctx, page.KindTableLeaf)
+		if err != nil {
+			t.Fatalf("AllocPage p1: %v", err)
+		}
+		p1 := w.ID()
+		writePatternPage(w, 10)
+		w.Release()
+
+		if err := tx.Savepoint(ctx, "sp1"); err != nil {
+			t.Fatalf("Savepoint sp1: %v", err)
+		}
+		// Mutate pre-sp1 page p1 -> 20 inside sp1.
+		w, err = tx.WritePage(ctx, p1)
+		if err != nil {
+			t.Fatalf("WritePage p1=20: %v", err)
+		}
+		writePatternPage(w, 20)
+		w.Release()
+
+		// Create post-sp1 page p2 inside sp1.
+		w, err = tx.AllocPage(ctx, page.KindTableLeaf)
+		if err != nil {
+			t.Fatalf("AllocPage p2: %v", err)
+		}
+		p2 := w.ID()
+		writePatternPage(w, 200)
+		w.Release()
+
+		// Open sp2 WITHOUT releasing it, then mutate BOTH p1 -> 30 and p2 -> 300.
+		if err := tx.Savepoint(ctx, "sp2"); err != nil {
+			t.Fatalf("Savepoint sp2: %v", err)
+		}
+		w, err = tx.WritePage(ctx, p1)
+		if err != nil {
+			t.Fatalf("WritePage p1=30: %v", err)
+		}
+		writePatternPage(w, 30)
+		w.Release()
+		w, err = tx.WritePage(ctx, p2)
+		if err != nil {
+			t.Fatalf("WritePage p2=300: %v", err)
+		}
+		writePatternPage(w, 300)
+		w.Release()
+
+		// Roll back directly to sp1: p1 must revert to 10 (earliest), p2 must be discarded.
+		if err := tx.RollbackTo(ctx, "sp1"); err != nil {
+			t.Fatalf("RollbackTo sp1: %v", err)
+		}
+		v, err := tx.ReadPage(ctx, p1)
+		if err != nil {
+			t.Fatalf("ReadPage p1: %v", err)
+		}
+		assertPatternPage(t, v, p1, 10)
+		v.Release()
+		if uint32(p2) < tx.TotalPages() {
+			t.Fatalf("expected p2 (%d) discarded (TotalPages=%d)", p2, tx.TotalPages())
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("Commit: %v", err)
+		}
+	})
+
+	t.Run("step2_reload_io_fault_fences_broken_and_cleans_up", func(t *testing.T) {
+		fs := newTestSimFS(t, 4096, simvfs.FaultConfig{})
+		p, err := Open(ctx, "sp_reload_fault.db", Options{
+			FS:             fs,
+			CacheSizeBytes: MinCacheFrames * page.PageSize,
+		})
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer func() { _ = p.Close() }()
+
+		tx, err := p.BeginWrite(ctx)
+		if err != nil {
+			t.Fatalf("BeginWrite: %v", err)
+		}
+		const n = 10
+		for i := range n {
+			w, aErr := tx.AllocPage(ctx, page.KindTableLeaf)
+			if aErr != nil {
+				t.Fatalf("AllocPage %d: %v", i, aErr)
+			}
+			writePatternPage(w, uint64(500+i))
+			w.Release()
+		}
+		if err := tx.Savepoint(ctx, "sp"); err != nil {
+			t.Fatalf("Savepoint sp: %v", err)
+		}
+		// Allocate enough pages inside sp to spill pre-sp dirty pages to WAL on disk and evict them.
+		for i := range 45 {
+			w, aErr := tx.AllocPage(ctx, page.KindTableLeaf)
+			if aErr != nil {
+				t.Fatalf("AllocPage post-sp %d: %v", i, aErr)
+			}
+			writePatternPage(w, uint64(800+i))
+			w.Release()
+		}
+		_ = fs.SetFaults(simvfs.FaultConfig{FailAfterReads: 1})
+		rbErr := tx.RollbackTo(ctx, "sp")
+		_ = fs.SetFaults(simvfs.FaultConfig{})
+		if !errors.Is(rbErr, ErrPagerBroken) {
+			t.Fatalf("RollbackTo Step 2 read fault = %v, want ErrPagerBroken", rbErr)
+		}
+		if _, err := p.BeginWrite(ctx); !errors.Is(err, ErrPagerBroken) {
+			t.Fatalf("BeginWrite after broken fence = %v, want ErrPagerBroken", err)
+		}
+	})
+
+	t.Run("step2_and_step6_ignore_ctx_cancel_after_entry", func(t *testing.T) {
+		fs := newTestSimFS(t, 4096, simvfs.FaultConfig{})
+		p, err := Open(ctx, "sp_nocancel.db", Options{
+			FS:             fs,
+			CacheSizeBytes: MinCacheFrames * page.PageSize,
+		})
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		defer func() { _ = p.Close() }()
+
+		tx, err := p.BeginWrite(ctx)
+		if err != nil {
+			t.Fatalf("BeginWrite: %v", err)
+		}
+		for i := range 10 {
+			w, aErr := tx.AllocPage(ctx, page.KindTableLeaf)
+			if aErr != nil {
+				t.Fatalf("AllocPage %d: %v", i, aErr)
+			}
+			writePatternPage(w, uint64(100+i))
+			w.Release()
+		}
+		if err := tx.Savepoint(ctx, "sp"); err != nil {
+			t.Fatalf("Savepoint: %v", err)
+		}
+		for i := range 45 {
+			w, aErr := tx.AllocPage(ctx, page.KindTableLeaf)
+			if aErr != nil {
+				t.Fatalf("AllocPage post-sp %d: %v", i, aErr)
+			}
+			writePatternPage(w, uint64(200+i))
+			w.Release()
+		}
+		// Passes initial checkContext(ctx) calls (RollbackTo + rollbackToSavepointIdx),
+		// then returns context.Canceled for any subsequent Step 2 / Step 6 checks.
+		lateCancel := &cancelAfterFirstErrCtx{Context: ctx}
+		if err := tx.RollbackTo(lateCancel, "sp"); err != nil {
+			t.Fatalf("RollbackTo late-canceled ctx = %v, want nil (must not fence ErrPagerBroken)", err)
+		}
+		if got := lateCancel.calls.Load(); got != 2 {
+			t.Fatalf("expected only 2 entry checkContext calls before WithoutCancel, got %d", got)
+		}
+		// Nil context is permitted by checkContext and must not panic in WithoutCancel.
+		var nilCtx context.Context
+		if err := tx.RollbackTo(nilCtx, "sp"); err != nil {
+			t.Fatalf("RollbackTo nil ctx = %v, want nil", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("Commit: %v", err)
+		}
+	})
 }

@@ -320,11 +320,25 @@ func recoverWAL(
 	}
 	if hdr.WALGeneration < sb.Meta.WALGeneration {
 		if !readOnly {
-			if err := writeWALHeaderImage(walFile, makeWALHeaderFromSuperblock(sb)); err != nil {
-				return recoveredWAL{}, err
-			}
 			if walSize > WALHeaderSize {
+				var walSlot [page.WALHeaderSlotSize]byte
+				halfOff, err := page.EncodeWALHeaderSlot(&walSlot, makeWALHeaderFromSuperblock(sb))
+				if err != nil {
+					return recoveredWAL{}, err
+				}
+				var sectorHalf [page.WALHeaderSlot1Off]byte
+				copy(sectorHalf[:page.WALHeaderSlotSize], walSlot[:])
+				if err := writeFullAt(walFile, sectorHalf[:], halfOff); err != nil {
+					return recoveredWAL{}, err
+				}
 				if err := walFile.Truncate(WALHeaderSize); err != nil {
+					return recoveredWAL{}, err
+				}
+				if err := walFile.Sync(vfs.SyncFull); err != nil {
+					return recoveredWAL{}, err
+				}
+			} else {
+				if err := writeWALHeaderImage(walFile, makeWALHeaderFromSuperblock(sb)); err != nil {
 					return recoveredWAL{}, err
 				}
 			}

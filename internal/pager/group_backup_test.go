@@ -1284,7 +1284,7 @@ func TestBackupExistingDestWALGenerationAndCrashCuts(t *testing.T) {
 	_ = lockedTmp.Close()
 	_ = fs.Remove("fresh2.db.bkp.tmp")
 
-	// Incompatible overwrite succeeds (unlinks old incompatible -wal pre-Rename).
+	// Incompatible overwrite succeeds (unlinks old incompatible -wal post-Rename).
 	if err := pSrc.BackupTo(ctx, nil, "other.db"); err != nil {
 		t.Fatalf("incompatible overwrite Backup: %v", err)
 	}
@@ -1583,4 +1583,465 @@ func runGroupBackupDSTSeed(t *testing.T, seed uint64, sectorSize int, encrypted 
 		}
 	}
 	_ = p.Close()
+}
+
+type failRenameFS struct {
+	vfs.FS
+	err error
+}
+
+func (f *failRenameFS) Rename(_, _ string) error {
+	return f.err
+}
+
+func TestGroupCommitPanicCleanupErrorJoinAndLockWait(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("leader_panic_wakes_followers_and_recovers_pager", func(t *testing.T) {
+		fs := newTestSimFS(t, 4096, simvfs.FaultConfig{})
+		p := openFreelistTestPager(t, fs, "panic_leader.db", Options{
+			CacheSizeBytes: MinCacheFrames * page.PageSize,
+		})
+		defer func() {
+			if err := p.Close(); err != nil {
+				t.Errorf("Close after leader panic: %v", err)
+			}
+		}()
+
+		blocker, err := p.BeginWrite(ctx)
+		if err != nil {
+			t.Fatalf("BeginWrite blocker: %v", err)
+		}
+
+		leaderDone := make(chan any, 1)
+		go func() {
+			defer func() { leaderDone <- recover() }()
+			_ = p.Update(ctx, func(rw PageReadWriter) error {
+				_, _ = rw.AllocPage(ctx, page.KindTableLeaf) // intentionally leave pinned to test pin cleanup
+				panic("boom leader")
+			})
+		}()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			p.batchMu.Lock()
+			active := p.batchLeaderActive
+			p.batchMu.Unlock()
+			if active {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for leader to activate")
+			}
+			time.Sleep(time.Millisecond)
+		}
+
+		followerErr := make(chan error, 1)
+		go func() {
+			followerErr <- p.Update(ctx, func(_ PageReadWriter) error {
+				return nil
+			})
+		}()
+
+		// Wait until follower is queued in pendingUpdates before releasing blocker.
+		deadline = time.Now().Add(2 * time.Second)
+		for {
+			p.batchMu.Lock()
+			n := len(p.pendingUpdates)
+			p.batchMu.Unlock()
+			if n == 1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for follower to queue")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if err := blocker.Rollback(); err != nil {
+			t.Fatalf("blocker Rollback: %v", err)
+		}
+
+		if rec := <-leaderDone; rec != "boom leader" {
+			t.Fatalf("leader recover = %v, want 'boom leader'", rec)
+		}
+		select {
+		case err := <-followerErr:
+			if err == nil {
+				t.Fatalf("expected follower error after leader panic, got nil")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("follower hung after leader panic")
+		}
+
+		// Subsequent Update must succeed (writeSem, batchLeaderActive, activeWriteTx recovered).
+		if err := p.Update(ctx, func(rw PageReadWriter) error {
+			w, err := rw.AllocPage(ctx, page.KindTableLeaf)
+			if err != nil {
+				return err
+			}
+			w.Release()
+			return nil
+		}); err != nil {
+			t.Fatalf("Update after leader panic: %v", err)
+		}
+	})
+
+	t.Run("follower_panic_wakes_other_followers_and_recovers_pager", func(t *testing.T) {
+		fs := newTestSimFS(t, 4096, simvfs.FaultConfig{})
+		p := openFreelistTestPager(t, fs, "panic_follower.db", Options{
+			CacheSizeBytes: MinCacheFrames * page.PageSize,
+		})
+		defer func() {
+			if err := p.Close(); err != nil {
+				t.Errorf("Close after follower panic: %v", err)
+			}
+		}()
+
+		// Hold writeSem with BeginWrite so leader, f1, and f2 all enter one batch when released.
+		blocker, err := p.BeginWrite(ctx)
+		if err != nil {
+			t.Fatalf("BeginWrite blocker: %v", err)
+		}
+
+		leaderDone := make(chan any, 1)
+		go func() {
+			defer func() { leaderDone <- recover() }()
+			_ = p.Update(ctx, func(_ PageReadWriter) error {
+				return nil
+			})
+		}()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			p.batchMu.Lock()
+			active := p.batchLeaderActive
+			p.batchMu.Unlock()
+			if active {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for leader to activate")
+			}
+			time.Sleep(time.Millisecond)
+		}
+
+		f1Err := make(chan error, 1)
+		f2Err := make(chan error, 1)
+		go func() {
+			f1Err <- p.Update(ctx, func(_ PageReadWriter) error {
+				panic("boom follower 1")
+			})
+		}()
+		go func() {
+			f2Err <- p.Update(ctx, func(_ PageReadWriter) error {
+				return nil
+			})
+		}()
+
+		deadline = time.Now().Add(2 * time.Second)
+		for {
+			p.batchMu.Lock()
+			n := len(p.pendingUpdates)
+			p.batchMu.Unlock()
+			if n == 2 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for 2 followers to queue")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if err := blocker.Rollback(); err != nil {
+			t.Fatalf("blocker Rollback: %v", err)
+		}
+
+		if rec := <-leaderDone; rec != "boom follower 1" {
+			t.Fatalf("leader recover = %v, want 'boom follower 1'", rec)
+		}
+		for i, ch := range []chan error{f1Err, f2Err} {
+			select {
+			case err := <-ch:
+				if err == nil {
+					t.Fatalf("follower %d err = nil, want non-nil", i+1)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("follower %d hung after follower panic", i+1)
+			}
+		}
+
+		if err := p.Update(ctx, func(_ PageReadWriter) error { return nil }); err != nil {
+			t.Fatalf("Update after follower panic: %v", err)
+		}
+	})
+
+	t.Run("rollback_broken_error_preserved_for_leader", func(t *testing.T) {
+		fs := newTestSimFS(t, 4096, simvfs.FaultConfig{})
+		p := openFreelistTestPager(t, fs, "rb_broken.db", Options{
+			CacheSizeBytes: MinCacheFrames * page.PageSize,
+		})
+		defer func() { _ = p.Close() }()
+
+		sentinel := errors.New("benign leader error")
+		err := p.Update(ctx, func(rw PageReadWriter) error {
+			// Allocate enough pages to spill to WAL on disk so rollback triggers Truncate.
+			for range 45 {
+				w, aErr := rw.AllocPage(ctx, page.KindTableLeaf)
+				if aErr != nil {
+					return aErr
+				}
+				w.Release()
+			}
+			_ = fs.SetFaults(simvfs.FaultConfig{FailAfterTruncates: 1})
+			return sentinel
+		})
+		_ = fs.SetFaults(simvfs.FaultConfig{})
+		if !errors.Is(err, sentinel) || !errors.Is(err, ErrPagerBroken) {
+			t.Fatalf("Update err = %v, want both sentinel and ErrPagerBroken", err)
+		}
+	})
+
+	t.Run("update_with_lock_wait_acquire_ctx_and_nowait_wal_cap", func(t *testing.T) {
+		fs := newTestSimFS(t, 4096, simvfs.FaultConfig{})
+		p := openFreelistTestPager(t, fs, "lock_wait.db", Options{
+			CacheSizeBytes:        MinCacheFrames * page.PageSize,
+			DisableAutoCheckpoint: true,
+		})
+		defer func() { _ = p.Close() }()
+
+		// (a) acquireCtx timeout after follower is already claimed must still wait for callback completion.
+		blockerA, err := p.BeginWrite(ctx)
+		if err != nil {
+			t.Fatalf("BeginWrite blockerA: %v", err)
+		}
+		followerStarted := make(chan struct{})
+		leaderErr := make(chan error, 1)
+		go func() {
+			leaderErr <- p.Update(ctx, func(_ PageReadWriter) error {
+				return nil
+			})
+		}()
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			p.batchMu.Lock()
+			active := p.batchLeaderActive
+			p.batchMu.Unlock()
+			if active {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for leader to activate in part (a)")
+			}
+			time.Sleep(time.Millisecond)
+		}
+
+		acqCtx, acqCancel := context.WithCancel(ctx)
+		followerDone := make(chan error, 1)
+		go func() {
+			followerDone <- p.UpdateWithLockWait(ctx, acqCtx, false, func(_ PageReadWriter) error {
+				close(followerStarted)
+				acqCancel()
+				// Give acquireCtx.Done() time to become observable while callback is running.
+				time.Sleep(10 * time.Millisecond)
+				return nil
+			})
+		}()
+		deadline = time.Now().Add(2 * time.Second)
+		for {
+			p.batchMu.Lock()
+			n := len(p.pendingUpdates)
+			p.batchMu.Unlock()
+			if n == 1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for follower to queue in part (a)")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if err := blockerA.Rollback(); err != nil {
+			t.Fatalf("blockerA Rollback: %v", err)
+		}
+		if err := <-leaderErr; err != nil {
+			t.Fatalf("leader err: %v", err)
+		}
+		<-followerStarted
+		if err := <-followerDone; err != nil {
+			t.Fatalf("claimed follower err = %v, want nil", err)
+		}
+
+		// (b) acquireCtx timeout racing with promotion (req.leading=true) hands off cleanly to queued follower.
+		tx, err := p.BeginWrite(ctx)
+		if err != nil {
+			t.Fatalf("BeginWrite: %v", err)
+		}
+		l1Ctx, l1Cancel := context.WithCancel(ctx)
+		l1Done := make(chan error, 1)
+		go func() {
+			l1Done <- p.UpdateWithLockWait(l1Ctx, l1Ctx, false, func(_ PageReadWriter) error {
+				return nil
+			})
+		}()
+		deadline = time.Now().Add(2 * time.Second)
+		for {
+			p.batchMu.Lock()
+			active := p.batchLeaderActive
+			p.batchMu.Unlock()
+			if active {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for leader #1 to activate")
+			}
+			time.Sleep(time.Millisecond)
+		}
+
+		acqCtx2, acqCancel2 := context.WithCancel(ctx)
+		w2Done := make(chan error, 1)
+		go func() {
+			w2Done <- p.UpdateWithLockWait(ctx, acqCtx2, false, func(_ PageReadWriter) error {
+				return nil
+			})
+		}()
+		deadline = time.Now().Add(2 * time.Second)
+		for {
+			p.batchMu.Lock()
+			n := len(p.pendingUpdates)
+			p.batchMu.Unlock()
+			if n == 1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for waiter #2 to queue")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		w3Done := make(chan error, 1)
+		go func() {
+			w3Done <- p.Update(ctx, func(_ PageReadWriter) error {
+				return nil
+			})
+		}()
+		deadline = time.Now().Add(2 * time.Second)
+		for {
+			p.batchMu.Lock()
+			n := len(p.pendingUpdates)
+			p.batchMu.Unlock()
+			if n == 2 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for waiter #3 to queue")
+			}
+			time.Sleep(time.Millisecond)
+		}
+
+		// Cancel leader #1 so handoffUpdateLeader promotes waiter #2 (setting req.leading=true),
+		// and concurrently cancel acqCtx2 while waiter #3 remains queued to receive handoff.
+		l1Cancel()
+		acqCancel2()
+		select {
+		case err := <-l1Done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("leader #1 err = %v, want context.Canceled", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("leader #1 hung on cancel")
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatalf("Rollback: %v", err)
+		}
+		for i, ch := range []chan error{w2Done, w3Done} {
+			select {
+			case err := <-ch:
+				if i == 0 {
+					if err != nil && !errors.Is(err, ErrBusy) {
+						t.Fatalf("waiter #2 unexpected err = %v, want nil or ErrBusy", err)
+					}
+				} else if err != nil {
+					t.Fatalf("waiter #3 err = %v, want nil", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatalf("waiter #%d hung on promotion/handoff", i+2)
+			}
+		}
+		if err := p.Update(ctx, func(_ PageReadWriter) error { return nil }); err != nil {
+			t.Fatalf("Update after promotion cancel: %v", err)
+		}
+
+		// (c) noWait=true hitting MaxWALSizeBytes with active reader returns ErrWALSizeLimitExceeded.
+		pCap := openFreelistTestPager(t, newTestSimFS(t, 4096, simvfs.FaultConfig{}), "wal_cap.db", Options{
+			CacheSizeBytes:        MinCacheFrames * page.PageSize,
+			MaxWALSizeBytes:       WALHeaderSize + 1,
+			DisableAutoCheckpoint: true,
+		})
+		defer func() { _ = pCap.Close() }()
+		if err := pCap.Update(ctx, func(rw PageReadWriter) error {
+			w, err := rw.AllocPage(ctx, page.KindTableLeaf)
+			if err != nil {
+				return err
+			}
+			w.Release()
+			return nil
+		}); err != nil {
+			t.Fatalf("seed wal_cap: %v", err)
+		}
+		rtx, err := pCap.BeginRead()
+		if err != nil {
+			t.Fatalf("BeginRead: %v", err)
+		}
+		defer func() { _ = rtx.Close() }()
+		if err := pCap.UpdateWithLockWait(ctx, ctx, true, func(_ PageReadWriter) error {
+			return nil
+		}); !errors.Is(err, ErrWALSizeLimitExceeded) {
+			t.Fatalf("noWait over MaxWALSizeBytes = %v, want ErrWALSizeLimitExceeded", err)
+		}
+	})
+}
+
+func TestBackupIncompatibleOverwriteRenameFailurePreservesOldDBAndWAL(t *testing.T) {
+	ctx := t.Context()
+	fs := newTestSimFS(t, 4096, simvfs.FaultConfig{})
+	key := testKey(77)
+
+	pSrc := openFreelistTestPager(t, fs, "incomp_src.db", Options{
+		EncryptionKey:         key,
+		CacheSizeBytes:        MinCacheFrames * page.PageSize,
+		DisableAutoCheckpoint: true,
+	})
+	_ = allocPages(t, pSrc, 1)
+
+	pDst, err := Open(ctx, "incomp_dst.db", Options{
+		FS:                    fs,
+		EncryptionKey:         key,
+		CacheSizeBytes:        MinCacheFrames * page.PageSize,
+		Durability:            DurabilityPowerLoss,
+		DisableAutoCheckpoint: true,
+	})
+	if err != nil {
+		t.Fatalf("Open dst: %v", err)
+	}
+	_ = allocPages(t, pDst, 2) // committed in incomp_dst.db-wal!
+	_ = pDst.Close()
+
+	renameErr := errors.New("injected rename failure")
+	if err := pSrc.BackupTo(ctx, &failRenameFS{FS: fs, err: renameErr}, "incomp_dst.db"); !errors.Is(
+		err,
+		renameErr,
+	) {
+		t.Fatalf("BackupTo with failing Rename = %v, want renameErr", err)
+	}
+
+	// Old destination DB + WAL MUST remain intact with all 3 pages (page 0 + 2 allocated).
+	pCheck, err := Open(ctx, "incomp_dst.db", Options{FS: fs, ReadOnly: true, EncryptionKey: key})
+	if err != nil {
+		t.Fatalf("reopen incomp_dst after failed Rename: %v", err)
+	}
+	if err := pCheck.View(ctx, func(rtx *ReadTx) error {
+		if rtx.TotalPages() != 3 {
+			return fmt.Errorf("incomp_dst TotalPages = %d, want 3 (WAL lost!)", rtx.TotalPages())
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("verify incomp_dst: %v", err)
+	}
+	_ = pCheck.Close()
+	_ = pSrc.Close()
 }
