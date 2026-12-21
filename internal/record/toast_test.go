@@ -877,3 +877,95 @@ func TestTOASTSWMRRace(t *testing.T) {
 		t.Fatalf("SWMR race error: %v", err)
 	}
 }
+
+func TestEncodeRowWithTOASTLimitToAndDetoastErrors(t *testing.T) {
+	ctx := t.Context()
+	p := openTestPager(t, false, 0, int64(pager.MinCacheFrames*page.PageSize))
+	structSchema := mustSchema(t, []ColumnSpec{
+		{Name: "x", Type: TypeInt, Nullable: false},
+		{Name: "msg", Type: TypeText, Nullable: false},
+	})
+	schema := mustSchema(t, []ColumnSpec{
+		{Name: "id", Type: TypeInt, Nullable: false},
+		{Name: "body", Type: TypeText, Nullable: true},
+		{Name: "st", Type: TypeStruct, Nullable: true, StructSchema: structSchema},
+	})
+
+	tx, err := p.BeginWrite(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Limit smaller than payload rejects with ErrValueTooLarge.
+	bigText := string(bytes.Repeat([]byte("a"), 2048))
+	if _, _, err := EncodeRowWithTOASTLimitTo(
+		ctx, tx, schema, []Value{IntValue(1), TextValue(bigText), NullValue()}, 1900, 1024, nil,
+	); !errors.Is(err, ErrValueTooLarge) {
+		t.Fatalf("small maxValueBytes err = %v, want ErrValueTooLarge", err)
+	}
+	// Valid value under configured limit succeeds and round-trips.
+	rowBytes, _, err := EncodeRowWithTOASTLimitTo(
+		ctx, tx, schema, []Value{IntValue(1), TextValue(bigText), NullValue()}, 1900, 4096, nil,
+	)
+	if err != nil {
+		t.Fatalf("sufficient maxValueBytes err = %v", err)
+	}
+	roundTrip, err := DecodeRowWithTOAST(ctx, tx, rowBytes, schema, 4096)
+	if err != nil || roundTrip[1].Text() != bigText {
+		t.Fatalf("DecodeRowWithTOAST round-trip failed: err=%v len=%d", err, len(roundTrip[1].Text()))
+	}
+	// Corrupt TOASTed TypeStruct payload (wrong schema / inner FlagHasToast).
+	badStructBytes, err := EncodeRow(nil, mustSchema(t, []ColumnSpec{
+		{Name: "only_one", Type: TypeText, Nullable: false},
+	}), []Value{TextValue("mismatch")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	badPtr, err := WriteToast(ctx, tx, badStructBytes, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badTV, err := ToastValue(TypeStruct, badPtr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DetoastValue(ctx, tx, schema.Column(2), badTV, 0); !errors.Is(err, ErrCorruptRecord) ||
+		!errors.Is(err, ErrSchemaMismatch) {
+		t.Fatalf("DetoastValue(schema mismatch struct) = %v, want ErrCorruptRecord+ErrSchemaMismatch", err)
+	}
+	// Invalid header / FlagHasToast inside TOASTed struct.
+	badHdr := []byte{RowFormatVersion, FlagHasToast, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00}
+	badHdrPtr, err := WriteToast(ctx, tx, badHdr, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	badHdrTV, err := ToastValue(TypeStruct, badHdrPtr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DetoastValue(ctx, tx, schema.Column(2), badHdrTV, 0); !errors.Is(err, ErrCorruptRecord) ||
+		!errors.Is(err, ErrToastInStruct) {
+		t.Fatalf("DetoastValue(inner FlagHasToast) = %v, want ErrCorruptRecord+ErrToastInStruct", err)
+	}
+	// Null constraint, type mismatch, invalid spec, and inline Clone isolation.
+	if _, err := DetoastValue(ctx, tx, schema.Column(0), NullValue(), 0); !errors.Is(err, ErrNullConstraint) {
+		t.Fatalf("DetoastValue(null non-null) = %v, want ErrNullConstraint", err)
+	}
+	if _, err := DetoastValue(ctx, tx, schema.Column(0), TextValue("x"), 0); !errors.Is(err, ErrTypeMismatch) {
+		t.Fatalf("DetoastValue(type mismatch) = %v, want ErrTypeMismatch", err)
+	}
+	if _, err := DetoastValue(ctx, tx, ColumnSpec{Type: TypeStruct}, NullValue(), 0); !errors.Is(
+		err, ErrSchemaMismatch,
+	) {
+		t.Fatalf("DetoastValue(invalid struct spec) = %v, want ErrSchemaMismatch", err)
+	}
+	inVal := BlobValue([]byte("hello"))
+	cloned, err := DetoastValue(ctx, tx, ColumnSpec{Type: TypeBlob, Nullable: true}, inVal, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inVal.bytes[0] = 'X'
+	if cloned.bytes[0] != 'h' {
+		t.Fatalf("DetoastValue inline Clone did not isolate backing slice")
+	}
+}

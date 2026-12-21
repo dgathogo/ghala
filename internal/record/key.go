@@ -443,14 +443,21 @@ func decodeDynamicKeyPayload(src []byte, pos int, desc bool) (Value, int, error)
 		if math.IsNaN(f) || math.IsInf(f, 0) || delta < -512 || delta > 512 {
 			return Value{}, pos, ErrCorruptKey
 		}
+		var val Value
 		if f == math.Exp2(63) && delta < 0 {
 			u := (uint64(1) << 63) - uint64(-int64(delta))
-			return IntValue(int64(u)), p3, nil
+			val = IntValue(int64(u))
+		} else {
+			if f < -0x1p63 || f >= math.Exp2(63) || (f == -0x1p63 && delta < 0) {
+				return Value{}, pos, ErrCorruptKey
+			}
+			val = IntValue(int64(f) + int64(delta))
 		}
-		if f < -0x1p63 || f >= math.Exp2(63) || (f == -0x1p63 && delta < 0) {
+		encF, wantDelta := encodeDynamicNumberParts(val)
+		if encF != binary.BigEndian.Uint64(fb[:]) || wantDelta != delta {
 			return Value{}, pos, ErrCorruptKey
 		}
-		return IntValue(int64(f) + int64(delta)), p3, nil
+		return val, p3, nil
 	case dynTagText:
 		return decodeKeyPayload(src, nextPos, KeyColumnSpec{Type: TypeText, Desc: desc})
 	case dynTagBlob:

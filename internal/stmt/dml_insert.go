@@ -440,8 +440,14 @@ func insertOneRowWithPlan(
 	}
 
 	// Normal insert path.
-	rowBytes, _, err := record.EncodeRowWithTOASTTo(
-		st.ctx, st.sctx.RW, tbl.RecordSchema(), plainVals, record.DefaultInlineTargetBytes, st.encScratch[:0],
+	rowBytes, _, err := record.EncodeRowWithTOASTLimitTo(
+		st.ctx,
+		st.sctx.RW,
+		tbl.RecordSchema(),
+		plainVals,
+		record.DefaultInlineTargetBytes,
+		st.maxValueBytes,
+		st.encScratch[:0],
 	)
 	if err != nil {
 		return err

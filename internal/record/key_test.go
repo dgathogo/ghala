@@ -2,6 +2,7 @@ package record
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"math"
 	"slices"
@@ -527,6 +528,68 @@ func TestCompositeKeyTieBreakingAndLimitsAndHostileDecode(t *testing.T) {
 				t.Fatalf("DecodeKey(%s) failed to rollback dst", hc.name)
 			}
 		})
+	}
+
+	// Hostile Dynamic: true cases (non-canonical (f, delta), truncated fields, bad tags/deltas, invalid specs).
+	makeRawDynNum := func(f float64, delta int16) []byte {
+		var buf []byte
+		buf = append(buf, 0x01, dynTagNumber)
+		buf = binary.BigEndian.AppendUint64(buf, encodeSortableFloatBits(f))
+		buf = binary.BigEndian.AppendUint16(buf, uint16(delta)^0x8000)
+		return buf
+	}
+	dynSpec := []KeyColumnSpec{{Dynamic: true, NullsFirst: true}}
+	dynHostile := []struct {
+		name  string
+		specs []KeyColumnSpec
+		raw   []byte
+	}{
+		{"dyn_noncanonical_frac", dynSpec, makeRawDynNum(1.5, 1)},
+		{"dyn_noncanonical_zero_delta1", dynSpec, makeRawDynNum(0.0, 1)},
+		{"dyn_noncanonical_2p53_delta2", dynSpec, makeRawDynNum(math.Exp2(53), 2)},
+		{"dyn_noncanonical_high_tie", dynSpec, makeRawDynNum(math.Exp2(63)-1024, 512)},
+		{"dyn_noncanonical_low_tie", dynSpec, makeRawDynNum(-math.Exp2(63)+1024, -512)},
+		{"dyn_delta_oob_pos", dynSpec, makeRawDynNum(math.Exp2(53), 513)},
+		{"dyn_delta_oob_neg", dynSpec, makeRawDynNum(math.Exp2(53), -513)},
+		{"dyn_nan_nonzero_delta", dynSpec, makeRawDynNum(math.NaN(), 1)},
+		{"dyn_inf_nonzero_delta", dynSpec, makeRawDynNum(math.Inf(1), 1)},
+		{"dyn_neg_min_int_neg_delta", dynSpec, makeRawDynNum(-math.Exp2(63), -1)},
+		{"dyn_tag_eof", dynSpec, []byte{0x01}},
+		{"dyn_float_truncated", dynSpec, []byte{0x01, dynTagNumber, 0x80, 0x00}},
+		{"dyn_delta_truncated", dynSpec, append(
+			binary.BigEndian.AppendUint64([]byte{0x01, dynTagNumber}, encodeSortableFloatBits(0)),
+			0x80,
+		)},
+		{"dyn_desc_noncanonical_frac", []KeyColumnSpec{{Dynamic: true, Desc: true, NullsFirst: true}}, func() []byte {
+			b := makeRawDynNum(1.5, 1)
+			for i := 1; i < len(b); i++ {
+				b[i] = ^b[i]
+			}
+			return b
+		}()},
+		{"dyn_unknown_tag", dynSpec, []byte{0x01, 0xfe}},
+		{"multi_col_truncated_second", []KeyColumnSpec{
+			{Type: TypeBool, NullsFirst: true},
+			{Type: TypeBool, NullsFirst: true},
+		}, []byte{0x01, 0x01}},
+	}
+	for _, hc := range dynHostile {
+		t.Run(hc.name, func(t *testing.T) {
+			dst := []Value{IntValue(7)}
+			got, err := DecodeKey(tornBytes(hc.raw), hc.specs, dst)
+			if !errors.Is(err, ErrCorruptKey) {
+				t.Fatalf("DecodeKey(%s) = (%v, %v), want ErrCorruptKey", hc.name, got, err)
+			}
+			if len(got) != 1 || got[0].Int64() != 7 {
+				t.Fatalf("DecodeKey(%s) failed to rollback dst", hc.name)
+			}
+		})
+	}
+	// Invalid spec rollback.
+	dst := []Value{IntValue(9)}
+	got, err := DecodeKey([]byte{0x01, 0x01}, []KeyColumnSpec{{Type: TypeStruct}}, dst)
+	if !errors.Is(err, ErrTypeMismatch) || len(got) != 1 || got[0].Int64() != 9 {
+		t.Fatalf("DecodeKey(invalid spec) = (%v, %v), want ErrTypeMismatch + rollback", got, err)
 	}
 }
 

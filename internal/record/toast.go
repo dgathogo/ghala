@@ -337,7 +337,13 @@ type toastCandidate struct {
 	size   int
 }
 
-func inlineColumnLen(col ColumnSpec, v Value, structCache [][]byte, colIdx int) (int, error) {
+func inlineColumnLen(
+	col ColumnSpec,
+	v Value,
+	maxValueBytes uint32,
+	structCache [][]byte,
+	colIdx int,
+) (int, error) {
 	if v.IsNull() {
 		if !col.Nullable {
 			return 0, ErrNullConstraint
@@ -375,12 +381,12 @@ func inlineColumnLen(col ColumnSpec, v Value, structCache [][]byte, colIdx int) 
 		if !utf8.ValidString(s) {
 			return 0, ErrInvalidUTF8
 		}
-		if uint64(len(s)) > uint64(DefaultMaxValueBytes) {
+		if uint64(len(s)) > uint64(maxValueBytes) {
 			return 0, ErrValueTooLarge
 		}
 		return len(s), nil
 	case TypeBlob:
-		if uint64(len(v.bytes)) > uint64(DefaultMaxValueBytes) {
+		if uint64(len(v.bytes)) > uint64(maxValueBytes) {
 			return 0, ErrValueTooLarge
 		}
 		return len(v.bytes), nil
@@ -408,7 +414,7 @@ func inlineColumnLen(col ColumnSpec, v Value, structCache [][]byte, colIdx int) 
 		if err := validateJSONBFull(v.bytes); err != nil {
 			return 0, err
 		}
-		if uint64(len(v.bytes)) > uint64(DefaultMaxValueBytes) {
+		if uint64(len(v.bytes)) > uint64(maxValueBytes) {
 			return 0, ErrValueTooLarge
 		}
 		return len(v.bytes), nil
@@ -416,7 +422,7 @@ func inlineColumnLen(col ColumnSpec, v Value, structCache [][]byte, colIdx int) 
 		if col.StructSchema == nil {
 			return 0, ErrSchemaMismatch
 		}
-		enc, err := encodeRowDepth(nil, col.StructSchema, v.StructFields(), 1, false)
+		enc, err := encodeRowDepth(nil, col.StructSchema, v.StructFields(), 1, false, nil)
 		if err != nil {
 			return 0, err
 		}
@@ -464,11 +470,30 @@ func EncodeRowWithTOASTTo(
 	maxInlineBytes int,
 	dst []byte,
 ) ([]byte, []ToastPointer, error) {
+	return EncodeRowWithTOASTLimitTo(ctx, rw, schema, vals, maxInlineBytes, 0, dst)
+}
+
+// EncodeRowWithTOASTLimitTo encodes vals into dst[:0], enforcing maxValueBytes
+// (0 defaults to DefaultMaxValueBytes) and iteratively TOASTing eligible columns > 20 B
+// until the encoded row fits maxInlineBytes (and uint16 EndOffsets).
+func EncodeRowWithTOASTLimitTo(
+	ctx context.Context,
+	rw pager.PageReadWriter,
+	schema *Schema,
+	vals []Value,
+	maxInlineBytes int,
+	maxValueBytes uint32,
+	dst []byte,
+) ([]byte, []ToastPointer, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
 	if rw == nil || maxInlineBytes < 0 {
 		return nil, nil, ErrInvalidArgument
+	}
+	effectiveMax, err := resolveMaxValueBytes(maxValueBytes)
+	if err != nil {
+		return nil, nil, err
 	}
 	if _, err := validateOverflowRW(rw.UsableSize()); err != nil {
 		return nil, nil, err
@@ -487,11 +512,12 @@ func EncodeRowWithTOASTTo(
 	}
 
 	var (
-		structCache       [][]byte
-		totalPayload      uint64
-		initialHasToast   bool
-		hasToastCandidate bool
+		structCache     [][]byte
+		totalPayload    uint64
+		initialHasToast bool
+		candidateBuf    [32]toastCandidate
 	)
+	candidates := candidateBuf[:0]
 
 	for i := 0; i < colCount && i < len(vals); i++ {
 		col := schema.cols[i]
@@ -499,16 +525,16 @@ func EncodeRowWithTOASTTo(
 		if v.IsToast() {
 			initialHasToast = true
 		}
-		if col.Type == TypeStruct && structCache == nil {
+		if col.Type == TypeStruct && !v.IsNull() && !v.IsToast() && structCache == nil {
 			structCache = make([][]byte, colCount)
 		}
-		sz, err := inlineColumnLen(col, v, structCache, i)
+		sz, err := inlineColumnLen(col, v, effectiveMax, structCache, i)
 		if err != nil {
 			return nil, nil, err
 		}
 		totalPayload += uint64(sz)
 		if !v.IsNull() && !v.IsToast() && col.Type.ToastEligible() && sz > ToastPointerSize {
-			hasToastCandidate = true
+			candidates = append(candidates, toastCandidate{colIdx: i, size: sz})
 		}
 	}
 
@@ -523,36 +549,11 @@ func EncodeRowWithTOASTTo(
 
 	initialRowLen := headerLen(initialHasToast) + totalPayload
 	if totalPayload <= uint64(MaxStructBytes) && initialRowLen <= uint64(effectiveInline) {
-		rowBytes, err := EncodeRow(dst[:0], schema, vals)
+		rowBytes, err := encodeRowWithStructCache(dst[:0], schema, vals, structCache)
 		if err != nil {
 			return nil, nil, err
 		}
 		return rowBytes, nil, nil
-	}
-
-	var candidateBuf [32]toastCandidate
-	candidates := candidateBuf[:0]
-	if hasToastCandidate {
-		for i := 0; i < colCount && i < len(vals); i++ {
-			col := schema.cols[i]
-			v := vals[i]
-			if v.IsNull() || v.IsToast() || !col.Type.ToastEligible() {
-				continue
-			}
-			var sz int
-			if structCache != nil && structCache[i] != nil {
-				sz = len(structCache[i])
-			} else {
-				var err error
-				sz, err = inlineColumnLen(col, v, structCache, i)
-				if err != nil {
-					return nil, nil, err
-				}
-			}
-			if sz > ToastPointerSize {
-				candidates = append(candidates, toastCandidate{colIdx: i, size: sz})
-			}
-		}
 	}
 
 	slices.SortFunc(candidates, func(a, b toastCandidate) int {
@@ -581,7 +582,7 @@ func EncodeRowWithTOASTTo(
 	}
 
 	if selected == 0 {
-		rowBytes, err := EncodeRow(dst[:0], schema, vals)
+		rowBytes, err := encodeRowWithStructCache(dst[:0], schema, vals, structCache)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -611,11 +612,11 @@ func EncodeRowWithTOASTTo(
 		)
 		switch col.Type {
 		case TypeText:
-			ptr, err = writeToastData(ctx, rw, DefaultMaxValueBytes, nil, v.Text(), true)
+			ptr, err = writeToastData(ctx, rw, effectiveMax, nil, v.Text(), true)
 		case TypeBlob, TypeJSON:
-			ptr, err = writeToastData(ctx, rw, DefaultMaxValueBytes, v.bytes, "", false)
+			ptr, err = writeToastData(ctx, rw, effectiveMax, v.bytes, "", false)
 		case TypeStruct:
-			ptr, err = writeToastData(ctx, rw, DefaultMaxValueBytes, structCache[colIdx], "", false)
+			ptr, err = writeToastData(ctx, rw, effectiveMax, structCache[colIdx], "", false)
 		default:
 			err = ErrTypeMismatch
 		}
@@ -630,7 +631,7 @@ func EncodeRowWithTOASTTo(
 		workVals[colIdx] = tv
 	}
 
-	rowBytes, err := EncodeRow(dst[:0], schema, workVals)
+	rowBytes, err := encodeRowWithStructCache(dst[:0], schema, workVals, structCache)
 	if err != nil {
 		return cleanupPtrs(err)
 	}

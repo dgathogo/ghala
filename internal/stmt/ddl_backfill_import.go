@@ -814,8 +814,14 @@ func importTableDDL(st *execState, s *ir.ImportTableStmt) error {
 				}
 				plainVals[i] = v
 			}
-			rowBytes, _, eerr := record.EncodeRowWithTOASTTo(
-				st.ctx, st.sctx.RW, recSchema, plainVals, record.DefaultInlineTargetBytes, encScratch[:0],
+			rowBytes, _, eerr := record.EncodeRowWithTOASTLimitTo(
+				st.ctx,
+				st.sctx.RW,
+				recSchema,
+				plainVals,
+				record.DefaultInlineTargetBytes,
+				st.maxValueBytes,
+				encScratch[:0],
 			)
 			if eerr != nil {
 				return eerr

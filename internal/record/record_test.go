@@ -645,6 +645,105 @@ func TestHostileDecoderAndSliceRollback(t *testing.T) {
 		})
 	}
 
+	// 3-column intermediate non-monotonic / OOB EndOffsets (last offset matches totalPayload).
+	schema3 := mustSchema(t, []ColumnSpec{
+		{Name: "a", Type: TypeInt, Nullable: true},
+		{Name: "b", Type: TypeInt, Nullable: true},
+		{Name: "c", Type: TypeInt, Nullable: true},
+	})
+	row3, err := EncodeRow(nil, schema3, []Value{IntValue(1), IntValue(2), IntValue(3)})
+	if err != nil {
+		t.Fatalf("EncodeRow3: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		o0   uint16
+		o1   uint16
+	}{
+		{"mid_decreasing", 3, 1},
+		{"mid_oob", 5, 3},
+	} {
+		mut := tornBytes(row3)
+		binary.LittleEndian.PutUint16(mut[5:7], tc.o0)
+		binary.LittleEndian.PutUint16(mut[7:9], tc.o1)
+		if _, err := DecodeRow(mut, schema3, nil); !errors.Is(err, ErrCorruptRecord) {
+			t.Fatalf("DecodeRow(%s) = %v, want ErrCorruptRecord", tc.name, err)
+		}
+		if _, err := InspectToastPointers(mut, schema3); !errors.Is(err, ErrCorruptRecord) {
+			t.Fatalf("InspectToastPointers(%s) = %v, want ErrCorruptRecord", tc.name, err)
+		}
+	}
+
+	// Hostile ProjectColumn / ProjectColumns cases + dst rollback.
+	structSchema := mustSchema(t, []ColumnSpec{{Name: "x", Type: TypeInt, Nullable: false}})
+	projSchema := mustSchema(t, []ColumnSpec{
+		{Name: "id", Type: TypeInt, Nullable: false},
+		{Name: "body", Type: TypeText, Nullable: true},
+		{Name: "st", Type: TypeStruct, Nullable: true, StructSchema: structSchema},
+	})
+	projValid, err := EncodeRow(nil, projSchema, []Value{IntValue(42), TextValue("hi"), NullValue()})
+	if err != nil {
+		t.Fatalf("EncodeRow projValid: %v", err)
+	}
+	projMut := func(base []byte, mut func(b []byte)) []byte {
+		c := tornBytes(base)
+		mut(c)
+		return c
+	}
+	dummyPtr := ToastPointer{FirstPageID: 5, TotalByteLen: 100, ChunkCount: 1}
+	tvText, err := ToastValue(TypeText, dummyPtr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	toastBase, err := EncodeRow(nil, projSchema, []Value{IntValue(1), tvText, NullValue()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bigStructPtr := ToastPointer{FirstPageID: 5, TotalByteLen: uint32(MaxStructBytes + 1), ChunkCount: 9}
+	tvStruct, err := ToastValue(TypeStruct, dummyPtr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	toastStructBase, err := EncodeRow(nil, projSchema, []Value{IntValue(1), NullValue(), tvStruct})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projHostile := []struct {
+		name string
+		col  int
+		raw  []byte
+		want error
+	}{
+		{"null_and_toast", 1, projMut(toastBase, func(b []byte) { b[4] |= 0x02 }), ErrCorruptRecord},
+		{
+			"start_gt_end",
+			1,
+			projMut(projValid, func(b []byte) { binary.LittleEndian.PutUint16(b[5:7], 99) }),
+			ErrCorruptRecord,
+		},
+		{"non_toast_eligible_bit", 0, projMut(toastBase, func(b []byte) { b[5] |= 0x01 }), ErrTypeMismatch},
+		{"corrupt_toast_ptr", 1, projMut(toastBase, func(b []byte) { b[len(b)-1] ^= 0xFF }), ErrCorruptToast},
+		{"oversized_struct_toast_ptr", 2, projMut(toastStructBase, func(b []byte) {
+			var pbuf [ToastPointerSize]byte
+			enc, err := EncodeToastPointer(pbuf[:0], bigStructPtr)
+			if err != nil {
+				t.Fatalf("EncodeToastPointer: %v", err)
+			}
+			copy(b[len(b)-ToastPointerSize:], enc)
+		}), ErrStructTooLarge},
+	}
+	for _, tc := range projHostile {
+		if _, err := ProjectColumn(tc.raw, projSchema, tc.col); !errors.Is(err, ErrCorruptRecord) ||
+			!errors.Is(err, tc.want) {
+			t.Fatalf("ProjectColumn(%s) = %v, want ErrCorruptRecord+%v", tc.name, err, tc.want)
+		}
+		dst := []Value{IntValue(99)}
+		got, err := ProjectColumns(tc.raw, projSchema, []int{tc.col}, dst)
+		if !errors.Is(err, ErrCorruptRecord) || !errors.Is(err, tc.want) || len(got) != 1 || got[0].Int64() != 99 {
+			t.Fatalf("ProjectColumns(%s) = (%v, %v), want ErrCorruptRecord+%v + rollback", tc.name, got, err, tc.want)
+		}
+	}
+
 	// Upfront parameter guards.
 	if _, err := ProjectColumn(valid, nil, 0); !errors.Is(err, ErrSchemaMismatch) {
 		t.Fatalf("nil schema err = %v, want ErrSchemaMismatch", err)

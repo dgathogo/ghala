@@ -3,6 +3,7 @@ package record
 import (
 	"bytes"
 	"cmp"
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -160,6 +161,39 @@ func FuzzKeyEncodeOrder(f *testing.F) {
 		cmpBytes := bytes.Compare(k1, k2)
 		if (cmpTuple < 0 && cmpBytes >= 0) || (cmpTuple > 0 && cmpBytes <= 0) || (cmpTuple == 0 && cmpBytes != 0) {
 			t.Fatalf("key order mismatch: tupleCmp=%d bytesCmp=%d v1=%v v2=%v", cmpTuple, cmpBytes, v1, v2)
+		}
+	})
+}
+
+func FuzzKeyDecode(f *testing.F) {
+	dynSpec := []KeyColumnSpec{{Dynamic: true, NullsFirst: true}}
+	if k, err := EncodeKey(nil, dynSpec, []Value{IntValue(1<<53 + 1)}); err == nil {
+		f.Add(k)
+	}
+	if k, err := EncodeKey(nil, dynSpec, []Value{FloatValue(3.14)}); err == nil {
+		f.Add(k)
+	}
+	f.Add([]byte{0x01, dynTagNumber})
+	f.Add([]byte{0x01, 0xff})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > MaxIndexKeyBytes+8 {
+			return
+		}
+		for _, specs := range [][]KeyColumnSpec{
+			{{Dynamic: true, NullsFirst: true}},
+			{{Dynamic: true, Desc: true}},
+			{{Type: TypeText, NullsFirst: true}, {Dynamic: true}},
+		} {
+			got, err := DecodeKey(data, specs, nil)
+			if err != nil {
+				if !errors.Is(err, ErrCorruptKey) {
+					t.Fatalf("DecodeKey unexpected error %v", err)
+				}
+				continue
+			}
+			if len(got) != len(specs) {
+				t.Fatalf("DecodeKey len=%d, want %d", len(got), len(specs))
+			}
 		}
 	})
 }

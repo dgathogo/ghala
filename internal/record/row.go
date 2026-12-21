@@ -162,7 +162,7 @@ func validateValueAgainstColumn(col ColumnSpec, v Value, depth int) error {
 		}
 		// Measure encoded struct size on top-level default/cell validation.
 		if depth == 0 {
-			buf, err := encodeRowDepth(nil, col.StructSchema, fields, 1, false)
+			buf, err := encodeRowDepth(nil, col.StructSchema, fields, 1, false, nil)
 			if err != nil {
 				return err
 			}
@@ -180,14 +180,33 @@ func EncodeRow(dst []byte, schema *Schema, vals []Value) ([]byte, error) {
 		return dst, ErrSchemaMismatch
 	}
 	base := len(dst)
-	out, err := encodeRowDepth(dst, schema, vals, 0, true)
+	out, err := encodeRowDepth(dst, schema, vals, 0, true, nil)
 	if err != nil {
 		return dst[:base], err
 	}
 	return out, nil
 }
 
-func encodeRowDepth(dst []byte, schema *Schema, vals []Value, depth int, allowToast bool) ([]byte, error) {
+func encodeRowWithStructCache(dst []byte, schema *Schema, vals []Value, structCache [][]byte) ([]byte, error) {
+	if schema == nil {
+		return dst, ErrSchemaMismatch
+	}
+	base := len(dst)
+	out, err := encodeRowDepth(dst, schema, vals, 0, true, structCache)
+	if err != nil {
+		return dst[:base], err
+	}
+	return out, nil
+}
+
+func encodeRowDepth(
+	dst []byte,
+	schema *Schema,
+	vals []Value,
+	depth int,
+	allowToast bool,
+	structCache [][]byte,
+) ([]byte, error) {
 	if schema == nil {
 		return dst, ErrSchemaMismatch
 	}
@@ -266,6 +285,8 @@ func encodeRowDepth(dst []byte, schema *Schema, vals []Value, depth int, allowTo
 			if err != nil {
 				return dst[:rowStart], err
 			}
+		} else if depth == 0 && structCache != nil && i < len(structCache) && structCache[i] != nil {
+			dst = append(dst, structCache[i]...)
 		} else {
 			var err error
 			dst, err = encodeScalarOrComposite(dst, schema.cols[i], v, depth)
@@ -352,7 +373,7 @@ func encodeScalarOrComposite(dst []byte, col ColumnSpec, v Value, depth int) ([]
 			return dst, ErrSchemaMismatch
 		}
 		structStart := len(dst)
-		out, err := encodeRowDepth(dst, col.StructSchema, v.StructFields(), depth+1, false)
+		out, err := encodeRowDepth(dst, col.StructSchema, v.StructFields(), depth+1, false, nil)
 		if err != nil {
 			return dst, err
 		}

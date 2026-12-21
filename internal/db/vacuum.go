@@ -381,8 +381,8 @@ func (e *Engine) vacuumCopyTable(
 			if derr != nil {
 				return derr
 			}
-			dstRow, _, derr = record.EncodeRowWithTOASTTo(
-				ctx, dstRW, recSchema, decoded, record.DefaultInlineTargetBytes, nil,
+			dstRow, _, derr = record.EncodeRowWithTOASTLimitTo(
+				ctx, dstRW, recSchema, decoded, record.DefaultInlineTargetBytes, e.maxValueBytes, nil,
 			)
 			if derr != nil {
 				return derr
