@@ -288,11 +288,38 @@ func (s *SimFS) shouldFailSyncLocked() bool {
 	return s.faults.SyncErrProb > 0 && s.faultRNG.Float64() < s.faults.SyncErrProb
 }
 
+func (s *SimFS) lookupPathLocked(p string) (exists, isDir bool) {
+	ent, ok, err := s.lookupLocked(p)
+	if err != nil || !ok {
+		return false, false
+	}
+	return true, ent.isDir
+}
+
+func (s *SimFS) resolveFilePathLocked(clean string, mustBeDir, forCreate bool) (dirEntry, bool, error) {
+	ent, exists, err := s.lookupLocked(clean)
+	if err != nil {
+		return dirEntry{}, false, err
+	}
+	if exists && ent.isDir {
+		return dirEntry{}, false, vfs.ErrIsDir
+	}
+	if mustBeDir && clean != "." {
+		if exists {
+			return dirEntry{}, false, vfs.ErrNotDir
+		}
+		if forCreate {
+			return dirEntry{}, false, vfs.ErrIsDir
+		}
+		return dirEntry{}, false, vfs.ErrNotExist
+	}
+	return ent, exists, nil
+}
+
 // Open opens or creates a simulated file according to opts.
 func (s *SimFS) Open(name string, opts vfs.OpenOptions) (vfs.File, error) {
-	clean, err := vfs.CleanVirtualPath(name)
-	if err != nil {
-		return nil, err
+	if name == "" {
+		return nil, fmt.Errorf("%w: empty path", vfs.ErrInvalidOptions)
 	}
 	if err := vfs.ValidateOpenOptions(opts); err != nil {
 		return nil, err
@@ -301,12 +328,13 @@ func (s *SimFS) Open(name string, opts vfs.OpenOptions) (vfs.File, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	ent, exists, err := s.lookupLocked(clean)
+	clean, mustBeDir, err := vfs.ResolveVirtualPath(name, s.lookupPathLocked)
 	if err != nil {
 		return nil, err
 	}
-	if exists && ent.isDir {
-		return nil, vfs.ErrIsDir
+	ent, exists, err := s.resolveFilePathLocked(clean, mustBeDir, opts.Create)
+	if err != nil {
+		return nil, err
 	}
 	if exists && opts.Create && opts.Exclusive {
 		return nil, vfs.ErrExist
@@ -351,46 +379,38 @@ func (s *SimFS) Open(name string, opts vfs.OpenOptions) (vfs.File, error) {
 
 // Stat returns size metadata for the named regular file.
 func (s *SimFS) Stat(name string) (vfs.FileInfo, error) {
-	clean, err := vfs.CleanVirtualPath(name)
-	if err != nil {
-		return nil, err
-	}
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	ent, exists, err := s.lookupLocked(clean)
+	clean, mustBeDir, err := vfs.ResolveVirtualPath(name, s.lookupPathLocked)
+	if err != nil {
+		return nil, err
+	}
+	ent, exists, err := s.resolveFilePathLocked(clean, mustBeDir, false)
 	if err != nil {
 		return nil, err
 	}
 	if !exists {
 		return nil, vfs.ErrNotExist
 	}
-	if ent.isDir {
-		return nil, vfs.ErrIsDir
-	}
 	return simFileInfo{size: s.inodes[ent.inodeID].osSize}, nil
 }
 
 // Remove unlinks the named regular file from the live OS directory namespace.
 func (s *SimFS) Remove(name string) error {
-	clean, err := vfs.CleanVirtualPath(name)
-	if err != nil {
-		return err
-	}
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	ent, exists, err := s.lookupLocked(clean)
+	clean, mustBeDir, err := vfs.ResolveVirtualPath(name, s.lookupPathLocked)
+	if err != nil {
+		return err
+	}
+	_, exists, err := s.resolveFilePathLocked(clean, mustBeDir, false)
 	if err != nil {
 		return err
 	}
 	if !exists {
 		return vfs.ErrNotExist
-	}
-	if ent.isDir {
-		return vfs.ErrIsDir
 	}
 	delete(s.osDirEntries[path.Dir(clean)], path.Base(clean))
 	return nil
@@ -398,38 +418,30 @@ func (s *SimFS) Remove(name string) error {
 
 // Rename atomically renames oldPath to newPath in the live OS directory namespace.
 func (s *SimFS) Rename(oldPath, newPath string) error {
-	cleanOld, err := vfs.CleanVirtualPath(oldPath)
-	if err != nil {
-		return err
-	}
-	cleanNew, err := vfs.CleanVirtualPath(newPath)
-	if err != nil {
-		return err
-	}
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	oldEnt, oldExists, err := s.lookupLocked(cleanOld)
+	cleanOld, oldMustBeDir, err := vfs.ResolveVirtualPath(oldPath, s.lookupPathLocked)
+	if err != nil {
+		return err
+	}
+	cleanNew, newMustBeDir, err := vfs.ResolveVirtualPath(newPath, s.lookupPathLocked)
+	if err != nil {
+		return err
+	}
+
+	oldEnt, oldExists, err := s.resolveFilePathLocked(cleanOld, oldMustBeDir, false)
 	if err != nil {
 		return err
 	}
 	if !oldExists {
 		return vfs.ErrNotExist
 	}
-	if oldEnt.isDir {
-		return vfs.ErrIsDir
+	if _, _, err := s.resolveFilePathLocked(cleanNew, newMustBeDir, false); err != nil {
+		return err
 	}
 	if cleanOld == cleanNew {
 		return nil
-	}
-
-	newEnt, newExists, err := s.lookupLocked(cleanNew)
-	if err != nil {
-		return err
-	}
-	if newExists && newEnt.isDir {
-		return vfs.ErrIsDir
 	}
 
 	newParent := path.Dir(cleanNew)
@@ -444,13 +456,13 @@ func (s *SimFS) Rename(oldPath, newPath string) error {
 
 // SyncDir promotes dir's immediate directory entries to durable directory metadata.
 func (s *SimFS) SyncDir(dir string) error {
-	clean, err := vfs.CleanVirtualPath(dir)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	clean, _, err := vfs.ResolveVirtualPath(dir, s.lookupPathLocked)
 	if err != nil {
 		return err
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	ent, exists, err := s.lookupLocked(clean)
 	if err != nil {
@@ -476,16 +488,16 @@ func (s *SimFS) SyncDir(dir string) error {
 
 // MkdirAll creates dir and any missing parent directories in the live OS namespace.
 func (s *SimFS) MkdirAll(dir string) error {
-	clean, err := vfs.CleanVirtualPath(dir)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	clean, _, err := vfs.ResolveVirtualPath(dir, s.lookupPathLocked)
 	if err != nil {
 		return err
 	}
 	if clean == "." {
 		return nil
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	var prefixes []string
 	cur := clean

@@ -467,4 +467,159 @@ func runWritableFSContractSuite(t *testing.T, newFS func(t *testing.T) (fs vfs.F
 			t.Fatalf("Close: %v", err)
 		}
 	})
+
+	t.Run("trailing_slash_and_file_ancestor_dotdot", func(t *testing.T) {
+		fs, base := newFS(t)
+		sub := join(base, "pathsem")
+		if err := fs.MkdirAll(sub); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		a := join(sub, "a.db")
+		b := join(sub, "b.db")
+		c := join(sub, "c.db")
+		for name, payload := range map[string]string{a: "alpha", b: "bravo"} {
+			f, err := fs.Open(name, vfs.OpenOptions{Create: true})
+			if err != nil {
+				t.Fatalf("create %s: %v", name, err)
+			}
+			if _, err := f.WriteAt([]byte(payload), 0); err != nil {
+				t.Fatalf("write %s: %v", name, err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatalf("close %s: %v", name, err)
+			}
+		}
+
+		for _, bad := range []string{a + "/", a + "/."} {
+			if _, err := fs.Open(bad, vfs.OpenOptions{ReadOnly: true}); !errors.Is(err, vfs.ErrNotDir) {
+				t.Fatalf("Open(%q): got %v, want ErrNotDir", bad, err)
+			}
+			if _, err := fs.Stat(bad); !errors.Is(err, vfs.ErrNotDir) {
+				t.Fatalf("Stat(%q): got %v, want ErrNotDir", bad, err)
+			}
+			if err := fs.Remove(bad); !errors.Is(err, vfs.ErrNotDir) {
+				t.Fatalf("Remove(%q): got %v, want ErrNotDir", bad, err)
+			}
+			if err := fs.Rename(bad, c); !errors.Is(err, vfs.ErrNotDir) {
+				t.Fatalf("Rename(%q, %q): got %v, want ErrNotDir", bad, c, err)
+			}
+			if err := fs.Rename(bad, a); !errors.Is(err, vfs.ErrNotDir) {
+				t.Fatalf("Rename(%q, %q): got %v, want ErrNotDir", bad, a, err)
+			}
+		}
+		if err := fs.Rename(a, b+"/"); !errors.Is(err, vfs.ErrNotDir) {
+			t.Fatalf("Rename(%q, %q): got %v, want ErrNotDir", a, b+"/", err)
+		}
+		if err := fs.Rename(a, a+"/"); !errors.Is(err, vfs.ErrNotDir) {
+			t.Fatalf("Rename(%q, %q): got %v, want ErrNotDir", a, a+"/", err)
+		}
+		if err := fs.Rename(a, join(sub, "missing")+"/"); !errors.Is(err, vfs.ErrNotExist) {
+			t.Fatalf("Rename(%q, missing/): got %v, want ErrNotExist", a, err)
+		}
+		noparentMissing := join(join(sub, "noparent"), "missing") + "/"
+		if err := fs.Rename(a, noparentMissing); !errors.Is(err, vfs.ErrNotExist) {
+			t.Fatalf("Rename(%q, noparent/missing/): got %v, want ErrNotExist", a, err)
+		}
+		if _, err := fs.Open(noparentMissing, vfs.OpenOptions{Create: true}); !errors.Is(err, vfs.ErrNotExist) {
+			t.Fatalf("Open(noparent/missing/, Create): got %v, want ErrNotExist", err)
+		}
+		if _, err := fs.Open(a+"/", vfs.OpenOptions{Create: true}); !errors.Is(err, vfs.ErrNotDir) {
+			t.Fatalf("Open(a.db/, Create): got %v, want ErrNotDir", err)
+		}
+
+		// SyncDir / MkdirAll through file ancestors.
+		if err := fs.SyncDir(a + "/"); !errors.Is(err, vfs.ErrNotDir) {
+			t.Fatalf("SyncDir(%q): got %v, want ErrNotDir", a+"/", err)
+		}
+		if err := fs.MkdirAll(a + "/../dir"); !errors.Is(err, vfs.ErrNotDir) {
+			t.Fatalf("MkdirAll(%q): got %v, want ErrNotDir", a+"/../dir", err)
+		}
+
+		dotdot := a + "/../b.db"
+		if _, err := fs.Open(dotdot, vfs.OpenOptions{ReadOnly: true}); !errors.Is(err, vfs.ErrNotDir) {
+			t.Fatalf("Open(%q): got %v, want ErrNotDir", dotdot, err)
+		}
+		if _, err := fs.Stat(dotdot); !errors.Is(err, vfs.ErrNotDir) {
+			t.Fatalf("Stat(%q): got %v, want ErrNotDir", dotdot, err)
+		}
+		if err := fs.Remove(dotdot); !errors.Is(err, vfs.ErrNotDir) {
+			t.Fatalf("Remove(%q): got %v, want ErrNotDir", dotdot, err)
+		}
+		if err := fs.Rename(dotdot, c); !errors.Is(err, vfs.ErrNotDir) {
+			t.Fatalf("Rename(%q, %q): got %v, want ErrNotDir", dotdot, c, err)
+		}
+		// Non-existent intermediate ".." must return ErrNotExist (not collapse away).
+		missingDotdot := join(sub, "missing") + "/../b.db"
+		if _, err := fs.Open(missingDotdot, vfs.OpenOptions{ReadOnly: true}); !errors.Is(err, vfs.ErrNotExist) {
+			t.Fatalf("Open(%q): got %v, want ErrNotExist", missingDotdot, err)
+		}
+
+		// Verify a.db and b.db remain intact.
+		for name, want := range map[string]string{a: "alpha", b: "bravo"} {
+			f, err := fs.Open(name, vfs.OpenOptions{ReadOnly: true})
+			if err != nil {
+				t.Fatalf("reopen %s: %v", name, err)
+			}
+			buf := make([]byte, len(want))
+			if n, err := f.ReadAt(buf, 0); err != nil || n != len(want) || string(buf) != want {
+				t.Fatalf("verify %s: n=%d err=%v got=%q want=%q", name, n, err, buf, want)
+			}
+			_ = f.Close()
+		}
+	})
+}
+
+func TestResolveVirtualPath(t *testing.T) {
+	lookup := func(p string) (bool, bool) {
+		switch p {
+		case "dir", "dir/sub":
+			return true, true
+		case "file.db", "dir/f.db":
+			return true, false
+		default:
+			return false, false
+		}
+	}
+	cases := []struct {
+		in      string
+		lk      func(string) (bool, bool)
+		want    string
+		wantDir bool
+		wantErr error
+	}{
+		{"", lookup, "", false, vfs.ErrInvalidOptions},
+		{".", lookup, ".", true, nil},
+		{"./", lookup, ".", true, nil},
+		{"/", lookup, ".", true, nil},
+		{"..", lookup, "", false, vfs.ErrInvalidOptions},
+		{"dir/../..", lookup, "", false, vfs.ErrInvalidOptions},
+		{"dir/..", lookup, ".", false, nil},
+		{"dir/../", lookup, ".", true, nil},
+		{"dir/sub/../f.db", lookup, "dir/f.db", false, nil},
+		{"dir/./", lookup, "dir", true, nil},
+		{"missing/../file.db", lookup, "", false, vfs.ErrNotExist},
+		{"file.db/../dir", lookup, "", false, vfs.ErrNotDir},
+		{"file.db/child", lookup, "", false, vfs.ErrNotDir},
+		{"dir/sub/../f.db", nil, "dir/f.db", false, nil},
+	}
+	for _, tc := range cases {
+		got, mustDir, err := vfs.ResolveVirtualPath(tc.in, tc.lk)
+		if tc.wantErr != nil {
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("ResolveVirtualPath(%q): err=%v, want %v", tc.in, err, tc.wantErr)
+			}
+			continue
+		}
+		if err != nil || got != tc.want || mustDir != tc.wantDir {
+			t.Fatalf(
+				"ResolveVirtualPath(%q): got (%q, %v, %v), want (%q, %v, nil)",
+				tc.in,
+				got,
+				mustDir,
+				err,
+				tc.want,
+				tc.wantDir,
+			)
+		}
+	}
 }

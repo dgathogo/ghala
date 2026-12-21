@@ -84,6 +84,57 @@ func CleanVirtualPath(p string) (string, error) {
 	return cleaned, nil
 }
 
+// ResolveVirtualPath normalizes a virtual slash-separated path while checking
+// intermediate ancestors via lookup before collapsing ".." segments. It also
+// reports mustBeDir when p ends with "/" or "/." (or equals ".").
+func ResolveVirtualPath(
+	p string,
+	lookup func(path string) (exists, isDir bool),
+) (clean string, mustBeDir bool, err error) {
+	if p == "" {
+		return "", false, fmt.Errorf("%w: empty path", ErrInvalidOptions)
+	}
+	trimmed := strings.TrimLeft(p, "/")
+	if trimmed == "" {
+		return ".", true, nil
+	}
+	mustBeDir = strings.HasSuffix(trimmed, "/") || trimmed == "." || strings.HasSuffix(trimmed, "/.")
+	var parts []string
+	for seg := range strings.SplitSeq(trimmed, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." {
+			if len(parts) == 0 {
+				return "", false, fmt.Errorf("%w: path escapes root: %q", ErrInvalidOptions, p)
+			}
+			if lookup != nil {
+				cur := strings.Join(parts, "/")
+				exists, isDir := lookup(cur)
+				if !exists {
+					return "", false, ErrNotExist
+				}
+				if !isDir {
+					return "", false, ErrNotDir
+				}
+			}
+			parts = parts[:len(parts)-1]
+			continue
+		}
+		if len(parts) > 0 && lookup != nil {
+			cur := strings.Join(parts, "/")
+			if exists, isDir := lookup(cur); exists && !isDir {
+				return "", false, ErrNotDir
+			}
+		}
+		parts = append(parts, seg)
+	}
+	if len(parts) == 0 {
+		return ".", mustBeDir, nil
+	}
+	return strings.Join(parts, "/"), mustBeDir, nil
+}
+
 // FileInfo describes metadata returned by FS.Stat.
 type FileInfo interface {
 	Size() int64

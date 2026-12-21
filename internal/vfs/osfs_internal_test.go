@@ -69,4 +69,81 @@ func TestMapOSPathAndOpenError(t *testing.T) {
 	if got := mapOSPathError(regFile, winPathNotFound); !errors.Is(got, ErrNotDir) {
 		t.Fatalf("mapOSPathError(%q, winPathNotFound) = %v, want ErrNotDir", regFile, got)
 	}
+
+	// Trailing "/." and ".." through a regular file must still detect non-directory ancestors.
+	for _, p := range []string{regFile + "/.", regFile + "/..", regFile + "/", regFile + "/../missing"} {
+		if !hasNonDirAncestor(p) {
+			t.Fatalf("hasNonDirAncestor(%q) = false, want true", p)
+		}
+	}
+	for _, p := range []string{"/", "."} {
+		if hasNonDirAncestor(p) {
+			t.Fatalf("hasNonDirAncestor(%q) = true, want false", p)
+		}
+	}
+
+	// Multiple consecutive leading ".." segments must not collapse into ".".
+	nested := filepath.Join(dir, "d1", "d2")
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	t.Chdir(nested)
+	if !hasNonDirAncestor(filepath.Join("..", "..", "a.db", "child")) {
+		t.Fatalf("hasNonDirAncestor(../../a.db/child) = false, want true")
+	}
+	if !hasNonDirAncestor(filepath.Join("..", "..", "a.db") + "/.") {
+		t.Fatalf("hasNonDirAncestor(../../a.db/.) = false, want true")
+	}
+	// Non-existent intermediate directory before ".." must NOT collapse onto a.db.
+	if hasNonDirAncestor("d2_missing/../../../a.db/child") {
+		t.Fatalf("hasNonDirAncestor(d2_missing/../../../a.db/child) = true, want false")
+	}
+	// Existing intermediate directory before ".." MUST traverse cleanly to a.db.
+	if err := os.MkdirAll(filepath.Join(nested, "d3"), 0o700); err != nil {
+		t.Fatalf("MkdirAll d3: %v", err)
+	}
+	if !hasNonDirAncestor("d3/../../../a.db/child") {
+		t.Fatalf("hasNonDirAncestor(d3/../../../a.db/child) = false, want true")
+	}
+
+	// Symlinked directory preceding ".." must be resolved by the OS, not popped lexically.
+	realSub := filepath.Join(dir, "real", "sub")
+	if err := os.MkdirAll(realSub, 0o700); err != nil {
+		t.Fatalf("MkdirAll real/sub: %v", err)
+	}
+	notDir := filepath.Join(dir, "notdir")
+	if err := os.WriteFile(notDir, []byte("x"), 0o600); err != nil {
+		t.Fatalf("WriteFile notdir: %v", err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(realSub, link); err == nil {
+		symPath := link + "/../notdir/missing"
+		if hasNonDirAncestor(symPath) {
+			t.Fatalf("hasNonDirAncestor(%q) = true, want false (symlink parent resolved to real/)", symPath)
+		}
+	}
+}
+
+func TestMapOSErrorSentinels(t *testing.T) {
+	if err := mapOSError(nil); err != nil {
+		t.Fatalf("mapOSError(nil) = %v, want nil", err)
+	}
+	cases := []struct {
+		in   error
+		want error
+	}{
+		{os.ErrNotExist, ErrNotExist},
+		{os.ErrExist, ErrExist},
+		{os.ErrClosed, ErrClosed},
+		{syscall.EISDIR, ErrIsDir},
+		{syscall.ENOTDIR, ErrNotDir},
+		{syscall.ENOSPC, ErrNoSpace},
+		{syscall.EROFS, ErrReadOnly},
+	}
+	for _, tc := range cases {
+		got := mapOSError(tc.in)
+		if !errors.Is(got, tc.want) || !errors.Is(got, tc.in) {
+			t.Fatalf("mapOSError(%v) = %v, want errors.Is(%v) and errors.Is(%v)", tc.in, got, tc.want, tc.in)
+		}
+	}
 }

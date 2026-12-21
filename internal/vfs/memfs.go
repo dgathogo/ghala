@@ -49,11 +49,39 @@ func (m *MemFS) checkAncestorsLocked(clean string) error {
 	return nil
 }
 
+func (m *MemFS) lookupPathLocked(p string) (exists, isDir bool) {
+	if _, ok := m.dirs[p]; ok {
+		return true, true
+	}
+	if _, ok := m.files[p]; ok {
+		return true, false
+	}
+	return false, false
+}
+
+func (m *MemFS) checkFilePathLocked(clean string, mustBeDir, forCreate bool) error {
+	if _, isDir := m.dirs[clean]; isDir {
+		return ErrIsDir
+	}
+	if mustBeDir && clean != "." {
+		if _, isFile := m.files[clean]; isFile {
+			return ErrNotDir
+		}
+		if forCreate {
+			if _, ok := m.dirs[path.Dir(clean)]; !ok {
+				return ErrNotExist
+			}
+			return ErrIsDir
+		}
+		return ErrNotExist
+	}
+	return nil
+}
+
 // Open opens or creates an in-memory file according to opts.
 func (m *MemFS) Open(name string, opts OpenOptions) (File, error) {
-	clean, err := CleanVirtualPath(name)
-	if err != nil {
-		return nil, err
+	if name == "" {
+		return nil, fmt.Errorf("%w: empty path", ErrInvalidOptions)
 	}
 	if err := ValidateOpenOptions(opts); err != nil {
 		return nil, err
@@ -62,10 +90,11 @@ func (m *MemFS) Open(name string, opts OpenOptions) (File, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if _, isDir := m.dirs[clean]; isDir {
-		return nil, ErrIsDir
+	clean, mustBeDir, err := ResolveVirtualPath(name, m.lookupPathLocked)
+	if err != nil {
+		return nil, err
 	}
-	if err := m.checkAncestorsLocked(clean); err != nil {
+	if err := m.checkFilePathLocked(clean, mustBeDir, opts.Create); err != nil {
 		return nil, err
 	}
 
@@ -105,17 +134,14 @@ func (m *MemFS) Open(name string, opts OpenOptions) (File, error) {
 
 // Stat returns size metadata for the named regular file.
 func (m *MemFS) Stat(name string) (FileInfo, error) {
-	clean, err := CleanVirtualPath(name)
-	if err != nil {
-		return nil, err
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if _, isDir := m.dirs[clean]; isDir {
-		return nil, ErrIsDir
+	clean, mustBeDir, err := ResolveVirtualPath(name, m.lookupPathLocked)
+	if err != nil {
+		return nil, err
 	}
-	if err := m.checkAncestorsLocked(clean); err != nil {
+	if err := m.checkFilePathLocked(clean, mustBeDir, false); err != nil {
 		return nil, err
 	}
 	inode, ok := m.files[clean]
@@ -127,17 +153,14 @@ func (m *MemFS) Stat(name string) (FileInfo, error) {
 
 // Remove unlinks the named regular file (open handles stay valid until closed).
 func (m *MemFS) Remove(name string) error {
-	clean, err := CleanVirtualPath(name)
-	if err != nil {
-		return err
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if _, isDir := m.dirs[clean]; isDir {
-		return ErrIsDir
+	clean, mustBeDir, err := ResolveVirtualPath(name, m.lookupPathLocked)
+	if err != nil {
+		return err
 	}
-	if err := m.checkAncestorsLocked(clean); err != nil {
+	if err := m.checkFilePathLocked(clean, mustBeDir, false); err != nil {
 		return err
 	}
 	if _, ok := m.files[clean]; !ok {
@@ -149,36 +172,30 @@ func (m *MemFS) Remove(name string) error {
 
 // Rename atomically renames oldPath to newPath, replacing any existing regular file.
 func (m *MemFS) Rename(oldPath, newPath string) error {
-	cleanOld, err := CleanVirtualPath(oldPath)
-	if err != nil {
-		return err
-	}
-	cleanNew, err := CleanVirtualPath(newPath)
-	if err != nil {
-		return err
-	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if _, isDir := m.dirs[cleanOld]; isDir {
-		return ErrIsDir
+	cleanOld, oldMustBeDir, err := ResolveVirtualPath(oldPath, m.lookupPathLocked)
+	if err != nil {
+		return err
 	}
-	if err := m.checkAncestorsLocked(cleanOld); err != nil {
+	cleanNew, newMustBeDir, err := ResolveVirtualPath(newPath, m.lookupPathLocked)
+	if err != nil {
+		return err
+	}
+
+	if err := m.checkFilePathLocked(cleanOld, oldMustBeDir, false); err != nil {
 		return err
 	}
 	inode, ok := m.files[cleanOld]
 	if !ok {
 		return ErrNotExist
 	}
+	if err := m.checkFilePathLocked(cleanNew, newMustBeDir, false); err != nil {
+		return err
+	}
 	if cleanOld == cleanNew {
 		return nil
-	}
-	if _, isDir := m.dirs[cleanNew]; isDir {
-		return ErrIsDir
-	}
-	if err := m.checkAncestorsLocked(cleanNew); err != nil {
-		return err
 	}
 	parent := path.Dir(cleanNew)
 	if _, ok := m.dirs[parent]; !ok {
@@ -192,12 +209,13 @@ func (m *MemFS) Rename(oldPath, newPath string) error {
 
 // SyncDir validates that dir exists and is a directory.
 func (m *MemFS) SyncDir(dir string) error {
-	clean, err := CleanVirtualPath(dir)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	clean, _, err := ResolveVirtualPath(dir, m.lookupPathLocked)
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 
 	if _, isFile := m.files[clean]; isFile {
 		return ErrNotDir
@@ -213,12 +231,13 @@ func (m *MemFS) SyncDir(dir string) error {
 
 // MkdirAll creates dir and any missing parent directories.
 func (m *MemFS) MkdirAll(dir string) error {
-	clean, err := CleanVirtualPath(dir)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	clean, _, err := ResolveVirtualPath(dir, m.lookupPathLocked)
 	if err != nil {
 		return err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 
 	if clean == "." {
 		return nil

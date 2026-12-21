@@ -37,6 +37,13 @@ func (f *streamOnlyFile) Stat() (fs.FileInfo, error) {
 	return fstest.MapFS{f.name: {Data: make([]byte, f.size)}}.Stat(f.name)
 }
 
+type statErrFS struct{ err error }
+
+func (s statErrFS) Open(string) (fs.File, error) { return nil, s.err }
+func (s statErrFS) Stat(string) (fs.FileInfo, error) {
+	return nil, s.err
+}
+
 type trackingStreamFS struct {
 	data   []byte
 	closed atomic.Bool
@@ -110,6 +117,47 @@ func TestFSAdapter_EmbedMapAndDirFS(t *testing.T) {
 	}
 	if _, err := mfs.Open("../sub/hello.db", vfs.OpenOptions{ReadOnly: true}); !errors.Is(err, vfs.ErrInvalidOptions) {
 		t.Fatalf("escape path: %v", err)
+	}
+	for _, bad := range []string{"sub/hello.db/", "sub/hello.db/.", "sub/hello.db/../hello.db"} {
+		if _, err := mfs.Open(bad, vfs.OpenOptions{ReadOnly: true}); !errors.Is(err, vfs.ErrNotDir) {
+			t.Fatalf("FSAdapter.Open(%q): got %v, want ErrNotDir", bad, err)
+		}
+		if _, err := mfs.Stat(bad); !errors.Is(err, vfs.ErrNotDir) {
+			t.Fatalf("FSAdapter.Stat(%q): got %v, want ErrNotDir", bad, err)
+		}
+	}
+	// Option validation must precede ResolveVirtualPath fs.Stat probing.
+	if _, err := mfs.Open("missing/../sub/hello.db", vfs.OpenOptions{}); !errors.Is(err, vfs.ErrReadOnly) {
+		t.Fatalf("FSAdapter.Open(missing/../sub/hello.db, rw): got %v, want ErrReadOnly", err)
+	}
+	if _, err := mfs.Open("sub/hello.db/../hello.db", vfs.OpenOptions{}); !errors.Is(err, vfs.ErrReadOnly) {
+		t.Fatalf("FSAdapter.Open(sub/hello.db/../hello.db, rw): got %v, want ErrReadOnly", err)
+	}
+	if _, err := mfs.Open(
+		"missing/../sub/hello.db",
+		vfs.OpenOptions{ReadOnly: true, Exclusive: true},
+	); !errors.Is(
+		err,
+		vfs.ErrReadOnly,
+	) {
+		t.Fatalf("FSAdapter.Open(missing/../sub/hello.db, ro+exclusive): got %v, want ErrReadOnly", err)
+	}
+	if _, err := mfs.Open(
+		"missing/../sub/hello.db",
+		vfs.OpenOptions{ReadOnly: true, Lock: vfs.LockMode(99)},
+	); !errors.Is(
+		err,
+		vfs.ErrInvalidOptions,
+	) {
+		t.Fatalf("FSAdapter.Open(missing/../sub/hello.db, invalid lock): got %v, want ErrInvalidOptions", err)
+	}
+	// Non-ErrNotExist stat errors during ResolveVirtualPath must be preserved.
+	permFS := vfs.FromFS(statErrFS{err: fs.ErrPermission})
+	if _, err := permFS.Open("dir/../other", vfs.OpenOptions{ReadOnly: true}); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("FSAdapter.Open(permErr): got %v, want fs.ErrPermission", err)
+	}
+	if _, err := permFS.Stat("dir/../other"); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("FSAdapter.Stat(permErr): got %v, want fs.ErrPermission", err)
 	}
 	if _, err := mfs.Open("/", vfs.OpenOptions{ReadOnly: true}); !errors.Is(err, vfs.ErrIsDir) {
 		t.Fatalf("root dir: %v", err)

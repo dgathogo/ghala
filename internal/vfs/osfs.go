@@ -132,33 +132,35 @@ func (fs *OSFS) Rename(oldPath, newPath string) error {
 	if oldPath == "" || newPath == "" {
 		return fmt.Errorf("%w: empty path", ErrInvalidOptions)
 	}
-	cleanOld := filepath.Clean(oldPath)
-	cleanNew := filepath.Clean(newPath)
 
-	oldFi, err := os.Stat(cleanOld)
+	oldFi, err := os.Stat(oldPath)
 	if err != nil {
 		return mapOSPathError(oldPath, err)
 	}
 	if oldFi.IsDir() {
 		return ErrIsDir
 	}
-	if cleanOld == cleanNew {
-		return nil
-	}
 
-	newFi, err := os.Stat(cleanNew)
+	newFi, err := os.Stat(newPath)
 	if err == nil {
 		if newFi.IsDir() {
 			return ErrIsDir
+		}
+		if filepath.Clean(oldPath) == filepath.Clean(newPath) {
+			return nil
 		}
 	} else {
 		mapped := mapOSPathError(newPath, err)
 		if !errors.Is(mapped, ErrNotExist) {
 			return mapped
 		}
+		if strings.HasSuffix(newPath, "/") || strings.HasSuffix(newPath, string(filepath.Separator)) {
+			// Return ErrNotExist directly on non-existent trailing-slash targets: Linux renameat2 returns ENOTDIR.
+			return mapped
+		}
 	}
 
-	return mapOSPathError(newPath, os.Rename(cleanOld, cleanNew))
+	return mapOSPathError(newPath, os.Rename(oldPath, newPath))
 }
 
 // SyncDir flushes directory metadata for dir to disk.
@@ -403,31 +405,55 @@ func isExistingNonDir(path string) bool {
 	return err == nil && !fi.IsDir()
 }
 
-func hasNonDirAncestor(path string) bool {
-	if path == "" {
+func hasNonDirAncestor(p string) bool {
+	if p == "" {
 		return false
 	}
-	clean := filepath.Clean(path)
-	if (strings.HasSuffix(path, "/") || strings.HasSuffix(path, string(filepath.Separator))) && clean != path {
-		if fi, err := os.Stat(clean); err == nil && !fi.IsDir() {
+	vol := filepath.VolumeName(p)
+	rest := p[len(vol):]
+	if filepath.Separator != '/' {
+		rest = strings.ReplaceAll(rest, string(filepath.Separator), "/")
+	}
+	isAbs := strings.HasPrefix(rest, "/")
+	mustBeDir := strings.HasSuffix(rest, "/") || rest == "." || strings.HasSuffix(rest, "/.")
+	var parts []string
+	buildPath := func() string {
+		joined := strings.Join(parts, string(filepath.Separator))
+		if isAbs {
+			return vol + string(filepath.Separator) + joined
+		}
+		if joined == "" {
+			if vol != "" {
+				return vol + "."
+			}
+			return "."
+		}
+		return vol + joined
+	}
+	for seg := range strings.SplitSeq(rest, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if len(parts) > 0 {
+			fi, err := os.Stat(buildPath())
+			if err != nil {
+				return false
+			}
+			if !fi.IsDir() {
+				return true
+			}
+		}
+		if seg == ".." && isAbs && len(parts) == 0 {
+			continue
+		}
+		parts = append(parts, seg)
+	}
+	if mustBeDir && len(parts) > 0 {
+		if fi, err := os.Stat(buildPath()); err == nil && !fi.IsDir() {
 			return true
 		}
 	}
-	cur := clean
-	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return false
-		}
-		fi, err := os.Stat(parent)
-		if err == nil {
-			return !fi.IsDir()
-		}
-		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-			return false
-		}
-		cur = parent
-	}
+	return false
 }
 
 func mapOSError(err error) error {
@@ -447,6 +473,8 @@ func mapOSError(err error) error {
 		return fmt.Errorf("%w: %w", ErrNotDir, err)
 	case errors.Is(err, syscall.ENOSPC):
 		return fmt.Errorf("%w: %w", ErrNoSpace, err)
+	case errors.Is(err, syscall.EROFS):
+		return fmt.Errorf("%w: %w", ErrReadOnly, err)
 	default:
 		return err
 	}

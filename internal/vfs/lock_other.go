@@ -2,8 +2,18 @@
 
 package vfs
 
-import "os"
+import (
+	"fmt"
+	"os"
+)
 
-func lockFileOS(*os.File, LockMode) error { return nil }
+func lockFileOS(_ *os.File, mode LockMode) error {
+	if mode == LockNone {
+		return nil
+	}
+	return fmt.Errorf("%w: OS advisory file locking is unsupported on this platform", ErrNotSupported)
+}
 
-func unlockFileOS(*os.File) error { return nil }
+func unlockFileOS(*os.File) error {
+	return fmt.Errorf("%w: OS advisory file locking is unsupported on this platform", ErrNotSupported)
+}

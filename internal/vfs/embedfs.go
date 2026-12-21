@@ -28,13 +28,34 @@ func FromFS(fsys fs.FS) *FSAdapter {
 	return &FSAdapter{fsys: fsys}
 }
 
+func (a *FSAdapter) resolvePath(name string) (clean string, mustBeDir bool, err error) {
+	var statErr error
+	lookup := func(p string) (exists, isDir bool) {
+		fi, serr := fs.Stat(a.fsys, p)
+		if serr != nil {
+			if !errors.Is(serr, fs.ErrNotExist) && statErr == nil {
+				statErr = serr
+			}
+			return false, false
+		}
+		return true, fi.IsDir()
+	}
+	clean, mustBeDir, err = ResolveVirtualPath(name, lookup)
+	if err != nil {
+		if statErr != nil && errors.Is(err, ErrNotExist) {
+			return "", false, mapFSError(statErr)
+		}
+		return "", false, err
+	}
+	return clean, mustBeDir, nil
+}
+
 // Open opens a read-only file from the underlying fs.FS.
 func (a *FSAdapter) Open(name string, opts OpenOptions) (File, error) {
 	if a == nil || a.fsys == nil {
 		return nil, fmt.Errorf("%w: nil fs.FS", ErrInvalidOptions)
 	}
-	clean, err := CleanVirtualPath(name)
-	if err != nil {
+	if _, err := CleanVirtualPath(name); err != nil {
 		return nil, err
 	}
 	if !opts.ReadOnly {
@@ -43,7 +64,21 @@ func (a *FSAdapter) Open(name string, opts OpenOptions) (File, error) {
 	if err := ValidateOpenOptions(opts); err != nil {
 		return nil, err
 	}
+	clean, mustBeDir, err := a.resolvePath(name)
+	if err != nil {
+		return nil, err
+	}
 	if clean == "." {
+		return nil, ErrIsDir
+	}
+	if mustBeDir {
+		fi, serr := fs.Stat(a.fsys, clean)
+		if serr != nil {
+			return nil, mapFSError(serr)
+		}
+		if !fi.IsDir() {
+			return nil, ErrNotDir
+		}
 		return nil, ErrIsDir
 	}
 
@@ -90,7 +125,7 @@ func (a *FSAdapter) Stat(name string) (FileInfo, error) {
 	if a == nil || a.fsys == nil {
 		return nil, fmt.Errorf("%w: nil fs.FS", ErrInvalidOptions)
 	}
-	clean, err := CleanVirtualPath(name)
+	clean, mustBeDir, err := a.resolvePath(name)
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +138,9 @@ func (a *FSAdapter) Stat(name string) (FileInfo, error) {
 	}
 	if fi.IsDir() {
 		return nil, ErrIsDir
+	}
+	if mustBeDir {
+		return nil, ErrNotDir
 	}
 	return roFileInfo{size: fi.Size()}, nil
 }
