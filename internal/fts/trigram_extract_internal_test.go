@@ -10,7 +10,8 @@ func TestAnalyzeRepeatTruncatedExactCleared(t *testing.T) {
 	if err != nil {
 		t.Fatalf("syntax.Parse: %v", err)
 	}
-	info := analyzeRegex(re)
+	var ex trigramExtractor
+	info := ex.analyzeRegex(re)
 	if info.exact != nil {
 		t.Fatalf("analyzeRegex(a{10}).exact = %v, want nil", info.exact)
 	}

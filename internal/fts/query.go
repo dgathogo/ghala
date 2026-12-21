@@ -122,12 +122,18 @@ func ParseQuery(input string, opts ParseOptions) (ParsedQuery, error) {
 	return parseQueryInternal(input, m, tk, allowed)
 }
 
+// MaxQueryBytes caps the byte length accepted by ParseQuery.
+const MaxQueryBytes = 1 << 20
+
 func parseQueryInternal(
 	input string,
 	mode QueryMode,
 	tokenizer TokenizerKind,
 	allowedCols map[string]string,
 ) (ParsedQuery, error) {
+	if len(input) > MaxQueryBytes {
+		return ParsedQuery{}, fmt.Errorf("%w: query exceeds maximum size of %d bytes", ErrInvalidQuery, MaxQueryBytes)
+	}
 	if !utf8.ValidString(input) {
 		return ParsedQuery{}, ErrInvalidUTF8
 	}
@@ -178,20 +184,25 @@ type qTok struct {
 func scanQueryTokens(input string, mode QueryMode, allowedCols map[string]string) ([]qTok, error) {
 	var toks []qTok
 	i := 0
+	minusPos := -1
 	for i < len(input) {
 		r, size := utf8.DecodeRuneInString(input[i:])
 		if unicode.IsSpace(r) {
+			minusPos = -1
 			i += size
 			continue
 		}
 		switch r {
 		case '(':
+			minusPos = -1
 			toks = append(toks, qTok{kind: qtLParen})
 			i++
 		case ')':
+			minusPos = -1
 			toks = append(toks, qTok{kind: qtRParen})
 			i++
 		case '"':
+			minusPos = -1
 			phrase, next, err := scanQuotedPhrase(input, i+1, mode)
 			if err != nil {
 				return nil, err
@@ -203,10 +214,12 @@ func scanQueryTokens(input string, mode QueryMode, allowedCols map[string]string
 				nr, _ := utf8.DecodeRuneInString(input[i+1:])
 				if !unicode.IsSpace(nr) && nr != ')' && nr != '-' {
 					toks = append(toks, qTok{kind: qtMinus})
+					minusPos = i
 					i++
 					continue
 				}
 			}
+			minusPos = -1
 			if mode == ModeStrict {
 				return nil, fmt.Errorf("%w: dangling '-'", ErrInvalidQuery)
 			}
@@ -216,6 +229,11 @@ func scanQueryTokens(input string, mode QueryMode, allowedCols map[string]string
 			if err != nil {
 				return nil, err
 			}
+			if len(scanned) == 0 && mode == ModeForgiving && minusPos == i-1 &&
+				len(toks) > 0 && toks[len(toks)-1].kind == qtMinus {
+				toks = toks[:len(toks)-1]
+			}
+			minusPos = -1
 			toks = append(toks, scanned...)
 			i = next
 		}
@@ -268,7 +286,7 @@ func scanWordOrCol(input string, start int, mode QueryMode, allowedCols map[stri
 				if mode == ModeStrict {
 					return nil, 0, fmt.Errorf("%w: unknown column %q", ErrInvalidQuery, colRaw)
 				}
-				return []qTok{{kind: qtWord, raw: colRaw}, {kind: qtWord, raw: rest}}, end, nil
+				return []qTok{makeWordTok(chunk)}, end, nil
 			}
 			if rest != "" {
 				if strings.HasPrefix(rest, "-") {
@@ -365,6 +383,7 @@ func (p *queryParser) parse() (QueryNode, error) {
 }
 
 func (p *queryParser) parseRemainingForgiving(left QueryNode) QueryNode {
+	leftHasPos := hasPositiveClause(left)
 	for p.pos < len(p.toks) {
 		if p.toks[p.pos].kind == qtRParen {
 			p.pos++
@@ -378,13 +397,18 @@ func (p *queryParser) parseRemainingForgiving(left QueryNode) QueryNode {
 		if err != nil || rhs == nil {
 			continue
 		}
+		rhsHasPos := hasPositiveClause(rhs)
 		if left == nil {
 			left = rhs
+			leftHasPos = rhsHasPos
 			continue
 		}
 		op := qtAnd
-		if hasPositiveClause(left) && hasPositiveClause(rhs) {
+		if leftHasPos && rhsHasPos {
 			op = qtOr
+			leftHasPos = leftHasPos && rhsHasPos
+		} else {
+			leftHasPos = leftHasPos || rhsHasPos
 		}
 		left = combineNodes(op, left, rhs)
 	}
@@ -403,6 +427,7 @@ func (p *queryParser) parseOr() (QueryNode, error) {
 	if err != nil {
 		return nil, err
 	}
+	leftHasPos := hasPositiveClause(left)
 
 	for {
 		tok, ok := p.peek()
@@ -420,17 +445,20 @@ func (p *queryParser) parseOr() (QueryNode, error) {
 			}
 			continue
 		}
+		rightHasPos := hasPositiveClause(right)
 		if left == nil {
 			if p.mode == ModeStrict {
 				return nil, fmt.Errorf("%w: missing left operand for OR", ErrInvalidQuery)
 			}
 			left = right
+			leftHasPos = rightHasPos
 			continue
 		}
-		if p.mode == ModeStrict && (!hasPositiveClause(left) || !hasPositiveClause(right)) {
+		if p.mode == ModeStrict && (!leftHasPos || !rightHasPos) {
 			return nil, fmt.Errorf("%w: OR branch cannot be purely negative", ErrInvalidQuery)
 		}
 		left = combineOr(left, right)
+		leftHasPos = leftHasPos && rightHasPos
 	}
 	return left, nil
 }
@@ -440,6 +468,7 @@ func (p *queryParser) parseAnd() (QueryNode, error) {
 	if err != nil {
 		return nil, err
 	}
+	leftHasPos := hasPositiveClause(left)
 
 	for {
 		tok, ok := p.peek()
@@ -461,18 +490,21 @@ func (p *queryParser) parseAnd() (QueryNode, error) {
 			}
 			continue
 		}
+		rightHasPos := hasPositiveClause(right)
 		if left == nil {
 			if p.mode == ModeStrict {
 				return nil, fmt.Errorf("%w: unexpected leading AND", ErrInvalidQuery)
 			}
 			left = right
+			leftHasPos = rightHasPos
 			continue
 		}
 		op := qtAnd
-		if p.mode == ModeForgiving && !explicitAnd {
-			if hasPositiveClause(left) && hasPositiveClause(right) {
-				op = qtOr
-			}
+		if p.mode == ModeForgiving && !explicitAnd && leftHasPos && rightHasPos {
+			op = qtOr
+			leftHasPos = leftHasPos && rightHasPos
+		} else {
+			leftHasPos = leftHasPos || rightHasPos
 		}
 		left = combineNodes(op, left, right)
 	}
@@ -480,8 +512,10 @@ func (p *queryParser) parseAnd() (QueryNode, error) {
 }
 
 func (p *queryParser) parseNot() (QueryNode, error) {
+	var tok qTok
 	for {
-		tok, ok := p.peek()
+		var ok bool
+		tok, ok = p.peek()
 		if !ok {
 			return nil, nil
 		}
@@ -495,10 +529,6 @@ func (p *queryParser) parseNot() (QueryNode, error) {
 		break
 	}
 
-	tok, ok := p.peek()
-	if !ok {
-		return nil, nil
-	}
 	if tok.kind == qtNot || tok.kind == qtMinus {
 		p.pos++
 		if p.mode == ModeStrict {
@@ -510,15 +540,46 @@ func (p *queryParser) parseNot() (QueryNode, error) {
 		if err != nil {
 			return nil, err
 		}
+		negated := true
+		for {
+			nn, isNot := child.(*NotNode)
+			if !isNot {
+				break
+			}
+			if p.mode == ModeStrict {
+				return nil, fmt.Errorf("%w: double negation is not allowed", ErrInvalidQuery)
+			}
+			negated = !negated
+			child = nn.Child
+		}
 		if child == nil {
 			if p.mode == ModeStrict {
 				return nil, fmt.Errorf("%w: missing negation operand", ErrInvalidQuery)
 			}
 			return nil, nil
 		}
+		if negated && p.mode == ModeStrict && containsNotNode(child) {
+			return nil, fmt.Errorf("%w: nested negation is not allowed", ErrInvalidQuery)
+		}
+		if !negated {
+			return child, nil
+		}
 		return &NotNode{Child: child}, nil
 	}
 	return p.parsePrimary()
+}
+
+func containsNotNode(n QueryNode) bool {
+	switch node := n.(type) {
+	case *NotNode:
+		return true
+	case *AndNode:
+		return slices.ContainsFunc(node.Children, containsNotNode)
+	case *OrNode:
+		return slices.ContainsFunc(node.Children, containsNotNode)
+	default:
+		return false
+	}
 }
 
 func (p *queryParser) parsePrimary() (QueryNode, error) {
@@ -593,17 +654,14 @@ func (p *queryParser) parseParenGroup(col string) (QueryNode, error) {
 
 func (p *queryParser) buildWordNode(raw, col string, prefix bool) (QueryNode, error) {
 	if p.tokenizer == TokenizerTrigram {
-		ft, err := TokenizeTrigrams(raw)
-		if err != nil {
-			return nil, err
-		}
-		if len(ft.Terms) == 0 {
+		terms := sortedTrigramsValid(raw)
+		if len(terms) == 0 {
 			if p.mode == ModeStrict {
 				return nil, fmt.Errorf("%w: trigram term %q has fewer than 3 runes", ErrInvalidQuery, raw)
 			}
 			return nil, nil
 		}
-		return trigramTermsNode(ft.Terms, col), nil
+		return trigramTermsNode(terms, col), nil
 	}
 
 	ft, err := TokenizeWords(raw)
@@ -632,17 +690,14 @@ func (p *queryParser) buildWordNode(raw, col string, prefix bool) (QueryNode, er
 
 func (p *queryParser) buildPhraseNode(raw, col string) (QueryNode, error) {
 	if p.tokenizer == TokenizerTrigram {
-		ft, err := TokenizeTrigrams(raw)
-		if err != nil {
-			return nil, err
-		}
-		if len(ft.Terms) == 0 {
+		terms := sortedTrigramsValid(raw)
+		if len(terms) == 0 {
 			if p.mode == ModeStrict {
 				return nil, fmt.Errorf("%w: trigram phrase %q has fewer than 3 runes", ErrInvalidQuery, raw)
 			}
 			return nil, nil
 		}
-		return trigramTermsNode(ft.Terms, col), nil
+		return trigramTermsNode(terms, col), nil
 	}
 
 	ft, err := TokenizeWords(raw)
@@ -665,13 +720,13 @@ func (p *queryParser) buildPhraseNode(raw, col string) (QueryNode, error) {
 	return &PhraseNode{Column: col, Terms: terms}, nil
 }
 
-func trigramTermsNode(terms []TokenFreq, col string) QueryNode {
+func trigramTermsNode(terms []string, col string) QueryNode {
 	if len(terms) == 1 {
-		return &TermNode{Column: col, Term: terms[0].Term}
+		return &TermNode{Column: col, Term: terms[0]}
 	}
 	children := make([]QueryNode, len(terms))
-	for i, tf := range terms {
-		children[i] = &TermNode{Column: col, Term: tf.Term}
+	for i, term := range terms {
+		children[i] = &TermNode{Column: col, Term: term}
 	}
 	return &AndNode{Children: children}
 }
@@ -686,9 +741,9 @@ func combineNodes(op qTokKind, left, right QueryNode) QueryNode {
 func combineAnd(left, right QueryNode) QueryNode {
 	var children []QueryNode
 	if a, ok := left.(*AndNode); ok {
-		children = append(children, a.Children...)
+		children = a.Children
 	} else {
-		children = append(children, left)
+		children = []QueryNode{left}
 	}
 	if a, ok := right.(*AndNode); ok {
 		children = append(children, a.Children...)
@@ -701,9 +756,9 @@ func combineAnd(left, right QueryNode) QueryNode {
 func combineOr(left, right QueryNode) QueryNode {
 	var children []QueryNode
 	if o, ok := left.(*OrNode); ok {
-		children = append(children, o.Children...)
+		children = o.Children
 	} else {
-		children = append(children, left)
+		children = []QueryNode{left}
 	}
 	if o, ok := right.(*OrNode); ok {
 		children = append(children, o.Children...)
@@ -767,8 +822,10 @@ func sanitizeTopLevel(n QueryNode) QueryNode {
 		kept := make([]QueryNode, 0, len(node.Children))
 		hasPos := false
 		for _, c := range node.Children {
-			if _, isNeg := c.(*NotNode); isNeg {
-				kept = append(kept, c)
+			if nn, isNeg := c.(*NotNode); isNeg {
+				if clean := sanitizeNotChild(nn.Child); clean != nil {
+					kept = append(kept, &NotNode{Child: clean})
+				}
 				continue
 			}
 			if sc := sanitizeTopLevel(c); sc != nil {
@@ -787,6 +844,45 @@ func sanitizeTopLevel(n QueryNode) QueryNode {
 		kept := make([]QueryNode, 0, len(node.Children))
 		for _, c := range node.Children {
 			if sc := sanitizeTopLevel(c); sc != nil {
+				kept = append(kept, sc)
+			}
+		}
+		if len(kept) == 0 {
+			return nil
+		}
+		if len(kept) == 1 {
+			return kept[0]
+		}
+		return &OrNode{Children: kept}
+	default:
+		return nil
+	}
+}
+
+func sanitizeNotChild(n QueryNode) QueryNode {
+	switch node := n.(type) {
+	case *TermNode, *PhraseNode:
+		return node
+	case *NotNode:
+		return nil
+	case *AndNode:
+		kept := make([]QueryNode, 0, len(node.Children))
+		for _, c := range node.Children {
+			if sc := sanitizeNotChild(c); sc != nil {
+				kept = append(kept, sc)
+			}
+		}
+		if len(kept) == 0 {
+			return nil
+		}
+		if len(kept) == 1 {
+			return kept[0]
+		}
+		return &AndNode{Children: kept}
+	case *OrNode:
+		kept := make([]QueryNode, 0, len(node.Children))
+		for _, c := range node.Children {
+			if sc := sanitizeNotChild(c); sc != nil {
 				kept = append(kept, sc)
 			}
 		}

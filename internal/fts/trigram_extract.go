@@ -10,9 +10,55 @@ import (
 )
 
 const (
-	maxExactStrings = 16
-	maxRepeatExpand = 8
+	maxExactStrings      = 16
+	maxRepeatExpand      = 8
+	maxExactStringBytes  = 256
+	maxPrefixSuffixBytes = 256
+	maxExtractSteps      = 4096
 )
+
+type trigramExtractor struct {
+	steps      int
+	overBudget bool
+}
+
+func (ex *trigramExtractor) charge() bool {
+	if ex.overBudget {
+		return false
+	}
+	ex.steps++
+	if ex.steps > maxExtractSteps {
+		ex.overBudget = true
+		return false
+	}
+	return true
+}
+
+func truncPrefixBytes(s string) string {
+	if len(s) <= maxPrefixSuffixBytes {
+		return s
+	}
+	cut := maxPrefixSuffixBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+func truncSuffixBytes(s string) string {
+	if len(s) <= maxPrefixSuffixBytes {
+		return s
+	}
+	start := len(s) - maxPrefixSuffixBytes
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
+}
+
+func exactWithinCap(s string) bool {
+	return len(s) <= maxExactStringBytes
+}
 
 // ExtractMandatoryTrigrams extracts a sorted, deduplicated slice of lowercased 3-rune
 // trigrams that must appear in every string matching pattern.
@@ -23,16 +69,9 @@ func ExtractMandatoryTrigrams(pattern string, isRegex bool) (trigrams []string, 
 		return nil, false, ErrInvalidUTF8
 	}
 	if !isRegex {
-		ft, err := TokenizeTrigrams(pattern)
-		if err != nil {
-			return nil, false, err
-		}
-		if len(ft.Terms) == 0 {
+		out := sortedTrigramsValid(pattern)
+		if len(out) == 0 {
 			return nil, false, nil
-		}
-		out := make([]string, len(ft.Terms))
-		for i, tf := range ft.Terms {
-			out[i] = tf.Term
 		}
 		return out, true, nil
 	}
@@ -41,8 +80,9 @@ func ExtractMandatoryTrigrams(pattern string, isRegex bool) (trigrams []string, 
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: %w", ErrInvalidRegex, err)
 	}
-	info := analyzeRegex(re)
-	if info.noMatch || len(info.must) == 0 {
+	var ex trigramExtractor
+	info := ex.analyzeRegex(re)
+	if ex.overBudget || info.noMatch || len(info.must) == 0 {
 		return nil, false, nil
 	}
 	out := make([]string, 0, len(info.must))
@@ -61,8 +101,8 @@ type reInfo struct {
 	noMatch bool
 }
 
-func analyzeRegex(re *syntax.Regexp) reInfo {
-	if re == nil {
+func (ex *trigramExtractor) analyzeRegex(re *syntax.Regexp) reInfo {
+	if re == nil || !ex.charge() {
 		return reInfo{}
 	}
 	switch re.Op {
@@ -82,16 +122,16 @@ func analyzeRegex(re *syntax.Regexp) reInfo {
 		if len(re.Sub) == 0 {
 			return reInfo{}
 		}
-		return analyzeRegex(re.Sub[0])
+		return ex.analyzeRegex(re.Sub[0])
 	case syntax.OpConcat:
-		return analyzeConcat(re.Sub)
+		return ex.analyzeConcat(re.Sub)
 	case syntax.OpAlternate:
-		return analyzeAlternate(re.Sub)
+		return ex.analyzeAlternate(re.Sub)
 	case syntax.OpPlus:
 		if len(re.Sub) == 0 {
 			return reInfo{}
 		}
-		sub := analyzeRegex(re.Sub[0])
+		sub := ex.analyzeRegex(re.Sub[0])
 		if sub.noMatch {
 			return reInfo{noMatch: true}
 		}
@@ -101,7 +141,7 @@ func analyzeRegex(re *syntax.Regexp) reInfo {
 			suffix: sub.suffix,
 		}
 	case syntax.OpRepeat:
-		return analyzeRepeat(re)
+		return ex.analyzeRepeat(re)
 	default:
 		// OpCharClass, OpAnyChar, OpAnyCharNotNL, OpStar, OpQuest.
 		return reInfo{}
@@ -121,11 +161,15 @@ func isUniqueLowerFold(r rune) bool {
 func analyzeLiteral(runes []rune, foldCase bool) reInfo {
 	if !foldCase {
 		s := lowerRunes(runes)
+		var exact []string
+		if exactWithinCap(s) {
+			exact = []string{s}
+		}
 		return reInfo{
 			must:   stringTrigramSet(s),
-			prefix: s,
-			suffix: s,
-			exact:  []string{s},
+			prefix: truncPrefixBytes(s),
+			suffix: truncSuffixBytes(s),
+			exact:  exact,
 		}
 	}
 
@@ -154,19 +198,23 @@ func analyzeLiteral(runes []rune, foldCase bool) reInfo {
 
 	if allSafe {
 		s := lowerRunes(run)
+		var exact []string
+		if exactWithinCap(s) {
+			exact = []string{s}
+		}
 		return reInfo{
 			must:   stringTrigramSet(s),
-			prefix: s,
-			suffix: s,
-			exact:  []string{s},
+			prefix: truncPrefixBytes(s),
+			suffix: truncSuffixBytes(s),
+			exact:  exact,
 		}
 	}
 	if len(run) > 0 {
 		s := lowerRunes(run)
-		suffix = s
+		suffix = truncSuffixBytes(s)
 		must = unionMaps(must, stringTrigramSet(s))
 	}
-	return reInfo{must: must, prefix: prefix, suffix: suffix}
+	return reInfo{must: must, prefix: truncPrefixBytes(prefix), suffix: suffix}
 }
 
 func lowerRunes(runes []rune) string {
@@ -178,18 +226,21 @@ func lowerRunes(runes []rune) string {
 	return b.String()
 }
 
-func analyzeConcat(subs []*syntax.Regexp) reInfo {
+func (ex *trigramExtractor) analyzeConcat(subs []*syntax.Regexp) reInfo {
 	infos := make([]reInfo, len(subs))
 	for i, s := range subs {
-		infos[i] = analyzeRegex(s)
+		infos[i] = ex.analyzeRegex(s)
+		if ex.overBudget {
+			return reInfo{}
+		}
 		if infos[i].noMatch {
 			return reInfo{noMatch: true}
 		}
 	}
-	return concatInfos(infos)
+	return ex.concatInfos(infos)
 }
 
-func concatInfos(infos []reInfo) reInfo {
+func (ex *trigramExtractor) concatInfos(infos []reInfo) reInfo {
 	if len(infos) == 0 {
 		return reInfo{exact: []string{""}}
 	}
@@ -197,48 +248,59 @@ func concatInfos(infos []reInfo) reInfo {
 	if cur.noMatch {
 		return reInfo{noMatch: true}
 	}
+	cur.must = cloneMap(cur.must)
 	for _, next := range infos[1:] {
+		if !ex.charge() {
+			return reInfo{}
+		}
 		if next.noMatch {
 			return reInfo{noMatch: true}
 		}
-		cur = concatPair(cur, next)
+		ex.concatInto(&cur, next)
+		if ex.overBudget {
+			return reInfo{}
+		}
 	}
 	return cur
 }
 
-func concatPair(a, b reInfo) reInfo {
-	must := unionMaps(cloneMap(a.must), b.must)
-	if a.suffix != "" && b.prefix != "" {
-		must = unionMaps(must, stringTrigramSet(a.suffix+b.prefix))
+func (ex *trigramExtractor) concatInto(dst *reInfo, b reInfo) {
+	dst.must = unionMaps(dst.must, b.must)
+
+	var exact []string
+	exactOK := false
+	if dst.exact != nil && b.exact != nil && len(dst.exact)*len(b.exact) <= maxExactStrings {
+		exact, exactOK = ex.cartesianConcatBounded(dst.exact, b.exact)
+		if exactOK {
+			dst.must = unionMaps(dst.must, trigramIntersection(exact))
+		}
+	}
+	singleExactComputed := len(dst.exact) == 1 && len(b.exact) == 1 && exactOK
+	if !singleExactComputed && !ex.overBudget && dst.suffix != "" && b.prefix != "" {
+		dst.must = unionMaps(dst.must, stringTrigramSet(dst.suffix+b.prefix))
 	}
 
-	prefix := a.prefix
-	if len(a.exact) == 1 {
-		prefix = a.exact[0] + b.prefix
+	prefix := dst.prefix
+	if len(dst.exact) == 1 {
+		prefix = truncPrefixBytes(dst.exact[0] + b.prefix)
 	}
 	suffix := b.suffix
 	if len(b.exact) == 1 {
-		suffix = a.suffix + b.exact[0]
+		suffix = truncSuffixBytes(dst.suffix + b.exact[0])
 	}
 
-	var exact []string
-	if a.exact != nil && b.exact != nil && len(a.exact)*len(b.exact) <= maxExactStrings {
-		exact = cartesianConcat(a.exact, b.exact)
-		must = unionMaps(must, trigramIntersection(exact))
-	}
-
-	return reInfo{
-		must:   must,
-		prefix: prefix,
-		suffix: suffix,
-		exact:  exact,
-	}
+	dst.prefix = prefix
+	dst.suffix = suffix
+	dst.exact = exact
 }
 
-func analyzeAlternate(subs []*syntax.Regexp) reInfo {
+func (ex *trigramExtractor) analyzeAlternate(subs []*syntax.Regexp) reInfo {
 	var branches []reInfo
 	for _, s := range subs {
-		b := analyzeRegex(s)
+		b := ex.analyzeRegex(s)
+		if ex.overBudget {
+			return reInfo{}
+		}
 		if !b.noMatch {
 			branches = append(branches, b)
 		}
@@ -316,14 +378,17 @@ func commonRuneSuffix(a, b string) string {
 	return a[ia:]
 }
 
-func analyzeRepeat(re *syntax.Regexp) reInfo {
+func (ex *trigramExtractor) analyzeRepeat(re *syntax.Regexp) reInfo {
 	if len(re.Sub) == 0 {
 		return reInfo{}
 	}
-	sub := analyzeRegex(re.Sub[0])
+	sub := ex.analyzeRegex(re.Sub[0])
+	if ex.overBudget {
+		return reInfo{}
+	}
 	if re.Min == 0 {
 		if re.Max >= 1 && re.Max <= maxRepeatExpand && sub.exact != nil && !sub.noMatch {
-			return expandExactRepeat(sub, 0, re.Max)
+			return ex.expandExactRepeat(sub, 0, re.Max)
 		}
 		return reInfo{}
 	}
@@ -331,7 +396,7 @@ func analyzeRepeat(re *syntax.Regexp) reInfo {
 		return reInfo{noMatch: true}
 	}
 	if re.Max >= re.Min && re.Max <= maxRepeatExpand && sub.exact != nil {
-		return expandExactRepeat(sub, re.Min, re.Max)
+		return ex.expandExactRepeat(sub, re.Min, re.Max)
 	}
 
 	reps := min(re.Min, maxRepeatExpand)
@@ -339,7 +404,10 @@ func analyzeRepeat(re *syntax.Regexp) reInfo {
 	for i := range copies {
 		copies[i] = sub
 	}
-	res := concatInfos(copies)
+	res := ex.concatInfos(copies)
+	if ex.overBudget {
+		return reInfo{}
+	}
 	if re.Max != re.Min || re.Min > maxRepeatExpand {
 		res.exact = nil
 		if re.Max != re.Min {
@@ -349,17 +417,25 @@ func analyzeRepeat(re *syntax.Regexp) reInfo {
 	return res
 }
 
-func expandExactRepeat(sub reInfo, minRep, maxRep int) reInfo {
+func (ex *trigramExtractor) expandExactRepeat(sub reInfo, minRep, maxRep int) reInfo {
 	branches := make([]reInfo, 0, maxRep-minRep+1)
 	cur := reInfo{exact: []string{""}}
 	for k := 0; k <= maxRep; k++ {
+		if !ex.charge() {
+			return reInfo{}
+		}
 		if k >= minRep {
 			branches = append(branches, cur)
 		}
 		if k == maxRep {
 			break
 		}
-		next := concatPair(cur, sub)
+		next := cur
+		next.must = cloneMap(cur.must)
+		ex.concatInto(&next, sub)
+		if ex.overBudget {
+			return reInfo{}
+		}
 		if next.exact == nil {
 			if minRep == 0 {
 				return reInfo{}
@@ -368,7 +444,10 @@ func expandExactRepeat(sub reInfo, minRep, maxRep int) reInfo {
 			for i := range copies {
 				copies[i] = sub
 			}
-			res := concatInfos(copies)
+			res := ex.concatInfos(copies)
+			if ex.overBudget {
+				return reInfo{}
+			}
 			res.exact = nil
 			res.suffix = sub.suffix
 			return res
@@ -378,11 +457,14 @@ func expandExactRepeat(sub reInfo, minRep, maxRep int) reInfo {
 	return unionBranches(branches)
 }
 
-func cartesianConcat(a, b []string) []string {
+func (ex *trigramExtractor) cartesianConcatBounded(a, b []string) ([]string, bool) {
 	out := make([]string, 0, len(a)*len(b))
 	seen := make(map[string]struct{}, len(a)*len(b))
 	for _, sa := range a {
 		for _, sb := range b {
+			if !ex.charge() || len(sa)+len(sb) > maxExactStringBytes {
+				return nil, false
+			}
 			s := sa + sb
 			if _, ok := seen[s]; !ok {
 				seen[s] = struct{}{}
@@ -390,19 +472,11 @@ func cartesianConcat(a, b []string) []string {
 			}
 		}
 	}
-	return out
+	return out, true
 }
 
 func stringTrigramSet(s string) map[string]struct{} {
-	ft, err := TokenizeTrigrams(s)
-	if err != nil || len(ft.Freqs) == 0 {
-		return nil
-	}
-	set := make(map[string]struct{}, len(ft.Freqs))
-	for tri := range ft.Freqs {
-		set[tri] = struct{}{}
-	}
-	return set
+	return addStringTrigrams(nil, s)
 }
 
 func trigramIntersection(strs []string) map[string]struct{} {

@@ -98,30 +98,100 @@ func TokenizeTrigrams(text string) (FieldTokens, error) {
 	if !utf8.ValidString(text) {
 		return FieldTokens{}, ErrInvalidUTF8
 	}
-	runeCount := utf8.RuneCountInString(text)
-	if runeCount < 3 {
+	var tokens []Token
+	var freqs map[string]uint32
+	var intern map[string]string
+	var win [3]rune
+	var triBuf [3 * utf8.UTFMax]byte
+	winLen := 0
+	for _, r := range text {
+		lr := unicode.ToLower(r)
+		if winLen < 3 {
+			win[winLen] = lr
+			winLen++
+			if winLen < 3 {
+				continue
+			}
+		} else {
+			win[0], win[1], win[2] = win[1], win[2], lr
+		}
+		if freqs == nil {
+			freqs = make(map[string]uint32)
+			intern = make(map[string]string)
+		}
+		n := utf8.EncodeRune(triBuf[:], win[0])
+		n += utf8.EncodeRune(triBuf[n:], win[1])
+		n += utf8.EncodeRune(triBuf[n:], win[2])
+		term, ok := intern[string(triBuf[:n])]
+		if !ok {
+			term = string(triBuf[:n])
+			intern[term] = term
+		}
+		freqs[term]++
+		tokens = append(tokens, Token{
+			Term:     term,
+			Position: uint32(len(tokens)),
+		})
+	}
+	if len(tokens) == 0 {
 		return FieldTokens{}, nil
 	}
-
-	runes := make([]rune, 0, runeCount)
-	for _, r := range text {
-		runes = append(runes, unicode.ToLower(r))
+	terms := make([]TokenFreq, 0, len(freqs))
+	for term, freq := range freqs {
+		terms = append(terms, TokenFreq{Term: term, Freq: freq})
 	}
+	slices.SortFunc(terms, func(a, b TokenFreq) int {
+		return strings.Compare(a.Term, b.Term)
+	})
+	return FieldTokens{
+		Tokens: tokens,
+		Freqs:  freqs,
+		Terms:  terms,
+		Length: uint32(len(tokens)),
+	}, nil
+}
 
-	nWin := len(runes) - 2
-	tokens := make([]Token, nWin)
+// addStringTrigrams populates dst with lowercased 3-rune trigrams from valid UTF-8 text.
+func addStringTrigrams(dst map[string]struct{}, text string) map[string]struct{} {
+	var win [3]rune
 	var triBuf [3 * utf8.UTFMax]byte
-	for i := range nWin {
-		n := 0
-		for j := range 3 {
-			n += utf8.EncodeRune(triBuf[n:], runes[i+j])
+	winLen := 0
+	for _, r := range text {
+		lr := unicode.ToLower(r)
+		if winLen < 3 {
+			win[winLen] = lr
+			winLen++
+			if winLen < 3 {
+				continue
+			}
+		} else {
+			win[0], win[1], win[2] = win[1], win[2], lr
 		}
-		tokens[i] = Token{
-			Term:     string(triBuf[:n]),
-			Position: uint32(i),
+		n := utf8.EncodeRune(triBuf[:], win[0])
+		n += utf8.EncodeRune(triBuf[n:], win[1])
+		n += utf8.EncodeRune(triBuf[n:], win[2])
+		if _, ok := dst[string(triBuf[:n])]; !ok {
+			if dst == nil {
+				dst = make(map[string]struct{})
+			}
+			dst[string(triBuf[:n])] = struct{}{}
 		}
 	}
-	return finalizeFieldTokens(tokens), nil
+	return dst
+}
+
+// sortedTrigramsValid returns sorted unique lowercased 3-rune trigrams from valid UTF-8 text.
+func sortedTrigramsValid(text string) []string {
+	set := addStringTrigrams(nil, text)
+	if len(set) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(set))
+	for tri := range set {
+		out = append(out, tri)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // TokenizeDocument tokenizes each field in a multi-column document using the given tokenizer.
@@ -145,7 +215,7 @@ func finalizeFieldTokens(tokens []Token) FieldTokens {
 	if len(tokens) == 0 {
 		return FieldTokens{}
 	}
-	freqs := make(map[string]uint32, len(tokens))
+	freqs := make(map[string]uint32, min(len(tokens), 4096))
 	for _, tok := range tokens {
 		freqs[tok.Term]++
 	}

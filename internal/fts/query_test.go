@@ -421,3 +421,182 @@ func TestParseQueryTrigramAndColumns(t *testing.T) {
 		}
 	}
 }
+
+func assertCompilableAST(t *testing.T, n fts.QueryNode) {
+	t.Helper()
+	var walk func(node fts.QueryNode, underNot, parentIsAnd bool)
+	walk = func(node fts.QueryNode, underNot, parentIsAnd bool) {
+		if node == nil {
+			return
+		}
+		switch x := node.(type) {
+		case *fts.NotNode:
+			if underNot {
+				t.Fatalf("uncompilable nested *NotNode in AST: %#v", n)
+			}
+			if !parentIsAnd {
+				t.Fatalf("uncompilable *NotNode outside *AndNode in AST: %#v", n)
+			}
+			walk(x.Child, true, false)
+		case *fts.AndNode:
+			for _, c := range x.Children {
+				walk(c, underNot, !underNot)
+			}
+		case *fts.OrNode:
+			for _, c := range x.Children {
+				walk(c, underNot, false)
+			}
+		}
+	}
+	walk(n, false, false)
+}
+
+func TestParseQueryNegationColQualifiersAndBounds(t *testing.T) {
+	strictOpts := fts.ParseOptions{
+		Mode:           fts.ModeStrict,
+		Tokenizer:      fts.TokenizerWords,
+		AllowedColumns: []string{"title", "body"},
+	}
+	forgOpts := strictOpts
+	forgOpts.Mode = fts.ModeForgiving
+
+	// Strict mode must reject double negation (including parenthesized) and negated OR with negative branch.
+	strictReject := []string{
+		`--alpha`,
+		`NOT NOT alpha`,
+		`-NOT alpha`,
+		`NOT -alpha`,
+		`alpha AND NOT (-beta)`,
+		`alpha AND -(-beta)`,
+		`alpha AND NOT (NOT beta)`,
+		`alpha AND -(gamma OR -beta)`,
+		`title:--foo`,
+		`title:-`,
+		`title: foo`,
+	}
+	for _, q := range strictReject {
+		if got, err := fts.ParseQuery(q, strictOpts); !errors.Is(err, fts.ErrInvalidQuery) {
+			t.Errorf("strict ParseQuery(%q) = (%#v, %v), want ErrInvalidQuery", q, got.Root, err)
+		}
+	}
+
+	// Forgiving mode must never emit nested *NotNode or *OrNode-with-*NotNode under negation.
+	forgSafe := []string{
+		`alpha AND NOT (-beta)`,
+		`alpha AND -(-beta)`,
+		`alpha AND NOT (NOT beta)`,
+		`alpha AND -(gamma OR -beta)`,
+		`title:--foo`,
+		`title:-`,
+		`title: foo`,
+		`NOT NOT alpha`,
+		`-NOT alpha`,
+		`NOT -alpha`,
+	}
+	for _, q := range forgSafe {
+		got, err := fts.ParseQuery(q, forgOpts)
+		if err != nil {
+			t.Errorf("forgiving ParseQuery(%q) unexpected err = %v", q, err)
+			continue
+		}
+		assertCompilableAST(t, got.Root)
+	}
+
+	// Forgiving '-title: foo' must not leak orphaned '-' onto 'foo'.
+	qOrphan, err := fts.ParseQuery(`bar -title: foo`, forgOpts)
+	if err != nil {
+		t.Fatalf("bar -title: foo: %v", err)
+	}
+	if got := collectTestTerms(qOrphan.Root); !slices.Equal(got, []string{"bar", "foo"}) {
+		t.Errorf("bar -title: foo terms = %v, want [bar foo]", got)
+	}
+	if _, hasNot := qOrphan.Root.(*fts.NotNode); hasNot {
+		t.Errorf("bar -title: foo unexpectedly produced NotNode: %#v", qOrphan.Root)
+	}
+	if an, ok := qOrphan.Root.(*fts.AndNode); ok {
+		for _, c := range an.Children {
+			if _, isNot := c.(*fts.NotNode); isNot {
+				t.Errorf("bar -title: foo leaked negation onto following term: %#v", qOrphan.Root)
+			}
+		}
+	}
+	qOnlyOrphan, err := fts.ParseQuery(`-title: foo`, forgOpts)
+	if err != nil {
+		t.Fatalf("-title: foo: %v", err)
+	}
+	if tn, ok := qOnlyOrphan.Root.(*fts.TermNode); !ok || tn.Term != "foo" {
+		t.Errorf("-title: foo = %#v, want TermNode(foo)", qOnlyOrphan.Root)
+	}
+
+	// Forgiving unknown column with ':' keeps chunk intact for trigrams, prefix wildcard, and negation.
+	triForgOpts := fts.ParseOptions{
+		Mode:           fts.ModeForgiving,
+		Tokenizer:      fts.TokenizerTrigram,
+		AllowedColumns: []string{"title"},
+	}
+	qClock, err := fts.ParseQuery(`12:30`, triForgOpts)
+	if err != nil {
+		t.Fatalf("trigram 12:30: %v", err)
+	}
+	if got := collectTestTerms(qClock.Root); !slices.Equal(got, []string{"12:", "2:3", ":30"}) {
+		t.Errorf("trigram 12:30 terms = %v, want [12: 2:3 :30]", got)
+	}
+	qURL, err := fts.ParseQuery(`http://example.com`, triForgOpts)
+	if err != nil {
+		t.Fatalf("trigram URL: %v", err)
+	}
+	if got := collectTestTerms(qURL.Root); !slices.Contains(got, "://") {
+		t.Errorf("trigram URL terms missing cross-colon '://': %v", got)
+	}
+	qPrefixUnknown, err := fts.ParseQuery(`unknown:val*`, forgOpts)
+	if err != nil {
+		t.Fatalf("unknown:val*: %v", err)
+	}
+	anPrefix, ok := qPrefixUnknown.Root.(*fts.AndNode)
+	if !ok {
+		t.Fatalf("unknown:val* root = %#v, want *fts.AndNode", qPrefixUnknown.Root)
+	}
+	foundValPrefix := false
+	for _, c := range anPrefix.Children {
+		if tn, ok := c.(*fts.TermNode); ok && tn.Term == "val" {
+			if !tn.Prefix {
+				t.Errorf("unknown:val* lost prefix flag on %#v", tn)
+			}
+			foundValPrefix = true
+		}
+	}
+	if !foundValPrefix {
+		t.Errorf("unknown:val* missing 'val' term in %#v", anPrefix.Children)
+	}
+	qNegUnknown, err := fts.ParseQuery(`keep -unknown:val`, forgOpts)
+	if err != nil {
+		t.Fatalf("keep -unknown:val: %v", err)
+	}
+	if an, ok := qNegUnknown.Root.(*fts.AndNode); !ok || len(an.Children) != 2 {
+		t.Errorf("keep -unknown:val = %#v, want 2-child AndNode(keep, NOT unknown:val)", qNegUnknown.Root)
+	} else if _, isNot := an.Children[1].(*fts.NotNode); !isNot {
+		t.Errorf("keep -unknown:val child[1] = %#v, want *fts.NotNode", an.Children[1])
+	}
+
+	// Query exceeding MaxQueryBytes (1 MiB) is rejected.
+	oversized := strings.Repeat("a", (1<<20)+1)
+	if _, err := fts.ParseQuery(oversized, strictOpts); !errors.Is(err, fts.ErrInvalidQuery) {
+		t.Errorf("oversized query err = %v, want ErrInvalidQuery", err)
+	}
+
+	// Flat 20,000-term queries parse cleanly in linear time (well under 1s).
+	many := strings.Repeat("a ", 20000)
+	if _, err := fts.ParseQuery(
+		many,
+		fts.ParseOptions{Mode: fts.ModeForgiving, Tokenizer: fts.TokenizerWords},
+	); err != nil {
+		t.Fatalf("20k-term forgiving query: %v", err)
+	}
+	manyOr := strings.TrimSuffix(strings.Repeat("a OR ", 20000), " OR ")
+	if _, err := fts.ParseQuery(
+		manyOr,
+		fts.ParseOptions{Mode: fts.ModeStrict, Tokenizer: fts.TokenizerWords},
+	); err != nil {
+		t.Fatalf("20k-term strict OR query: %v", err)
+	}
+}

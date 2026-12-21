@@ -130,7 +130,7 @@ func IDF(docCount, df uint64) float64 {
 	if df > docCount {
 		df = docCount
 	}
-	return math.Log(1.0 + (float64(docCount-df)+0.5)/(float64(df)+0.5))
+	return math.Log1p((float64(docCount-df) + 0.5) / (float64(df) + 0.5))
 }
 
 // IDF returns the corpus IDF for a term with document frequency df.
@@ -140,10 +140,10 @@ func (s *BM25FScorer) IDF(df uint64) float64 {
 
 func (s *BM25FScorer) normFactor(field int, fieldLen uint32) float64 {
 	avg := s.fields[field].AvgFieldLen
-	if avg <= 0 {
+	b := s.b[field]
+	if avg <= 0 || b <= 0 {
 		return 1.0
 	}
-	b := s.b[field]
 	return (1.0 - b) + b*(float64(fieldLen)/avg)
 }
 

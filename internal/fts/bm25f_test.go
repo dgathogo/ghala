@@ -275,4 +275,18 @@ func TestBlockMaxUpperBoundNeverPrunes(t *testing.T) {
 		sBothInf > ubBothInf {
 		t.Fatalf("both overflow NaN check: score=%v ub=%v", sBothInf, ubBothInf)
 	}
+
+	// b == 0 with tiny AvgFieldLen must not compute 0.0 * +Inf = NaN.
+	scZeroB, err := fts.NewBM25FScorer([]fts.FieldStats{{AvgFieldLen: 1e-305, DocCount: 10}}, fts.BM25FConfig{
+		K1: 1.2,
+		B:  []float64{0.0},
+	})
+	if err != nil {
+		t.Fatalf("NewBM25FScorer scZeroB: %v", err)
+	}
+	sZB := scZeroB.ScoreTerm(2, []uint32{2}, []uint32{1_000_000}, []float64{1.0})
+	ubZB := scZeroB.BlockMaxScore(2, []fts.FieldBlockBound{{MaxTF: 2, MinFieldLen: 1_000_000}}, []float64{1.0})
+	if math.IsNaN(sZB) || math.IsInf(sZB, 0) || math.IsNaN(ubZB) || math.IsInf(ubZB, 0) || sZB > ubZB {
+		t.Fatalf("b=0 tiny avg NaN check: score=%v ub=%v", sZB, ubZB)
+	}
 }

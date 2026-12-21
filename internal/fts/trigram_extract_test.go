@@ -270,3 +270,62 @@ func TestExtractMandatoryTrigramsZeroFalseNegatives(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractMandatoryTrigramsBoundedExpansionAndConcat(t *testing.T) {
+	// Nested bounded repeat amplification must stay fast, bounded, and sound.
+	ampPat := `(?:a|b|c|d)(?:(?:(?:abcdefgh){3}){3}){4}`
+	tris, acc, err := fts.ExtractMandatoryTrigrams(ampPat, true)
+	if err != nil {
+		t.Fatalf("ExtractMandatoryTrigrams(ampPat): %v", err)
+	}
+	if acc {
+		sample := "a" + strings.Repeat("abcdefgh", 3*3*4)
+		ft, err := fts.TokenizeTrigrams(sample)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tri := range tris {
+			if ft.Freqs[tri] == 0 {
+				t.Fatalf("FALSE NEGATIVE on bounded repeat pattern: missing %q", tri)
+			}
+		}
+	}
+
+	// Single-exact concat exceeding exact cap must still retain boundary trigrams.
+	longConcat := `(ab)(` + strings.Repeat("c", 255) + `)`
+	longTris, longAcc, err := fts.ExtractMandatoryTrigrams(longConcat, true)
+	if err != nil {
+		t.Fatalf("ExtractMandatoryTrigrams(longConcat): %v", err)
+	}
+	if !longAcc || !slices.Contains(longTris, "abc") {
+		t.Fatalf("longConcat lost boundary trigram 'abc': acc=%v tris=%v", longAcc, longTris)
+	}
+
+	// 1,000-segment concatenation must complete quickly and soundly.
+	var sb strings.Builder
+	var doc strings.Builder
+	for i := range 1000 {
+		if i > 0 {
+			sb.WriteString(".*")
+			doc.WriteByte(' ')
+		}
+		tok := "abc"
+		sb.WriteString(tok)
+		doc.WriteString(tok)
+	}
+	catTris, catAcc, err := fts.ExtractMandatoryTrigrams(sb.String(), true)
+	if err != nil {
+		t.Fatalf("ExtractMandatoryTrigrams(1000-concat): %v", err)
+	}
+	if catAcc {
+		ft, err := fts.TokenizeTrigrams(doc.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tri := range catTris {
+			if ft.Freqs[tri] == 0 {
+				t.Fatalf("FALSE NEGATIVE on 1000-concat: missing %q", tri)
+			}
+		}
+	}
+}
