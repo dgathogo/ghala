@@ -381,6 +381,64 @@ func TestDecodeSuperblockValidationOrderAndErrors(t *testing.T) {
 	if _, err := plainSB.EncodeSlot(&s1, badMeta, nil); !errors.Is(err, ErrCorruptSuperblock) {
 		t.Fatalf("EncodeSlot bad SchemaRootPageID err = %v, want ErrCorruptSuperblock", err)
 	}
+
+	// Table-driven invalid superblock metadata checks across both EncodeSlot and valid-CRC DecodeSuperblock.
+	sealPlainSlot := func(sb *Superblock, slotIdx int, meta SuperblockMeta) Buffer {
+		var pbuf Buffer
+		copy(pbuf[:SuperblockPrefixLen], sb.RawPrefix[:])
+		var slot [SuperblockSlotSize]byte
+		binary.LittleEndian.PutUint64(slot[4:12], meta.MetaSeq)
+		binary.LittleEndian.PutUint64(slot[12:20], meta.CheckpointLSN)
+		binary.LittleEndian.PutUint64(slot[20:28], meta.WALGeneration)
+		binary.LittleEndian.PutUint32(slot[28:32], meta.TotalPages)
+		binary.LittleEndian.PutUint32(slot[32:36], uint32(meta.SchemaRootPageID))
+		binary.LittleEndian.PutUint64(slot[36:44], meta.SchemaEpoch)
+		binary.LittleEndian.PutUint32(slot[44:48], uint32(meta.FreeListHead))
+		binary.LittleEndian.PutUint32(slot[48:52], meta.FreeListTotalPages)
+		binary.LittleEndian.PutUint64(slot[52:60], meta.EncryptedPageWrites)
+		binary.LittleEndian.PutUint64(slot[60:68], meta.DynamicReadCompatFlags)
+		binary.LittleEndian.PutUint64(slot[68:76], meta.DynamicWriteCompatFlags)
+		binary.LittleEndian.PutUint32(slot[0:4], slotCRC32C(slotIdx, &sb.RawPrefix, slot[4:sbSlotPlaintextSize]))
+		off := SuperblockSlot0Off
+		if slotIdx == 1 {
+			off = SuperblockSlot1Off
+		}
+		copy(pbuf[off:off+SuperblockSlotSize], slot[:])
+		return pbuf
+	}
+	baseMeta := plainSB.Meta
+	baseMeta.MetaSeq = 1
+	baseMeta.TotalPages = 10
+	baseMeta.SchemaRootPageID = 1
+	baseBuf := sealPlainSlot(plainSB, 0, baseMeta)
+	if _, _, err := DecodeSuperblock(&baseBuf, nil, false); err != nil {
+		t.Fatalf("sealPlainSlot unmutated baseline failed: %v", err)
+	}
+	for _, tc := range []struct {
+		name    string
+		slotIdx int
+		mutate  func(m *SuperblockMeta)
+	}{
+		{"meta_seq_zero", 1, func(m *SuperblockMeta) { m.MetaSeq = 0 }},
+		{"wal_gen_zero", 0, func(m *SuperblockMeta) { m.WALGeneration = 0 }},
+		{"total_pages_zero", 0, func(m *SuperblockMeta) { m.TotalPages = 0; m.SchemaRootPageID = 0 }},
+		{"schema_root_oob", 0, func(m *SuperblockMeta) { m.SchemaRootPageID = ID(m.TotalPages) }},
+		{"freelist_head_oob", 0, func(m *SuperblockMeta) { m.FreeListHead = ID(m.TotalPages); m.FreeListTotalPages = 1 }},
+		{"freelist_head_without_count", 0, func(m *SuperblockMeta) { m.FreeListHead = 2; m.FreeListTotalPages = 0 }},
+		{"freelist_count_without_head", 0, func(m *SuperblockMeta) { m.FreeListHead = 0; m.FreeListTotalPages = 1 }},
+		{"freelist_count_oob", 0, func(m *SuperblockMeta) { m.FreeListHead = 2; m.FreeListTotalPages = m.TotalPages }},
+		{"plain_with_enc_writes", 0, func(m *SuperblockMeta) { m.EncryptedPageWrites = 1 }},
+	} {
+		m := baseMeta
+		tc.mutate(&m)
+		if _, err := plainSB.EncodeSlot(&s1, m, nil); !errors.Is(err, ErrCorruptSuperblock) {
+			t.Fatalf("EncodeSlot(%s): err = %v, want ErrCorruptSuperblock", tc.name, err)
+		}
+		badBuf := sealPlainSlot(plainSB, tc.slotIdx, m)
+		if _, _, err := DecodeSuperblock(&badBuf, nil, false); !errors.Is(err, ErrCorruptSuperblock) {
+			t.Fatalf("DecodeSuperblock(%s): err = %v, want ErrCorruptSuperblock", tc.name, err)
+		}
+	}
 }
 
 func TestWALPage0OddEvenAndKeyBudgetGuards(t *testing.T) {
@@ -420,6 +478,59 @@ func TestWALPage0OddEvenAndKeyBudgetGuards(t *testing.T) {
 			if decoded.MetaSeq != 1 || decoded.SchemaRootPageID != 4 || decoded.FreeListTotalPages != 3 {
 				t.Fatalf("DecodeWALPage0 mismatch: %+v", decoded)
 			}
+		}
+
+		// Mismatched RawPrefix and odd MetaSeq != 1 must fail DecodeWALPage0 and InspectWALPage0.
+		var validWALPage0 Buffer
+		if err := sb.EncodeWALPage0(&validWALPage0, sb.Meta, c); err != nil {
+			t.Fatalf("EncodeWALPage0 valid: %v", err)
+		}
+		badPrefix := validWALPage0
+		badPrefix[32] ^= 0x01
+		if _, err := sb.DecodeWALPage0(&badPrefix, c); !errors.Is(err, ErrCorruptSuperblock) {
+			t.Fatalf("DecodeWALPage0 bad RawPrefix (enc=%v): err = %v, want ErrCorruptSuperblock", encrypted, err)
+		}
+		if _, err := InspectWALPage0(
+			&badPrefix,
+			sb.RawPrefix,
+			sb.WriteCompatFlags,
+			c,
+		); !errors.Is(err, ErrCorruptSuperblock) {
+			t.Fatalf(
+				"InspectWALPage0 bad RawPrefix (enc=%v): err = %v, want ErrCorruptSuperblock",
+				encrypted,
+				err,
+			)
+		}
+
+		oddSeqMeta := sb.Meta
+		oddSeqMeta.MetaSeq = 3 // maps to slotIdx 0, but WAL Page 0 requires MetaSeq == 1
+		var oddSeqSlot [SuperblockSlotSize]byte
+		off, err := sb.EncodeSlot(&oddSeqSlot, oddSeqMeta, c)
+		if err != nil || off != SuperblockSlot0Off {
+			t.Fatalf("EncodeSlot(MetaSeq=3, enc=%v): off=%d err=%v", encrypted, off, err)
+		}
+		var oddSeqBuf Buffer
+		copy(oddSeqBuf[:SuperblockPrefixLen], sb.RawPrefix[:])
+		copy(oddSeqBuf[off:off+SuperblockSlotSize], oddSeqSlot[:])
+		if _, err := sb.DecodeWALPage0(&oddSeqBuf, c); !errors.Is(err, ErrCorruptSuperblock) {
+			t.Fatalf(
+				"DecodeWALPage0 MetaSeq=3 (enc=%v): err = %v, want ErrCorruptSuperblock",
+				encrypted,
+				err,
+			)
+		}
+		if _, err := InspectWALPage0(
+			&oddSeqBuf,
+			sb.RawPrefix,
+			sb.WriteCompatFlags,
+			c,
+		); !errors.Is(err, ErrCorruptSuperblock) {
+			t.Fatalf(
+				"InspectWALPage0 MetaSeq=3 (enc=%v): err = %v, want ErrCorruptSuperblock",
+				encrypted,
+				err,
+			)
 		}
 
 		// DecodeWALPage0 enforces DynamicReadCompatFlags and preserves DynamicWriteCompatFlags.

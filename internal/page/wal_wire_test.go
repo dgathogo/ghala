@@ -186,6 +186,73 @@ func TestWALFrameHeaderPayloadCRCAndTxDigest(t *testing.T) {
 		}
 	}
 
+	// Valid-CRC hostile frame headers must fail DecodeWALFrameHeader with ErrCorruptWAL (never ErrCounterExhausted).
+	recomputeWALFrameHeaderCRC := func(buf *[WALFrameHeaderSize]byte) {
+		binary.LittleEndian.PutUint32(buf[44:48], walFrameHeaderCRC32C(dbSalt, walGen, buf[:44]))
+	}
+	var validRaw [WALFrameHeaderSize]byte
+	if err := EncodeWALFrameHeader(
+		&validRaw,
+		WALFrameHeader{Type: FramePage, PageID: 3, LSN: 10, TxID: 1, PayloadCRC32C: payloadCRC},
+		dbSalt,
+		walGen,
+	); err != nil {
+		t.Fatalf("EncodeWALFrameHeader base: %v", err)
+	}
+	badResFrame := validRaw
+	badResFrame[2] = 1
+	recomputeWALFrameHeaderCRC(&badResFrame)
+	if _, err := DecodeWALFrameHeader(makeExactBuf(badResFrame[:]), dbSalt, walGen); !errors.Is(err, ErrCorruptWAL) {
+		t.Fatalf("non-zero reserved bytes err = %v, want ErrCorruptWAL", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(b *[WALFrameHeaderSize]byte)
+	}{
+		{"invalid_type", func(b *[WALFrameHeaderSize]byte) { b[0] = 0 }},
+		{"non_zero_flags", func(b *[WALFrameHeaderSize]byte) { b[1] = 1 }},
+		{"max_lsn", func(b *[WALFrameHeaderSize]byte) { binary.LittleEndian.PutUint64(b[8:16], math.MaxUint64) }},
+		{"zero_txid", func(b *[WALFrameHeaderSize]byte) { binary.LittleEndian.PutUint64(b[16:24], 0) }},
+		{"max_txid", func(b *[WALFrameHeaderSize]byte) { binary.LittleEndian.PutUint64(b[16:24], math.MaxUint64) }},
+		{"page_control_id", func(b *[WALFrameHeaderSize]byte) { binary.LittleEndian.PutUint32(b[4:8], uint32(ControlPageID)) }},
+		{"page_aux64", func(b *[WALFrameHeaderSize]byte) { binary.LittleEndian.PutUint64(b[24:32], 1) }},
+		{"commit_zero_pages", func(b *[WALFrameHeaderSize]byte) {
+			b[0] = byte(FrameCommit)
+			binary.LittleEndian.PutUint32(b[4:8], uint32(ControlPageID))
+			binary.LittleEndian.PutUint32(b[32:36], 0)
+			binary.LittleEndian.PutUint32(b[40:44], 0)
+		}},
+		{"rollback_target_ge_lsn", func(b *[WALFrameHeaderSize]byte) {
+			b[0] = byte(FrameRollbackTo)
+			binary.LittleEndian.PutUint32(b[4:8], uint32(ControlPageID))
+			binary.LittleEndian.PutUint64(b[24:32], 10)
+			binary.LittleEndian.PutUint32(b[40:44], 0)
+		}},
+		{"abort_nonzero_digest", func(b *[WALFrameHeaderSize]byte) {
+			b[0] = byte(FrameAbort)
+			binary.LittleEndian.PutUint32(b[4:8], uint32(ControlPageID))
+			binary.LittleEndian.PutUint32(b[36:40], 1)
+			binary.LittleEndian.PutUint32(b[40:44], 0)
+		}},
+	} {
+		fbuf := validRaw
+		tc.mutate(&fbuf)
+		recomputeWALFrameHeaderCRC(&fbuf)
+		_, err := DecodeWALFrameHeader(makeExactBuf(fbuf[:]), dbSalt, walGen)
+		if !errors.Is(err, ErrCorruptWAL) || errors.Is(err, ErrCounterExhausted) {
+			t.Fatalf("DecodeWALFrameHeader(%s): err = %v, want ErrCorruptWAL (not ErrCounterExhausted)", tc.name, err)
+		}
+	}
+	for _, args := range [][2]uint64{{0, walGen}, {dbSalt, 0}, {dbSalt, math.MaxUint64}} {
+		_, err := DecodeWALFrameHeader(makeExactBuf(validRaw[:]), args[0], args[1])
+		if !errors.Is(err, ErrCorruptWAL) || errors.Is(err, ErrCounterExhausted) {
+			t.Fatalf(
+				"DecodeWALFrameHeader(salt=%d, gen=%d): err = %v, want ErrCorruptWAL (not ErrCounterExhausted)",
+				args[0], args[1], err,
+			)
+		}
+	}
+
 	// TxDigest streaming vs TxDigestSum parity.
 	entries := []TxDigestEntry{
 		{WALOffset: 8192, HeaderCRC32C: 0x11111111, PayloadCRC32C: 0x22222222},
