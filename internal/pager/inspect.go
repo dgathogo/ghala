@@ -201,6 +201,7 @@ type walInspectScan struct {
 	hasPriorMeta        bool
 	lastValidCommitLSN  uint64
 	sawCheckpointAnchor bool
+	invalidAnchor       bool
 }
 
 func (w *walInspectScan) close() {
@@ -290,6 +291,7 @@ func scanWALForInspect(sess *inspectSession) (*walInspectScan, error) {
 	if sess.sb.Decrypted && sess.sb.ActiveMeta != nil {
 		if scan.lastValidCommitLSN < sess.sb.ActiveMeta.CheckpointLSN ||
 			(activeHdr.BaseCheckpointLSN < sess.sb.ActiveMeta.CheckpointLSN && !scan.sawCheckpointAnchor) {
+			scan.invalidAnchor = true
 			scan.report.Errors = append(scan.report.Errors, ErrCorruptWAL.Error())
 		}
 	}
@@ -543,7 +545,7 @@ func InspectPage(fsys vfs.FS, dbPath string, pageID page.ID, opts InspectOptions
 		Source:         "base",
 	}
 
-	if scan != nil && !scan.report.StaleGeneration {
+	if scan != nil && !scan.report.StaleGeneration && !scan.invalidAnchor {
 		if loc, ok := scan.committedPages[pageID]; ok {
 			if rerr := readFullAt(scan.walFile, buf[:], loc.walOffset+WALFrameHeaderSize); rerr != nil {
 				if errors.Is(rerr, io.EOF) {
@@ -622,7 +624,7 @@ func InspectFreelist(fsys vfs.FS, dbPath string, opts InspectOptions) (FreelistI
 		if err != nil {
 			return FreelistInspectReport{}, err
 		}
-		if scan != nil && !scan.report.StaleGeneration && scan.hasPriorMeta &&
+		if scan != nil && !scan.report.StaleGeneration && !scan.invalidAnchor && scan.hasPriorMeta &&
 			scan.lastValidCommitLSN > meta.CheckpointLSN {
 			meta = scan.priorMeta
 			source = "wal"
@@ -642,20 +644,30 @@ func InspectFreelist(fsys vfs.FS, dbPath string, opts InspectOptions) (FreelistI
 	}
 
 	seen := make(map[page.ID]struct{})
+	var counted uint64
 	curr := meta.FreeListHead
 	for curr != 0 {
 		if _, dup := seen[curr]; dup {
 			rep.Issues = append(rep.Issues, fmt.Sprintf("freelist trunk cycle at page %d", curr))
 			break
 		}
-		seen[curr] = struct{}{}
-		if curr == page.SuperblockPageID || uint32(curr) >= meta.TotalPages {
+		if curr == page.SuperblockPageID ||
+			(meta.SchemaRootPageID != 0 && curr == meta.SchemaRootPageID) ||
+			uint32(curr) >= meta.TotalPages {
 			rep.Issues = append(
 				rep.Issues,
 				fmt.Sprintf("freelist trunk page %d out of bounds [1, %d)", curr, meta.TotalPages),
 			)
 			break
 		}
+		if counted+1 > uint64(meta.FreeListTotalPages) {
+			rep.Issues = append(
+				rep.Issues,
+				fmt.Sprintf("freelist count exceeds meta total %d at trunk page %d", meta.FreeListTotalPages, curr),
+			)
+			break
+		}
+		seen[curr] = struct{}{}
 
 		rawBuf, srcLabel, rerr := readInspectRawPage(sess, scan, curr)
 		if rerr != nil {
@@ -672,18 +684,49 @@ func InspectFreelist(fsys vfs.FS, dbPath string, opts InspectOptions) (FreelistI
 			rep.Issues = append(rep.Issues, fmt.Sprintf("decode trunk header page %d: %v", curr, herr))
 			break
 		}
+		counted++
+		exceeded := false
 		for i := range entryCount {
 			eid, eerr := page.ReadFreeListTrunkEntry(plain[:usable], i)
 			if eerr != nil {
 				rep.Issues = append(rep.Issues, fmt.Sprintf("trunk page %d entry %d: %v", curr, i, eerr))
+				exceeded = true
 				break
 			}
-			if eid == page.SuperblockPageID || uint32(eid) >= meta.TotalPages {
+			if eid == page.SuperblockPageID ||
+				(meta.SchemaRootPageID != 0 && eid == meta.SchemaRootPageID) ||
+				uint32(eid) >= meta.TotalPages {
 				rep.Issues = append(
 					rep.Issues,
-					fmt.Sprintf("trunk page %d entry %d page %d out of bounds", curr, i, eid),
+					fmt.Sprintf(
+						"trunk page %d entry %d page %d out of bounds or collides with schema root",
+						curr,
+						i,
+						eid,
+					),
 				)
+			} else if _, dup := seen[eid]; dup {
+				rep.Issues = append(
+					rep.Issues,
+					fmt.Sprintf("trunk page %d entry %d duplicates page %d", curr, i, eid),
+				)
+			} else {
+				seen[eid] = struct{}{}
 			}
+			if counted+1 > uint64(meta.FreeListTotalPages) {
+				rep.Issues = append(
+					rep.Issues,
+					fmt.Sprintf(
+						"freelist count exceeds meta total %d at trunk page %d entry %d",
+						meta.FreeListTotalPages,
+						curr,
+						i,
+					),
+				)
+				exceeded = true
+				break
+			}
+			counted++
 		}
 
 		rep.Trunks = append(rep.Trunks, FreeListTrunkInspect{
@@ -693,9 +736,12 @@ func InspectFreelist(fsys vfs.FS, dbPath string, opts InspectOptions) (FreelistI
 			Source:     srcLabel,
 		})
 		rep.TrunkCount++
-		rep.CountedFreePages += 1 + entryCount
+		if exceeded {
+			break
+		}
 		curr = nextTrunk
 	}
+	rep.CountedFreePages = uint32(counted)
 
 	rep.MatchesMetaTotal = len(rep.Issues) == 0 && rep.CountedFreePages == rep.FreeListTotalPages
 	return rep, nil
@@ -703,7 +749,7 @@ func InspectFreelist(fsys vfs.FS, dbPath string, opts InspectOptions) (FreelistI
 
 func readInspectRawPage(sess *inspectSession, scan *walInspectScan, id page.ID) (page.Buffer, string, error) {
 	var buf page.Buffer
-	if scan != nil && !scan.report.StaleGeneration {
+	if scan != nil && !scan.report.StaleGeneration && !scan.invalidAnchor {
 		if loc, ok := scan.committedPages[id]; ok {
 			if err := readFullAt(scan.walFile, buf[:], loc.walOffset+WALFrameHeaderSize); err != nil {
 				return buf, "", err

@@ -404,14 +404,14 @@ func (p *bufferPool) makeWritablePageLocked(pins *pinTable, slotIdx int32, id pa
 
 func (p *bufferPool) claimCleanVictimLocked() (int32, bool) {
 	n := len(p.slots)
-	for range 2 * n {
+	for step := range 2 * n {
 		idx := p.clockHand
 		p.clockHand = (idx + 1) % n
 		s := &p.slots[idx]
 		if s.currentPinCount() != 0 || s.loading || s.flushing || s.needsWALFlush {
 			continue
 		}
-		if s.refBit.Swap(false) {
+		if step < n && s.refBit.Swap(false) {
 			continue
 		}
 		if !s.tryClaimZeroPinBusy() {

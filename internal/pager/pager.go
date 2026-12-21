@@ -1048,7 +1048,6 @@ func (p *Pager) Close() error {
 	p.writeSem <- struct{}{}
 
 	p.stateMu.Lock()
-	p.closed = true
 	broken := p.brokenErr != nil
 	clear(p.encryptionKey)
 	p.stateMu.Unlock()
@@ -1067,15 +1066,19 @@ func (p *Pager) Close() error {
 		recordErr(p.walFile.Close())
 	}
 	if p.lockFile != nil {
-		recordErr(p.lockFile.Unlock())
-		recordErr(p.lockFile.Close())
 		if p.dbFile != nil {
 			recordErr(p.dbFile.Close())
 		}
+		recordErr(p.lockFile.Unlock())
+		recordErr(p.lockFile.Close())
 	} else if p.dbFile != nil {
 		recordErr(p.dbFile.Unlock())
 		recordErr(p.dbFile.Close())
 	}
+
+	p.stateMu.Lock()
+	p.closed = true
+	p.stateMu.Unlock()
 
 	<-p.writeSem
 	<-p.ckptSem

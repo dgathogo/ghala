@@ -482,16 +482,38 @@ func (p *bufferPool) restoreDirtySlot(
 	if idx, ok := p.pageMap[id]; ok {
 		s := &p.slots[idx]
 		if s.dirtyTxID == txID && !s.loading && !s.flushing {
-			s.data = *buf
-			s.verified.Store(0)
-			if !s.needsWALFlush {
-				s.needsWALFlush = true
-				p.dirtyUnflushedCount++
+			if !s.needsWALFlush && p.dirtyUnflushedCount+p.reservedBlindSlots >= p.maxDirtyFrames {
+				if err := p.preDrainDirtyForLocked(ctx, txID, 1); err != nil {
+					p.mu.Unlock()
+					return err
+				}
+				if idx2, ok2 := p.pageMap[id]; ok2 {
+					s2 := &p.slots[idx2]
+					if s2.dirtyTxID == txID && !s2.loading && !s2.flushing {
+						s2.data = *buf
+						s2.verified.Store(0)
+						if !s2.needsWALFlush {
+							s2.needsWALFlush = true
+							p.dirtyUnflushedCount++
+						}
+						s2.slotLSN = prevSlotLSN
+						s2.refBit.Store(true)
+						p.mu.Unlock()
+						return nil
+					}
+				}
+			} else {
+				s.data = *buf
+				s.verified.Store(0)
+				if !s.needsWALFlush {
+					s.needsWALFlush = true
+					p.dirtyUnflushedCount++
+				}
+				s.slotLSN = prevSlotLSN
+				s.refBit.Store(true)
+				p.mu.Unlock()
+				return nil
 			}
-			s.slotLSN = prevSlotLSN
-			s.refBit.Store(true)
-			p.mu.Unlock()
-			return nil
 		}
 	}
 	if p.dirtyUnflushedCount+p.reservedBlindSlots >= p.maxDirtyFrames {
@@ -528,6 +550,15 @@ func (p *bufferPool) restoreDirtySlot(
 	p.decPinLocked(vSlot)
 	p.mu.Unlock()
 	return nil
+}
+
+func (p *bufferPool) drainDirtyExcess(ctx context.Context, txID uint64) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.dirtyUnflushedCount+p.reservedBlindSlots <= p.maxDirtyFrames {
+		return nil
+	}
+	return p.preDrainDirtyForLocked(ctx, txID, 0)
 }
 
 func (p *bufferPool) rollbackDirtySlots(

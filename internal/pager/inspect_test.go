@@ -1,6 +1,7 @@
 package pager
 
 import (
+	"encoding/binary"
 	"errors"
 	"io"
 	"strings"
@@ -621,6 +622,154 @@ func TestInspect_WALValidationAndEOFMapping(t *testing.T) {
 					t.Fatalf("expected invalid commit rejected at offset %d, got %+v", commitOff, wrep)
 				}
 			})
+		}
+	})
+}
+
+func TestInspectUnanchoredWALAndFreelistParity(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("unanchored_wal_not_served_as_wal_source", func(t *testing.T) {
+		fsys := vfs.NewMemFS()
+		dbPath := "unanchored.db"
+		p, err := Open(ctx, dbPath, Options{FS: fsys, DisableAutoCheckpoint: true})
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		sb := p.sb
+		_ = p.Close()
+
+		// Advance base Page 0 to CheckpointLSN=10 with TotalPages=2, SchemaRoot=0.
+		dbf, err := fsys.Open(dbPath, vfs.OpenOptions{ReadOnly: false})
+		if err != nil {
+			t.Fatalf("open db: %v", err)
+		}
+		var basePage1 page.Buffer
+		_ = page.InitEnvelope(&basePage1, sb.UsableSize(), page.KindTableLeaf, 0)
+		binary.LittleEndian.PutUint64(basePage1[page.EnvelopeSize:page.EnvelopeSize+8], 1111)
+		var sealed1 page.Buffer
+		_ = page.SealPage(&sealed1, &basePage1, 1, sb.DBSalt, sb.UsableSize(), nil)
+		_, _ = dbf.WriteAt(sealed1[:], page.PageSize)
+
+		sb.Meta = page.SuperblockMeta{
+			MetaSeq:       10,
+			WALGeneration: 1,
+			CheckpointLSN: 10,
+			TotalPages:    2,
+		}
+		var p0 page.Buffer
+		if err := sb.EncodeFull(&p0, nil); err != nil {
+			t.Fatalf("EncodeFull: %v", err)
+		}
+		_, _ = dbf.WriteAt(p0[:], 0)
+		_ = dbf.Close()
+
+		// Write WAL with BaseCheckpointLSN=0 (< 10) and a commit at LSN=11 (no anchor at 10!).
+		wf, err := fsys.Open(dbPath+"-wal", vfs.OpenOptions{Create: true, ReadOnly: false})
+		if err != nil {
+			t.Fatalf("open wal: %v", err)
+		}
+		var zeros [WALHeaderSize]byte
+		_, _ = wf.WriteAt(zeros[:], 0)
+		writeWALHeaderSlot(t, wf, page.WALHeaderSlot{
+			DBSalt:            sb.DBSalt,
+			WALGeneration:     1,
+			BaseCheckpointLSN: 0,
+		})
+		// Frame at LSN=11 (straddles CheckpointLSN=10 without an anchor!).
+		// Use LSN=1..10? Simpler: write dummy single commit at LSN=10? No, BaseCheckpointLSN=0 and first frame LSN=1:
+		// append frames 1..11? Let's write 10 page frames for page 1 (LSN 1..10) — wait, commit at LSN=11!
+		var digest page.TxDigest
+		off := int64(WALHeaderSize)
+		for lsn := uint64(1); lsn <= 10; lsn++ {
+			hc, pc := appendWALPageFrame(t, wf, off, sb, nil, 1, lsn, 1, 1, 9999)
+			digest.WriteFrame(off, hc, pc)
+			off += WALFrameHeaderSize + page.PageSize
+		}
+		appendWALControlFrame(t, wf, off, sb, 1, page.WALFrameHeader{
+			Type:         page.FrameCommit,
+			PageID:       page.ControlPageID,
+			LSN:          11,
+			TxID:         1,
+			DBTotalPages: 2,
+			TxDigest:     digest.Sum32(),
+		})
+		_ = wf.Close()
+
+		wrep, err := InspectWAL(fsys, dbPath, InspectOptions{FS: fsys})
+		if err != nil {
+			t.Fatalf("InspectWAL: %v", err)
+		}
+		if len(wrep.Errors) == 0 {
+			t.Fatalf("expected InspectWAL error on unanchored WAL, got %+v", wrep)
+		}
+
+		prep, err := InspectPage(fsys, dbPath, 1, InspectOptions{FS: fsys})
+		if err != nil {
+			t.Fatalf("InspectPage: %v", err)
+		}
+		if prep.Source != "base" {
+			t.Fatalf("InspectPage served Source=%q from unanchored WAL, want 'base'", prep.Source)
+		}
+		frep, err := InspectFreelist(fsys, dbPath, InspectOptions{FS: fsys})
+		if err != nil {
+			t.Fatalf("InspectFreelist: %v", err)
+		}
+		if frep.Source != "base" {
+			t.Fatalf("InspectFreelist served Source=%q from unanchored WAL, want 'base'", frep.Source)
+		}
+	})
+
+	t.Run("freelist_detects_duplicate_leaf_and_schema_root_collision", func(t *testing.T) {
+		fsys := vfs.NewMemFS()
+		dbPath := "fl_parity.db"
+		p, err := Open(ctx, dbPath, Options{FS: fsys, DisableAutoCheckpoint: true})
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		sb := p.sb
+		_ = p.Close()
+
+		// Build DB with pages 0..4: SchemaRoot=1, Trunk=2 containing duplicate entry [3, 3, 1].
+		dbf, err := fsys.Open(dbPath, vfs.OpenOptions{ReadOnly: false})
+		if err != nil {
+			t.Fatalf("open db: %v", err)
+		}
+		sb.Meta = page.SuperblockMeta{
+			MetaSeq:            2,
+			WALGeneration:      1,
+			TotalPages:         5,
+			SchemaRootPageID:   1,
+			FreeListHead:       2,
+			FreeListTotalPages: 4, // claims 1 trunk + 3 entries
+		}
+		var p0 page.Buffer
+		_ = sb.EncodeFull(&p0, nil)
+		_, _ = dbf.WriteAt(p0[:], 0)
+
+		var trunkPlain, trunkSealed page.Buffer
+		_ = page.InitEnvelope(&trunkPlain, sb.UsableSize(), page.KindFreeListTrunk, 0)
+		_ = page.WriteFreeListTrunkHeader(trunkPlain[:sb.UsableSize()], 0, 3)
+		_ = page.WriteFreeListTrunkEntry(trunkPlain[:sb.UsableSize()], 0, 3)
+		_ = page.WriteFreeListTrunkEntry(trunkPlain[:sb.UsableSize()], 1, 3)
+		_ = page.WriteFreeListTrunkEntry(trunkPlain[:sb.UsableSize()], 2, 1)
+		_ = page.SealPage(&trunkSealed, &trunkPlain, 2, sb.DBSalt, sb.UsableSize(), nil)
+		_, _ = dbf.WriteAt(trunkSealed[:], 2*page.PageSize)
+
+		for _, pid := range []page.ID{1, 3, 4} {
+			var pg, sealed page.Buffer
+			_ = page.InitEnvelope(&pg, sb.UsableSize(), page.KindTableLeaf, 0)
+			_ = page.SealPage(&sealed, &pg, pid, sb.DBSalt, sb.UsableSize(), nil)
+			_, _ = dbf.WriteAt(sealed[:], int64(pid)*page.PageSize)
+		}
+		_ = dbf.Close()
+
+		frep, err := InspectFreelist(fsys, dbPath, InspectOptions{FS: fsys})
+		if err != nil {
+			t.Fatalf("InspectFreelist: %v", err)
+		}
+		if len(frep.Issues) < 2 || frep.MatchesMetaTotal {
+			t.Fatalf("expected duplicate + schema-root issues and MatchesMetaTotal=false, got %+v", frep)
 		}
 	})
 }

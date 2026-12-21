@@ -1456,3 +1456,131 @@ func TestPoolMVCCVersionMatchingAndErrorCleanup(t *testing.T) {
 		t.Fatalf("after cleanup: dirty=%d pinned=%d, want 0/0", pool.dirtyCount(), pool.pinnedFrames.Load())
 	}
 }
+
+func TestClaimCleanVictimRefBitNoStarvationAndRestoreDirtyBound(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("claim_clean_victim_does_not_starve_on_hot_refbit", func(t *testing.T) {
+		be := newMemPageBackend(page.PageSize, 64)
+		pool, err := newBufferPool(
+			MinCacheFrames*page.PageSize,
+			page.PageSize,
+			be.loadPage,
+			be.walLoad,
+			nil,
+		)
+		if err != nil {
+			t.Fatalf("newBufferPool: %v", err)
+		}
+		// Fill all 16 frames with clean unpinned pages.
+		for id := page.ID(1); id <= MinCacheFrames; id++ {
+			var pins pinTable
+			pins.init(pool)
+			v, rErr := pool.readPage(
+				ctx,
+				&sync.RWMutex{},
+				NewWALIndex(0, page.SuperblockMeta{TotalPages: 64}),
+				0,
+				64,
+				&pins,
+				id,
+			)
+			if rErr != nil {
+				t.Fatalf("seed readPage(%d): %v", id, rErr)
+			}
+			v.Release()
+		}
+
+		stop := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+						for i := range pool.slots {
+							pool.slots[i].refBit.Store(true)
+						}
+					}
+				}
+			})
+		}
+
+		for iter := range 200 {
+			pool.mu.Lock()
+			idx, ok := pool.claimCleanVictimLocked()
+			if ok {
+				s := &pool.slots[idx]
+				s.loading = false
+				s.pageID = page.ID((iter % 16) + 1)
+				s.refBit.Store(true)
+				pool.pageMap[s.pageID] = idx
+				pool.decPinLocked(s)
+			}
+			pool.mu.Unlock()
+			if !ok {
+				close(stop)
+				wg.Wait()
+				t.Fatalf("claimCleanVictimLocked starved on iter %d despite all frames unpinned", iter)
+			}
+		}
+		close(stop)
+		wg.Wait()
+	})
+
+	t.Run("restore_dirty_slot_fast_path_respects_max_dirty_frames", func(t *testing.T) {
+		be := newMemPageBackend(page.PageSize, 64)
+		var stateMu sync.RWMutex
+		walIdx := NewWALIndex(0, page.SuperblockMeta{MetaSeq: 1, WALGeneration: 1, TotalPages: 64})
+		txSlots := make(map[page.ID][]WALPageVersion)
+		pool, err := newBufferPool(
+			MinCacheFrames*page.PageSize,
+			page.PageSize,
+			be.loadPage,
+			be.walLoad,
+			be.makeSpillFn(&txSlots),
+		)
+		if err != nil {
+			t.Fatalf("newBufferPool: %v", err)
+		}
+		var wPins pinTable
+		wPins.init(pool)
+
+		// Fill maxDirtyFrames (12) slots with unflushed dirty pages 1..12,
+		// and also keep page 13 as a flushed dirty slot (needsWALFlush=false).
+		w13, err := pool.writerWritePageTracked(
+			ctx, &stateMu, walIdx, 1, 0, 64, &wPins,
+			makeSpillLookup(txSlots), pool.walLoad, nil, nil, 13,
+		)
+		if err != nil {
+			t.Fatalf("write page 13: %v", err)
+		}
+		w13.Release()
+		if err := pool.flushAllDirty(ctx, 1); err != nil {
+			t.Fatalf("flushAllDirty: %v", err)
+		}
+		for id := page.ID(1); id <= page.ID(pool.maxDirtyFrames); id++ {
+			w, wErr := pool.writerWritePageTracked(
+				ctx, &stateMu, walIdx, 1, 0, 64, &wPins,
+				makeSpillLookup(txSlots), pool.walLoad, nil, nil, id,
+			)
+			if wErr != nil {
+				t.Fatalf("write page %d: %v", id, wErr)
+			}
+			w.Release()
+		}
+		if got := pool.dirtyCount(); got != pool.maxDirtyFrames {
+			t.Fatalf("setup dirtyCount = %d, want %d", got, pool.maxDirtyFrames)
+		}
+
+		var buf page.Buffer
+		if err := pool.restoreDirtySlot(ctx, 1, 13, &buf, 0); err != nil {
+			t.Fatalf("restoreDirtySlot(13): %v", err)
+		}
+		if got := pool.dirtyCount(); got > pool.maxDirtyFrames {
+			t.Fatalf("restoreDirtySlot fast path exceeded maxDirtyFrames: dirty=%d > %d", got, pool.maxDirtyFrames)
+		}
+	})
+}

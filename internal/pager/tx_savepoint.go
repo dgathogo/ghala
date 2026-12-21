@@ -411,6 +411,19 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 	}
 	tx.pager.walSizeBytes.Store(sp.walOffset)
 
+	if err := tx.pager.pool.drainDirtyExcess(opCtx, tx.id); err != nil {
+		for _, rem := range restored {
+			tx.freeUndoBuf(rem)
+		}
+		dirtyPages := tx.dirtyPageCount()
+		broken := fmt.Errorf("%w: %w", ErrPagerBroken, err)
+		tx.pager.fenceBroken(broken)
+		tx.clearAllUndoState()
+		tx.pager.pool.discardDirtySlots(tx.id)
+		tx.finishRolledBack(dirtyPages, broken)
+		return broken
+	}
+
 	// 6. Restore captured beforeImages into the buffer pool with needsWALFlush=true.
 	for pid, buf := range restored {
 		prevLSN := tx.lastSpilledLSN(pid)

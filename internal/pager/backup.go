@@ -169,6 +169,16 @@ func openBackupTempFile(dstFS vfs.FS, tmpPath string) (vfs.File, error) {
 		return nil, err
 	}
 
+	if _, isOS := dstFS.(*vfs.OSFS); isOS {
+		info, lerr := os.Lstat(tmpPath)
+		if lerr != nil && !errors.Is(lerr, os.ErrNotExist) {
+			return nil, lerr
+		}
+		if lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("%w: backup temp path is a symlink", vfs.ErrInvalidOptions)
+		}
+	}
+
 	f, err = dstFS.Open(tmpPath, vfs.OpenOptions{
 		ReadOnly: false,
 		Create:   false,

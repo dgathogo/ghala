@@ -2045,3 +2045,36 @@ func TestBackupIncompatibleOverwriteRenameFailurePreservesOldDBAndWAL(t *testing
 	_ = pCheck.Close()
 	_ = pSrc.Close()
 }
+
+func TestBackupToRejectsSymlinkTempFileOnOSFS(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	srcPath := filepath.Join(dir, "src.db")
+	dstPath := filepath.Join(dir, "dst.db")
+	victimPath := filepath.Join(dir, "victim.txt")
+	tmpPath := dstPath + ".bkp.tmp"
+
+	if err := os.WriteFile(victimPath, []byte("do-not-clobber"), 0o600); err != nil {
+		t.Fatalf("write victim: %v", err)
+	}
+	if err := os.Symlink(victimPath, tmpPath); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	p, err := Open(ctx, srcPath, Options{})
+	if err != nil {
+		t.Fatalf("Open osfs src: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	if err := p.BackupTo(ctx, nil, dstPath); err == nil {
+		t.Fatalf("expected BackupTo to reject symlink .bkp.tmp, got nil")
+	}
+	got, err := os.ReadFile(victimPath)
+	if err != nil {
+		t.Fatalf("read victim: %v", err)
+	}
+	if string(got) != "do-not-clobber" {
+		t.Fatalf("victim file clobbered: got %q, want %q", got, "do-not-clobber")
+	}
+}

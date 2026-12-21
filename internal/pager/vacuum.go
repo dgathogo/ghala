@@ -267,6 +267,11 @@ func (p *Pager) ReplaceFromVacuumTemp(ctx context.Context, tmpPath string) error
 	if preErr != nil {
 		return preErr
 	}
+	if err := validateDisjointPaths(
+		p.fs, []string{p.dbPath, p.dbPath + "-wal"}, []string{tmpPath}, "vacuum temp",
+	); err != nil {
+		return err
+	}
 
 	tmpFile, tmpSize, newSB, newCipher, err := validateVacuumTempFile(
 		p.fs, tmpPath, p.encryptionKey, p.reservedBytes, true, false,
