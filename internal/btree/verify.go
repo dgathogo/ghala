@@ -3,8 +3,6 @@ package btree
 import (
 	"bytes"
 	"context"
-	"errors"
-	"fmt"
 	"slices"
 
 	"ghala.dev/internal/page"
@@ -128,10 +126,7 @@ func (vs *verifyState) verifyToasts(ptrs []record.ToastPointer) error {
 	for _, ptr := range ptrs {
 		ovfIDs, err := record.VerifyToast(vs.ctx, vs.r, ptr, vs.maxValBytes)
 		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return err
-			}
-			return fmt.Errorf("%w: %w", ErrCorruptTree, err)
+			return wrapToastVerifyErr(err)
 		}
 		for _, oid := range ovfIDs {
 			if err := vs.markVisited(oid); err != nil {

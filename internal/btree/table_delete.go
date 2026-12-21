@@ -440,6 +440,11 @@ func rebalanceLeaves(
 		return false, 0, ErrCorruptTree
 	}
 
+	_, parentSep, err := readInteriorCellAt(wParent.Payload(), pHdr, sepIdx, wParent.ID(), rootID, totalPages)
+	if err != nil {
+		return false, 0, err
+	}
+
 	var bufL, bufR [page.PageSize]byte
 	srcL := bufL[:payloadLen]
 	srcR := bufR[:payloadLen]
@@ -448,16 +453,21 @@ func rebalanceLeaves(
 
 	nL := int(lHdr.cellCount)
 	nR := int(rHdr.cellCount)
-	if nL > 0 && nR > 0 {
+	if nL > 0 {
 		lastLeftKey, _, _, _, err := readLeafCellAt(srcL, lHdr, nL-1)
 		if err != nil {
 			return false, 0, err
 		}
+		if lastLeftKey >= parentSep {
+			return false, 0, ErrCorruptTree
+		}
+	}
+	if nR > 0 {
 		firstRightKey, _, _, _, err := readLeafCellAt(srcR, rHdr, 0)
 		if err != nil {
 			return false, 0, err
 		}
-		if lastLeftKey >= firstRightKey {
+		if firstRightKey < parentSep {
 			return false, 0, ErrCorruptTree
 		}
 	}
@@ -487,6 +497,11 @@ func rebalanceLeaves(
 			hasNext bool
 		)
 		if rHdr.auxID2 != 0 {
+			if rHdr.auxID2 == leftID || rHdr.auxID2 == rightID ||
+				rHdr.auxID2 == lHdr.auxID1 || rHdr.auxID2 == wParent.ID() ||
+				rHdr.auxID2 == rootID {
+				return false, 0, ErrCorruptTree
+			}
 			wNext, err = rw.WritePage(ctx, rHdr.auxID2)
 			if err != nil {
 				return false, 0, wrapPageErr(err)
@@ -500,7 +515,8 @@ func rebalanceLeaves(
 				rHdr.auxID2,
 				totalPages,
 			)
-			if err != nil || wNext.Kind() != page.KindTableLeaf || nh.auxID1 != rightID {
+			if err != nil || wNext.Kind() != page.KindTableLeaf ||
+				nh.auxID1 != rightID || nh.auxID2 == leftID {
 				wNext.Release()
 				if err == nil {
 					err = ErrCorruptTree

@@ -363,6 +363,14 @@ func (c *IndexCursor) Prev(ctx context.Context) (bool, error) {
 	return c.positionAtLeaf(pv, ph, lastIdx)
 }
 
+// KeyInto appends the current key into dst[:0] when Valid() is true, returning nil otherwise.
+func (c *IndexCursor) KeyInto(dst []byte) []byte {
+	if !c.Valid() {
+		return nil
+	}
+	return append(dst[:0], c.curKey...)
+}
+
 // Key returns an independent copy of the current key when Valid() is true.
 func (c *IndexCursor) Key() []byte {
 	if !c.Valid() {

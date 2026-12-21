@@ -941,3 +941,448 @@ func TestIndexCursor_HasNullIntraLeaf(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestIndexOverlapUniqueNullDeleteRollbackAndKeyInto(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("overlap_and_frag_free_validation", func(t *testing.T) {
+		p := openMemPager(t, false, 0)
+		if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+			idx, err := CreateIndex(ctx, rw, false)
+			if err != nil {
+				return err
+			}
+			// Leaf overlap: cell 0 key="a", incLen=16 -> 27B; cell 1 starts inside cell 0 inc payload.
+			w, err := rw.WritePage(ctx, idx.Root)
+			if err != nil {
+				return err
+			}
+			pl := w.Payload()
+			th := w.TypeHeader()
+			c0Size := indexLeafCellHeaderSize + 1 + 16
+			c1Size := indexLeafCellHeaderSize + 1 + 2
+			off0 := len(pl) - c0Size
+			off1 := len(pl) - c1Size
+			binary.LittleEndian.PutUint16(th[0:2], 2)
+			binary.LittleEndian.PutUint16(th[2:4], uint16(off0))
+			binary.LittleEndian.PutUint16(th[4:6], 0)
+			binary.LittleEndian.PutUint16(pl[0:2], uint16(off0))
+			binary.LittleEndian.PutUint16(pl[2:4], uint16(off1))
+			writeIndexLeafCellAt(pl[off0:off0+c0Size], []byte("a"), 1, 0, make([]byte, 16))
+			writeIndexLeafCellAt(pl[off1:off1+c1Size], []byte("b"), 2, 0, []byte("ok"))
+			hdr, err := readSlottedHeader(w.Kind(), w.Flags(), th, len(pl), idx.Root, rw.TotalPages())
+			if err != nil {
+				w.Release()
+				return err
+			}
+			_, vErr := validateIndexLeafFull(pl, hdr)
+			w.Release()
+			if !errors.Is(vErr, ErrCorruptTree) {
+				t.Fatalf("overlapping index leaf = %v, want ErrCorruptTree", vErr)
+			}
+
+			// Leaf fragFree mismatch.
+			idx2, err := CreateIndex(ctx, rw, false)
+			if err != nil {
+				return err
+			}
+			if err := idx2.Insert(ctx, rw, []byte("x"), false, 1, []byte("v")); err != nil {
+				return err
+			}
+			w2, _ := rw.WritePage(ctx, idx2.Root)
+			binary.LittleEndian.PutUint16(w2.TypeHeader()[4:6], 1)
+			hdr2, _ := readSlottedHeader(
+				w2.Kind(),
+				w2.Flags(),
+				w2.TypeHeader(),
+				len(w2.Payload()),
+				idx2.Root,
+				rw.TotalPages(),
+			)
+			_, vErr = validateIndexLeafFull(w2.Payload(), hdr2)
+			w2.Release()
+			if !errors.Is(vErr, ErrCorruptTree) {
+				t.Fatalf("index leaf fragFree mismatch = %v, want ErrCorruptTree", vErr)
+			}
+
+			// Interior overlap & fragFree mismatch.
+			wL1, _ := rw.AllocPage(ctx, page.KindIndexLeaf)
+			wL2, _ := rw.AllocPage(ctx, page.KindIndexLeaf)
+			wL3, _ := rw.AllocPage(ctx, page.KindIndexLeaf)
+			c1, c2, c3 := wL1.ID(), wL2.ID(), wL3.ID()
+			wL1.Release()
+			wL2.Release()
+			wL3.Release()
+			wInt, _ := rw.AllocPage(ctx, page.KindIndexInterior)
+			iID := wInt.ID()
+			iPl := wInt.Payload()
+			iTh := wInt.TypeHeader()
+			// Cell 0 key is 20 B so cell 1 starts strictly inside cell 0's key payload,
+			// preserving cell 0's header and "aaaaa" prefix so key order remains ascending.
+			i0Sz := indexInteriorCellHeaderSize + 20
+			i1Sz := indexInteriorCellHeaderSize + 1
+			ioff0 := len(iPl) - i0Sz
+			ioff1 := len(iPl) - i1Sz
+			binary.LittleEndian.PutUint16(iTh[0:2], 2)
+			binary.LittleEndian.PutUint16(iTh[2:4], uint16(ioff0))
+			binary.LittleEndian.PutUint16(iTh[4:6], 0)
+			binary.LittleEndian.PutUint32(iTh[8:12], uint32(c3))
+			binary.LittleEndian.PutUint16(iPl[0:2], uint16(ioff0))
+			binary.LittleEndian.PutUint16(iPl[2:4], uint16(ioff1))
+			writeIndexInteriorCellAt(iPl[ioff0:ioff0+i0Sz], c1, bytes.Repeat([]byte("a"), 20), 1)
+			writeIndexInteriorCellAt(iPl[ioff1:ioff1+i1Sz], c2, []byte("b"), 2)
+			iHdr, _ := readSlottedHeader(wInt.Kind(), wInt.Flags(), iTh, len(iPl), iID, rw.TotalPages())
+			_, vErr = validateIndexInteriorFull(iPl, iHdr, iID, iID, rw.TotalPages())
+			if !errors.Is(vErr, ErrCorruptTree) {
+				wInt.Release()
+				t.Fatalf("overlapping index interior = %v, want ErrCorruptTree", vErr)
+			}
+			// Fix to disjoint with fragFree=1.
+			ioff0 = len(iPl) - i0Sz - i1Sz
+			binary.LittleEndian.PutUint16(iTh[2:4], uint16(ioff0))
+			binary.LittleEndian.PutUint16(iTh[4:6], 1)
+			binary.LittleEndian.PutUint16(iPl[0:2], uint16(ioff0))
+			binary.LittleEndian.PutUint16(iPl[2:4], uint16(ioff1))
+			writeIndexInteriorCellAt(iPl[ioff0:ioff0+i0Sz], c1, bytes.Repeat([]byte("a"), 20), 1)
+			writeIndexInteriorCellAt(iPl[ioff1:ioff1+i1Sz], c2, []byte("b"), 2)
+			iHdr, _ = readSlottedHeader(wInt.Kind(), wInt.Flags(), iTh, len(iPl), iID, rw.TotalPages())
+			_, vErr = validateIndexInteriorFull(iPl, iHdr, iID, iID, rw.TotalPages())
+			wInt.Release()
+			if !errors.Is(vErr, ErrCorruptTree) {
+				t.Fatalf("index interior fragFree mismatch = %v, want ErrCorruptTree", vErr)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("overlap test: %v", err)
+		}
+	})
+
+	t.Run("unique_multi_leaf_has_null_and_sibling_lookup", func(t *testing.T) {
+		p := openMemPager(t, false, 0)
+		var idx Index
+		sameKey := []byte("dup-key")
+		if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+			var err error
+			idx, err = CreateIndex(ctx, rw, true)
+			if err != nil {
+				return err
+			}
+			// Insert enough hasNull entries with sameKey and large INCLUDE to span multiple leaves.
+			inc := bytes.Repeat([]byte("z"), 1000)
+			for rk := int64(1); rk <= 20; rk++ {
+				if err := idx.Insert(ctx, rw, sameKey, true, rk, inc); err != nil {
+					return err
+				}
+			}
+			// Non-NULL insert with sameKey scans across all leaves and re-descends cleanly.
+			if err := idx.Insert(ctx, rw, sameKey, false, 21, inc); err != nil {
+				return fmt.Errorf("non-NULL insert after multi-leaf hasNull: %w", err)
+			}
+			// Duplicate non-NULL insert must return ErrDuplicateKey from later leaf.
+			if err := idx.Insert(ctx, rw, sameKey, false, 99, inc); !errors.Is(err, ErrDuplicateKey) {
+				return fmt.Errorf("duplicate non-NULL insert = %w, want ErrDuplicateKey", err)
+			}
+			// LookupUnique must skip all hasNull entries across leaves and find rowKey 21.
+			rk, _, found, err := idx.LookupUnique(ctx, rw, sameKey)
+			if err != nil || !found || rk != 21 {
+				return fmt.Errorf("LookupUnique = (%d, %v, %w), want (21, true, nil)", rk, found, err)
+			}
+			_, stats, err := Verify(ctx, rw, idx.Root, VerifyOptions{CheckUniqueKeys: true})
+			if err != nil {
+				return err
+			}
+			if stats.LeafPages < 3 {
+				return fmt.Errorf("expected >= 3 leaves, got %d", stats.LeafPages)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("unique multi-leaf hasNull test: %v", err)
+		}
+
+		// Corrupt sibling backlink auxID1 and confirm LookupUnique / checkUniqueNonNullConflict fail closed.
+		if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+			rv, _ := rw.ReadPage(ctx, idx.Root)
+			rh, _ := readSlottedHeader(
+				rv.Kind(),
+				rv.Flags(),
+				rv.TypeHeader(),
+				len(rv.Payload()),
+				idx.Root,
+				rw.TotalPages(),
+			)
+			l0, _, _, _, err := readIndexInteriorCellAt(rv.Payload(), rh, 0, idx.Root, idx.Root, rw.TotalPages())
+			rv.Release()
+			if err != nil {
+				return err
+			}
+			vl0, _ := rw.ReadPage(ctx, l0)
+			l0h, _ := readSlottedHeader(
+				vl0.Kind(),
+				vl0.Flags(),
+				vl0.TypeHeader(),
+				len(vl0.Payload()),
+				l0,
+				rw.TotalPages(),
+			)
+			l1 := l0h.auxID2
+			vl0.Release()
+
+			wl1, _ := rw.WritePage(ctx, l1)
+			origPrev := binary.LittleEndian.Uint32(wl1.TypeHeader()[8:12])
+			binary.LittleEndian.PutUint32(wl1.TypeHeader()[8:12], uint32(idx.Root))
+			wl1.Release()
+
+			if _, _, _, err := idx.LookupUnique(ctx, rw, sameKey); !errors.Is(err, ErrCorruptTree) {
+				t.Fatalf("LookupUnique bad sibling auxID1 = %v, want ErrCorruptTree", err)
+			}
+			if err := idx.Insert(ctx, rw, sameKey, false, 100, nil); !errors.Is(err, ErrCorruptTree) {
+				t.Fatalf("Insert bad sibling auxID1 = %v, want ErrCorruptTree", err)
+			}
+
+			wl1, _ = rw.WritePage(ctx, l1)
+			binary.LittleEndian.PutUint32(wl1.TypeHeader()[8:12], origPrev)
+			wl1.Release()
+			assertPinnedZero(t, rw)
+			return nil
+		}); err != nil {
+			t.Fatalf("corrupt sibling test: %v", err)
+		}
+	})
+
+	t.Run("delete_mid_rebalance_and_toast_failure_rollback", func(t *testing.T) {
+		p := openMemPager(t, false, 0)
+		var idx Index
+		type entry struct {
+			key []byte
+			rk  int64
+		}
+		var entries []entry
+		if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+			var err error
+			idx, err = CreateIndex(ctx, rw, false)
+			if err != nil {
+				return err
+			}
+			inc := bytes.Repeat([]byte("m"), 1200)
+			for i := int64(1); i <= 20; i++ {
+				k := fmt.Appendf(nil, "idx-%03d", i)
+				if err := idx.Insert(ctx, rw, k, false, i, inc); err != nil {
+					return err
+				}
+				entries = append(entries, entry{key: k, rk: i})
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("seed index: %v", err)
+		}
+
+		// Inject WritePage failure on idx.Root during Delete rebalance.
+		injected := false
+		for len(entries) > 0 && !injected {
+			e := entries[0]
+			injectErr := errors.New("index mid-rebalance write fail")
+			_ = p.Update(ctx, func(rw pager.PageReadWriter) error {
+				fw := &failNthWritePageRW{
+					PageReadWriter: rw,
+					targetID:       idx.Root,
+					failAt:         1,
+					err:            injectErr,
+				}
+				_, err := idx.Delete(ctx, fw, e.key, false, e.rk)
+				if errors.Is(err, injectErr) {
+					injected = true
+					assertPinnedZero(t, rw)
+					return nil
+				}
+				if err != nil {
+					t.Fatalf("unexpected index.Delete error: %v", err)
+				}
+				entries = entries[1:]
+				return nil
+			})
+		}
+		if !injected {
+			t.Fatalf("did not trigger index mid-rebalance WritePage failure")
+		}
+		if err := p.View(ctx, func(rtx *pager.ReadTx) error {
+			if _, _, err := Verify(ctx, rtx, idx.Root, VerifyOptions{}); err != nil {
+				return err
+			}
+			cur, err := idx.OpenCursor(ctx, rtx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = cur.Close() }()
+			ok, err := cur.First(ctx)
+			if err != nil || !ok || cur.RowKey() != entries[0].rk {
+				return fmt.Errorf(
+					"expected rolled-back entry %d first, got (%v,%d,%w)",
+					entries[0].rk,
+					ok,
+					cur.RowKey(),
+					err,
+				)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("verify after index rebalance rollback: %v", err)
+		}
+		verifyFreeList(t, p)
+
+		// Corrupt overflow page on an entry and verify FreeToast error rolls back Delete.
+		p2 := openMemPager(t, false, 0)
+		var idx2 Index
+		var ovfID page.ID
+		if err := p2.Update(ctx, func(rw pager.PageReadWriter) error {
+			var err error
+			idx2, err = CreateIndex(ctx, rw, true)
+			if err != nil {
+				return err
+			}
+			if err := idx2.Insert(ctx, rw, []byte("big"), false, 1, bytes.Repeat([]byte("Q"), 3000)); err != nil {
+				return err
+			}
+			v, _ := rw.ReadPage(ctx, idx2.Root)
+			h, _ := readSlottedHeader(v.Kind(), v.Flags(), v.TypeHeader(), len(v.Payload()), idx2.Root, rw.TotalPages())
+			_, _, _, incData, _, _ := readIndexLeafCellAt(v.Payload(), h, 0)
+			ptr, _ := record.DecodeToastPointer(incData)
+			ovfID = ptr.FirstPageID
+			v.Release()
+			wo, _ := rw.WritePage(ctx, ovfID)
+			wo.Payload()[0] ^= 0xff
+			wo.Release()
+			if _, err := idx2.Delete(ctx, rw, []byte("big"), false, 1); !errors.Is(err, record.ErrCorruptToast) {
+				return fmt.Errorf("Delete corrupt TOAST = %w, want record.ErrCorruptToast", err)
+			}
+			assertPinnedZero(t, rw)
+			// Key must still exist after rolled-back Delete (check via cursor without reading corrupted TOAST).
+			cur, err := idx2.OpenCursor(ctx, rw)
+			if err != nil {
+				return err
+			}
+			ok, err := cur.First(ctx)
+			k := cur.Key()
+			rk := cur.RowKey()
+			_ = cur.Close()
+			if err != nil || !ok || !bytes.Equal(k, []byte("big")) || rk != 1 {
+				return fmt.Errorf(
+					"entry missing after rolled-back Delete: ok=%v key=%q rk=%d err=%w",
+					ok,
+					k,
+					rk,
+					err,
+				)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("index toast rollback test: %v", err)
+		}
+	})
+
+	t.Run("cursor_key_into_reuses_scratch", func(t *testing.T) {
+		p := openMemPager(t, false, 0)
+		var idx Index
+		want := []byte("scratch-key-value")
+		if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+			var err error
+			idx, err = CreateIndex(ctx, rw, true)
+			if err != nil {
+				return err
+			}
+			return idx.Insert(ctx, rw, want, false, 7, nil)
+		}); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		if err := p.View(ctx, func(rtx *pager.ReadTx) error {
+			cur, err := idx.OpenCursor(ctx, rtx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = cur.Close() }()
+			ok, err := cur.First(ctx)
+			if err != nil || !ok {
+				t.Fatalf("First = (%v, %v)", ok, err)
+			}
+			buf := make([]byte, 0, 64)
+			got := cur.KeyInto(buf)
+			if !bytes.Equal(got, want) {
+				t.Fatalf("KeyInto = %q, want %q", got, want)
+			}
+			if cap(got) != cap(buf) || &got[0] != &buf[:1][0] {
+				t.Fatalf("KeyInto did not reuse caller scratch buffer")
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("View: %v", err)
+		}
+	})
+
+	t.Run("split_root_sibling_and_rebalance_guards", func(t *testing.T) {
+		p := openMemPager(t, false, 0)
+		if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+			idx, err := CreateIndex(ctx, rw, false)
+			if err != nil {
+				return err
+			}
+			for i := int64(1); i <= 4; i++ {
+				inc := bytes.Repeat([]byte("r"), 1800)
+				if err := idx.Insert(ctx, rw, fmt.Appendf(nil, "k%02d", i), false, i, inc); err != nil {
+					return err
+				}
+			}
+			decoy, _ := rw.AllocPage(ctx, page.KindIndexLeaf)
+			decoyID := decoy.ID()
+			decoy.Release()
+			wr, _ := rw.WritePage(ctx, idx.Root)
+			binary.LittleEndian.PutUint32(wr.TypeHeader()[8:12], uint32(decoyID))
+			wr.Release()
+			inc := bytes.Repeat([]byte("r"), 1800)
+			if err := idx.Insert(ctx, rw, []byte("k99"), false, 99, inc); !errors.Is(err, ErrCorruptTree) {
+				return fmt.Errorf("index root split with non-zero PrevLeaf = %w, want ErrCorruptTree", err)
+			}
+
+			// 3-leaf cycle guards in rebalanceIndexLeaves (early rHdr.auxID2==lHdr.auxID1 and post-WritePage nh.auxID2==leftID).
+			wA, _ := rw.AllocPage(ctx, page.KindIndexLeaf)
+			wB, _ := rw.AllocPage(ctx, page.KindIndexLeaf)
+			wC, _ := rw.AllocPage(ctx, page.KindIndexLeaf)
+			wP, _ := rw.AllocPage(ctx, page.KindIndexInterior)
+			aID, bID, cID, pID := wA.ID(), wB.ID(), wC.ID(), wP.ID()
+			_ = initSlottedInteriorPage(wP, page.KindIndexInterior, bID)
+			pPl := wP.Payload()
+			cSz := indexInteriorCellHeaderSize + 1
+			pOff := uint16(len(pPl) - cSz)
+			binary.LittleEndian.PutUint16(wP.TypeHeader()[0:2], 1)
+			binary.LittleEndian.PutUint16(wP.TypeHeader()[2:4], pOff)
+			binary.LittleEndian.PutUint16(pPl[0:2], pOff)
+			writeIndexInteriorCellAt(pPl[int(pOff):int(pOff)+cSz], aID, []byte("m"), 1)
+			pHdr, _ := readSlottedHeader(wP.Kind(), wP.Flags(), wP.TypeHeader(), len(pPl), pID, rw.TotalPages())
+
+			_ = initSlottedLeafPage(wA, page.KindIndexLeaf, cID, bID)
+			_ = initSlottedLeafPage(wB, page.KindIndexLeaf, aID, cID)
+			_, _, _, _, err = rebalanceIndexLeaves(ctx, rw, len(pPl), pID, wP, pHdr, 0, wA, wB, false)
+			if !errors.Is(err, ErrCorruptTree) {
+				wA.Release()
+				wB.Release()
+				wC.Release()
+				wP.Release()
+				return fmt.Errorf("rebalanceIndexLeaves rHdr.auxID2==lHdr.auxID1 = %w, want ErrCorruptTree", err)
+			}
+
+			_ = initSlottedLeafPage(wA, page.KindIndexLeaf, 0, bID)
+			_ = initSlottedLeafPage(wB, page.KindIndexLeaf, aID, cID)
+			_ = initSlottedLeafPage(wC, page.KindIndexLeaf, bID, aID)
+			wC.Release()
+			_, _, _, _, err = rebalanceIndexLeaves(ctx, rw, len(pPl), pID, wP, pHdr, 0, wA, wB, false)
+			wA.Release()
+			wB.Release()
+			wP.Release()
+			if !errors.Is(err, ErrCorruptTree) {
+				return fmt.Errorf("rebalanceIndexLeaves nh.auxID2==leftID = %w, want ErrCorruptTree", err)
+			}
+			assertPinnedZero(t, rw)
+			return nil
+		}); err != nil {
+			t.Fatalf("index split/rebalance guards test: %v", err)
+		}
+	})
+}

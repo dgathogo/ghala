@@ -81,6 +81,10 @@ func descendIndexToLeaf(
 			return pager.PageView{}, 0, slottedHeader{}, 0, err
 		}
 		if kind == page.KindIndexLeaf {
+			if d > 1 && hdr.cellCount == 0 {
+				v.Release()
+				return pager.PageView{}, 0, slottedHeader{}, 0, ErrCorruptTree
+			}
 			return v, currID, hdr, d, nil
 		}
 		if d == MaxTreeDepth {
@@ -496,6 +500,10 @@ func splitIndexLeafNode(
 
 	oldPrev := hdr.auxID1
 	oldNext := hdr.auxID2
+	if isRoot && (oldPrev != 0 || oldNext != 0) {
+		wLeaf.Release()
+		return indexSep{}, 0, 0, ErrCorruptTree
+	}
 	nOld := int(hdr.cellCount)
 
 	var refsBuf [maxIndexLeafCellsPerPage + 2]leafCellSrc

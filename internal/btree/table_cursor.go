@@ -5,6 +5,7 @@ import (
 
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
+	"ghala.dev/internal/record"
 )
 
 // OpenCursor opens a bidirectional cursor over t.
@@ -355,22 +356,40 @@ func (c *TableCursor) Key() int64 {
 	return c.curKey
 }
 
-// Value returns the current row payload when Valid() is true.
-func (c *TableCursor) Value(ctx context.Context) ([]byte, error) {
+// ValueInto copies the current row payload into dst[:0] when Valid() is true.
+// Inline rows reuse dst when capacity permits; overflow rows allocate via record.ReadToast.
+func (c *TableCursor) ValueInto(ctx context.Context, dst []byte) ([]byte, error) {
+	base := dst[:0]
 	if c == nil || c.closed {
-		return nil, ErrCursorClosed
+		return base, ErrCursorClosed
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return base, err
 	}
 	if !c.valid {
-		return nil, ErrInvalidArgument
+		return base, ErrInvalidArgument
 	}
 	_, flags, data, _, err := readLeafCellAt(c.leafView.Payload(), c.leafHdr, c.slotIdx)
 	if err != nil {
-		return nil, err
+		return base, err
 	}
-	return readCellPayload(ctx, c.r, flags, data, c.maxValBytes)
+	if flags == cellFlagInline {
+		return append(base, data...), nil
+	}
+	ptr, err := record.DecodeToastPointer(data)
+	if err != nil {
+		return base, err
+	}
+	out, err := record.ReadToast(ctx, c.r, ptr, c.maxValBytes)
+	if err != nil {
+		return base, err
+	}
+	return out, nil
+}
+
+// Value returns the current row payload when Valid() is true.
+func (c *TableCursor) Value(ctx context.Context) ([]byte, error) {
+	return c.ValueInto(ctx, nil)
 }
 
 // Valid reports whether the cursor is positioned on an entry.

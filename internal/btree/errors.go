@@ -41,6 +41,20 @@ func wrapPageErr(err error) error {
 	return err
 }
 
+func wrapToastVerifyErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, record.ErrCorruptToast) ||
+		errors.Is(err, page.ErrCorruptPage) ||
+		errors.Is(err, page.ErrInvalidPageKind) ||
+		errors.Is(err, page.ErrInvalidPageID) ||
+		errors.Is(err, pager.ErrInvalidPageID) {
+		return fmt.Errorf("%w: %w", ErrCorruptTree, err)
+	}
+	return err
+}
+
 func resolveMaxValueBytes(maxValueBytes uint32) (uint32, error) {
 	if maxValueBytes == 0 {
 		return record.DefaultMaxValueBytes, nil

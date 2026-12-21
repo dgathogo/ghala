@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"math/rand/v2"
@@ -1576,20 +1577,53 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 			return nil
 		})
 
-		// 2. Overlapping leaf cell slots (slot 0 and slot 1 point to same offset)
+		// 2. Overlapping leaf cell slots with strictly ascending keys (cell 1 starts inside cell 0 payload).
 		_ = p.Update(ctx, func(rw pager.PageReadWriter) error {
 			tbl2, _ := CreateTable(ctx, rw)
-			_ = tbl2.Insert(ctx, rw, 1, []byte("aaaaa"))
-			_ = tbl2.Insert(ctx, rw, 2, []byte("bbbbb"))
+			_ = tbl2.Insert(ctx, rw, 1, bytes.Repeat([]byte("a"), 14))
+			_ = tbl2.Insert(ctx, rw, 2, []byte("bbb"))
 			w, _ := rw.WritePage(ctx, tbl2.Root)
 			pl := w.Payload()
-			// Point slot 1 to slot 0's offset -> overlapping!
-			off0 := binary.LittleEndian.Uint16(pl[0:2])
-			binary.LittleEndian.PutUint16(pl[2:4], off0)
-			// Adjust fragFree to satisfy sum check so overlap check is specifically exercised!
-			// Each cell is 11 + 5 = 16 B. contentStart = 8160 - 32 = 8128. fragFree = 0.
+			th := w.TypeHeader()
+			off0 := len(pl) - 25 // key=1, flags=inline, len=14 -> [len-25, len)
+			off1 := len(pl) - 14 // key=2, flags=inline, len=3  -> [len-14, len) overlaps cell 0!
+			binary.LittleEndian.PutUint16(th[2:4], uint16(off0))
+			binary.LittleEndian.PutUint16(th[4:6], 0)
+			binary.LittleEndian.PutUint16(pl[0:2], uint16(off0))
+			binary.LittleEndian.PutUint16(pl[2:4], uint16(off1))
+			// Cell 0 header at off0.
+			binary.LittleEndian.PutUint64(pl[off0:off0+8], 1)
+			pl[off0+8] = cellFlagInline
+			binary.LittleEndian.PutUint16(pl[off0+9:off0+11], 14)
+			// Cell 1 at off1 (inside cell 0 payload).
+			binary.LittleEndian.PutUint64(pl[off1:off1+8], 2)
+			pl[off1+8] = cellFlagInline
+			binary.LittleEndian.PutUint16(pl[off1+9:off1+11], 3)
+			copy(pl[off1+11:off1+14], "bbb")
 			w.Release()
 			tbl = tbl2
+			return nil
+		})
+		_ = p.View(ctx, func(rtx *pager.ReadTx) error {
+			v, err := rtx.ReadPage(ctx, tbl.Root)
+			if err != nil {
+				t.Fatalf("ReadPage overlapping leaf: %v", err)
+			}
+			defer v.Release()
+			hdr, err := readSlottedHeader(
+				v.Kind(),
+				v.Flags(),
+				v.TypeHeader(),
+				len(v.Payload()),
+				tbl.Root,
+				rtx.TotalPages(),
+			)
+			if err != nil {
+				t.Fatalf("readSlottedHeader overlapping leaf: %v", err)
+			}
+			if _, err := validateLeafFull(v.Payload(), hdr); !errors.Is(err, ErrCorruptTree) {
+				t.Fatalf("overlapping leaf validateLeafFull err = %v, want ErrCorruptTree", err)
+			}
 			return nil
 		})
 		_ = p.Update(ctx, func(rw pager.PageReadWriter) error {
@@ -1598,11 +1632,28 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 			}
 			return nil
 		})
+
+		// 3. Valid disjoint leaf cells with mismatched fragFree byte sum.
+		_ = p.Update(ctx, func(rw pager.PageReadWriter) error {
+			tbl3, _ := CreateTable(ctx, rw)
+			_ = tbl3.Insert(ctx, rw, 1, []byte("alpha"))
+			w, _ := rw.WritePage(ctx, tbl3.Root)
+			binary.LittleEndian.PutUint16(w.TypeHeader()[4:6], 1)
+			w.Release()
+			tbl = tbl3
+			return nil
+		})
+		_ = p.Update(ctx, func(rw pager.PageReadWriter) error {
+			if _, err := tbl.Delete(ctx, rw, 1); !errors.Is(err, ErrCorruptTree) {
+				t.Fatalf("leaf fragFree mismatch Delete err = %v, want ErrCorruptTree", err)
+			}
+			return nil
+		})
 	})
 
 	t.Run("duplicate_interior_child_and_overlapping_interior_cells", func(t *testing.T) {
 		p := openMemPager(t, false, 0)
-		var rootID, c1, c2 page.ID
+		var rootID, c1, c2, c3 page.ID
 		_ = p.Update(ctx, func(rw pager.PageReadWriter) error {
 			w1, _ := rw.AllocPage(ctx, page.KindTableLeaf)
 			c1 = w1.ID()
@@ -1610,6 +1661,9 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 			w2, _ := rw.AllocPage(ctx, page.KindTableLeaf)
 			c2 = w2.ID()
 			w2.Release()
+			w3, _ := rw.AllocPage(ctx, page.KindTableLeaf)
+			c3 = w3.ID()
+			w3.Release()
 
 			wr, _ := rw.AllocPage(ctx, page.KindTableInterior)
 			rootID = wr.ID()
@@ -1638,23 +1692,100 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 			return nil
 		})
 
-		// Overlapping interior cells (off2 = off1 - 4)
+		// Overlapping interior cells with distinct valid children (c1, c2, c3) and strictly ascending keys.
 		_ = p.Update(ctx, func(rw pager.PageReadWriter) error {
 			wr, _ := rw.WritePage(ctx, rootID)
 			pl := wr.Payload()
 			th := wr.TypeHeader()
+			off0 := uint16(len(pl) - 20)
 			off1 := uint16(len(pl) - 12)
-			off2 := off1 - 4 // overlaps!
-			binary.LittleEndian.PutUint16(th[2:4], off2)
-			binary.LittleEndian.PutUint16(pl[2:4], off2)
-			binary.LittleEndian.PutUint32(pl[off2:off2+4], uint32(c2))
-			binary.LittleEndian.PutUint64(pl[off2+4:off2+12], 20)
+			key0 := uint64(c2) << 32
+			key1 := key0 + 10
+			binary.LittleEndian.PutUint16(th[0:2], 2)
+			binary.LittleEndian.PutUint16(th[2:4], off0)
+			binary.LittleEndian.PutUint16(th[4:6], 0)
+			binary.LittleEndian.PutUint32(th[8:12], uint32(c3))
+			binary.LittleEndian.PutUint16(pl[0:2], off0)
+			binary.LittleEndian.PutUint16(pl[2:4], off1)
+			binary.LittleEndian.PutUint32(pl[off0:off0+4], uint32(c1))
+			binary.LittleEndian.PutUint64(pl[off0+4:off0+12], key0)
+			// cell 1 overwrites upper 4 bytes of cell 0's key with uint32(c2), preserving key0!
+			binary.LittleEndian.PutUint32(pl[off1:off1+4], uint32(c2))
+			binary.LittleEndian.PutUint64(pl[off1+4:off1+12], key1)
 			wr.Release()
 			return nil
 		})
 		_ = p.View(ctx, func(rtx *pager.ReadTx) error {
+			v, err := rtx.ReadPage(ctx, rootID)
+			if err != nil {
+				t.Fatalf("ReadPage overlapping interior: %v", err)
+			}
+			defer v.Release()
+			hdr, err := readSlottedHeader(
+				v.Kind(),
+				v.Flags(),
+				v.TypeHeader(),
+				len(v.Payload()),
+				rootID,
+				rtx.TotalPages(),
+			)
+			if err != nil {
+				t.Fatalf("readSlottedHeader overlapping interior: %v", err)
+			}
+			if err := validateInteriorFull(v.Payload(), hdr, rootID, rootID, rtx.TotalPages()); !errors.Is(
+				err,
+				ErrCorruptTree,
+			) {
+				t.Fatalf("overlapping interior validateInteriorFull err = %v, want ErrCorruptTree", err)
+			}
 			if _, _, err := tbl.GetInto(ctx, rtx, 5, nil); !errors.Is(err, ErrCorruptTree) {
 				t.Fatalf("overlapping interior cell err = %v, want ErrCorruptTree", err)
+			}
+			return nil
+		})
+
+		// Valid disjoint interior cells with mismatched fragFree byte sum.
+		_ = p.Update(ctx, func(rw pager.PageReadWriter) error {
+			wr, _ := rw.WritePage(ctx, rootID)
+			pl := wr.Payload()
+			th := wr.TypeHeader()
+			off0 := uint16(len(pl) - 24)
+			off1 := uint16(len(pl) - 12)
+			binary.LittleEndian.PutUint16(th[0:2], 2)
+			binary.LittleEndian.PutUint16(th[2:4], off0)
+			binary.LittleEndian.PutUint16(th[4:6], 1) // mismatched fragFree!
+			binary.LittleEndian.PutUint32(th[8:12], uint32(c3))
+			binary.LittleEndian.PutUint16(pl[0:2], off0)
+			binary.LittleEndian.PutUint16(pl[2:4], off1)
+			binary.LittleEndian.PutUint32(pl[off0:off0+4], uint32(c1))
+			binary.LittleEndian.PutUint64(pl[off0+4:off0+12], 10)
+			binary.LittleEndian.PutUint32(pl[off1:off1+4], uint32(c2))
+			binary.LittleEndian.PutUint64(pl[off1+4:off1+12], 20)
+			wr.Release()
+			return nil
+		})
+		_ = p.View(ctx, func(rtx *pager.ReadTx) error {
+			v, err := rtx.ReadPage(ctx, rootID)
+			if err != nil {
+				t.Fatalf("ReadPage fragFree interior: %v", err)
+			}
+			defer v.Release()
+			hdr, err := readSlottedHeader(
+				v.Kind(),
+				v.Flags(),
+				v.TypeHeader(),
+				len(v.Payload()),
+				rootID,
+				rtx.TotalPages(),
+			)
+			if err != nil {
+				t.Fatalf("readSlottedHeader fragFree interior: %v", err)
+			}
+			if err := validateInteriorFull(v.Payload(), hdr, rootID, rootID, rtx.TotalPages()); !errors.Is(
+				err,
+				ErrCorruptTree,
+			) {
+				t.Fatalf("interior fragFree mismatch err = %v, want ErrCorruptTree", err)
 			}
 			return nil
 		})
@@ -2073,5 +2204,302 @@ func TestWrapPageErrAndUsableSizeValidation(t *testing.T) {
 			t.Fatalf("Root=0 OpenCursor = %v", err)
 		}
 		return nil
+	})
+}
+
+func TestTableSplitRebalanceInvariantsAndDeleteRollback(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("root_leaf_split_rejects_nonzero_sibling_ptrs", func(t *testing.T) {
+		p := openMemPager(t, false, 0)
+		var tbl Table
+		if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+			var err error
+			tbl, err = CreateTable(ctx, rw)
+			if err != nil {
+				return err
+			}
+			for k := int64(1); k <= 4; k++ {
+				if err := tbl.Insert(ctx, rw, k, makeRowPayload(k, 1800)); err != nil {
+					return err
+				}
+			}
+			// Allocate a decoy page so the bogus sibling ID is in-range.
+			decoy, err := rw.AllocPage(ctx, page.KindTableLeaf)
+			if err != nil {
+				return err
+			}
+			decoyID := decoy.ID()
+			decoy.Release()
+
+			wr, err := rw.WritePage(ctx, tbl.Root)
+			if err != nil {
+				return err
+			}
+			binary.LittleEndian.PutUint32(wr.TypeHeader()[8:12], uint32(decoyID))
+			wr.Release()
+
+			if err := tbl.Insert(ctx, rw, 5, makeRowPayload(5, 1800)); !errors.Is(err, ErrCorruptTree) {
+				return fmt.Errorf("root split with non-zero PrevLeaf = %w, want ErrCorruptTree", err)
+			}
+			assertPinnedZero(t, rw)
+			return nil
+		}); err != nil {
+			t.Fatalf("root sibling test: %v", err)
+		}
+	})
+
+	t.Run("descend_rejects_empty_non_root_leaf", func(t *testing.T) {
+		p := openMemPager(t, false, 0)
+		var tbl Table
+		if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+			wL, _ := rw.AllocPage(ctx, page.KindTableLeaf)
+			lID := wL.ID()
+			wR, _ := rw.AllocPage(ctx, page.KindTableLeaf)
+			rID := wR.ID()
+			_ = initLeafPage(wL, 0, rID)
+			_ = initLeafPage(wR, lID, 0)
+			wL.Release()
+			wR.Release()
+			wr, _ := rw.AllocPage(ctx, page.KindTableInterior)
+			tbl = Table{Root: wr.ID()}
+			_ = initInteriorPage(wr, rID)
+			pl := wr.Payload()
+			off := uint16(len(pl) - interiorCellSize)
+			binary.LittleEndian.PutUint16(wr.TypeHeader()[0:2], 1)
+			binary.LittleEndian.PutUint16(wr.TypeHeader()[2:4], off)
+			binary.LittleEndian.PutUint16(pl[0:2], off)
+			binary.LittleEndian.PutUint32(pl[off:off+4], uint32(lID))
+			binary.LittleEndian.PutUint64(pl[off+4:off+12], 10)
+			wr.Release()
+			if _, _, err := tbl.GetInto(ctx, rw, 5, nil); !errors.Is(err, ErrCorruptTree) {
+				t.Fatalf("GetInto empty non-root leaf = %v, want ErrCorruptTree", err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("empty non-root leaf test: %v", err)
+		}
+	})
+
+	t.Run("rebalance_rejects_bad_parent_sep_and_3leaf_cycle", func(t *testing.T) {
+		p := openMemPager(t, false, 0)
+		if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+			tbl, err := CreateTable(ctx, rw)
+			if err != nil {
+				return err
+			}
+			for k := int64(1); k <= 12; k++ {
+				if err := tbl.Insert(ctx, rw, k, makeRowPayload(k, 1600)); err != nil {
+					return err
+				}
+			}
+			// Read root interior to get child leaf IDs.
+			rv, _ := rw.ReadPage(ctx, tbl.Root)
+			rh, _ := readSlottedHeader(
+				rv.Kind(),
+				rv.Flags(),
+				rv.TypeHeader(),
+				len(rv.Payload()),
+				tbl.Root,
+				rw.TotalPages(),
+			)
+			if rh.cellCount < 2 {
+				rv.Release()
+				t.Fatalf("expected >= 3 leaves, got cellCount=%d", rh.cellCount)
+			}
+			l0, origSep0, _ := readInteriorCellAt(rv.Payload(), rh, 0, tbl.Root, tbl.Root, rw.TotalPages())
+			l1, _, _ := readInteriorCellAt(rv.Payload(), rh, 1, tbl.Root, tbl.Root, rw.TotalPages())
+			l2 := rh.auxID1
+			rv.Release()
+
+			// Corrupt parent separator 0 to be <= lastLeftKey (use 0).
+			wp, _ := rw.WritePage(ctx, tbl.Root)
+			updateInteriorSeparatorKey(wp.Payload(), 0, 0)
+			wL, _ := rw.WritePage(ctx, l0)
+			wR, _ := rw.WritePage(ctx, l1)
+			_, _, err = rebalanceLeaves(
+				ctx,
+				rw,
+				len(wp.Payload()),
+				tbl.Root,
+				wp,
+				rh,
+				0,
+				wL,
+				wR,
+				false,
+			)
+			wL.Release()
+			wR.Release()
+			updateInteriorSeparatorKey(wp.Payload(), 0, origSep0)
+			wp.Release()
+			if !errors.Is(err, ErrCorruptTree) {
+				return fmt.Errorf("rebalanceLeaves bad parent sep = %w, want ErrCorruptTree", err)
+			}
+
+			// Build small leaves (lUsed+rUsed == 0 <= mergeLimit) to exercise merge-branch guards unconditionally.
+			wLeafA, _ := rw.AllocPage(ctx, page.KindTableLeaf)
+			wLeafB, _ := rw.AllocPage(ctx, page.KindTableLeaf)
+			wLeafC, _ := rw.AllocPage(ctx, page.KindTableLeaf)
+			wPar, _ := rw.AllocPage(ctx, page.KindTableInterior)
+			aID, bID, cID, pID := wLeafA.ID(), wLeafB.ID(), wLeafC.ID(), wPar.ID()
+			_ = initInteriorPage(wPar, bID)
+			pPl := wPar.Payload()
+			pOff := uint16(len(pPl) - interiorCellSize)
+			binary.LittleEndian.PutUint16(wPar.TypeHeader()[0:2], 1)
+			binary.LittleEndian.PutUint16(wPar.TypeHeader()[2:4], pOff)
+			binary.LittleEndian.PutUint16(pPl[0:2], pOff)
+			binary.LittleEndian.PutUint32(pPl[pOff:pOff+4], uint32(aID))
+			binary.LittleEndian.PutUint64(pPl[pOff+4:pOff+12], 10)
+			pHdr2, _ := readSlottedHeader(
+				wPar.Kind(),
+				wPar.Flags(),
+				wPar.TypeHeader(),
+				len(pPl),
+				pID,
+				rw.TotalPages(),
+			)
+
+			// 1. rHdr.auxID2 == rootID / parentID.
+			_ = initLeafPage(wLeafA, 0, bID)
+			_ = initLeafPage(wLeafB, aID, pID)
+			_, _, err = rebalanceLeaves(ctx, rw, len(pPl), pID, wPar, pHdr2, 0, wLeafA, wLeafB, false)
+			if !errors.Is(err, ErrCorruptTree) {
+				wLeafA.Release()
+				wLeafB.Release()
+				wLeafC.Release()
+				wPar.Release()
+				return fmt.Errorf("rebalanceLeaves root auxID2 = %w, want ErrCorruptTree", err)
+			}
+
+			// 2. rHdr.auxID2 == lHdr.auxID1 (early 3-leaf cycle check).
+			_ = initLeafPage(wLeafA, cID, bID)
+			_ = initLeafPage(wLeafB, aID, cID)
+			_, _, err = rebalanceLeaves(ctx, rw, len(pPl), pID, wPar, pHdr2, 0, wLeafA, wLeafB, false)
+			if !errors.Is(err, ErrCorruptTree) {
+				wLeafA.Release()
+				wLeafB.Release()
+				wLeafC.Release()
+				wPar.Release()
+				return fmt.Errorf("rebalanceLeaves rHdr.auxID2==lHdr.auxID1 = %w, want ErrCorruptTree", err)
+			}
+
+			// 3. nh.auxID2 == leftID (post-WritePage 3-leaf cycle check).
+			_ = initLeafPage(wLeafA, 0, bID)
+			_ = initLeafPage(wLeafB, aID, cID)
+			_ = initLeafPage(wLeafC, bID, aID)
+			wLeafC.Release()
+			_, _, err = rebalanceLeaves(ctx, rw, len(pPl), pID, wPar, pHdr2, 0, wLeafA, wLeafB, false)
+			wLeafA.Release()
+			wLeafB.Release()
+			wPar.Release()
+			if !errors.Is(err, ErrCorruptTree) {
+				return fmt.Errorf("rebalanceLeaves nh.auxID2==leftID = %w, want ErrCorruptTree", err)
+			}
+			_ = l2
+			assertPinnedZero(t, rw)
+			return nil
+		}); err != nil {
+			t.Fatalf("rebalance guards test: %v", err)
+		}
+	})
+
+	t.Run("mid_rebalance_write_failure_rolls_back", func(t *testing.T) {
+		p := openMemPager(t, false, 0)
+		var tbl Table
+		oracle := make(map[int64][]byte)
+		if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+			var err error
+			tbl, err = CreateTable(ctx, rw)
+			if err != nil {
+				return err
+			}
+			for k := int64(1); k <= 20; k++ {
+				row := makeRowPayload(k, 1400)
+				if err := tbl.Insert(ctx, rw, k, row); err != nil {
+					return err
+				}
+				oracle[k] = row
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("seed table: %v", err)
+		}
+
+		// Delete keys until a rebalance occurs, injecting WritePage failure on the parent page.
+		var targetKey int64
+		injected := false
+		for k := int64(1); k <= 20 && !injected; k++ {
+			injectErr := errors.New("mid-rebalance write fail")
+			_ = p.Update(ctx, func(rw pager.PageReadWriter) error {
+				fw := &failNthWritePageRW{
+					PageReadWriter: rw,
+					targetID:       tbl.Root,
+					failAt:         1,
+					err:            injectErr,
+				}
+				_, err := tbl.Delete(ctx, fw, k)
+				if errors.Is(err, injectErr) {
+					injected = true
+					targetKey = k
+					assertPinnedZero(t, rw)
+					return nil
+				}
+				if err != nil {
+					t.Fatalf("unexpected Delete(%d) error: %v", k, err)
+				}
+				delete(oracle, k)
+				return nil
+			})
+		}
+		if !injected {
+			t.Fatalf("did not trigger mid-rebalance root WritePage failure")
+		}
+		if _, ok := oracle[targetKey]; !ok {
+			t.Fatalf("targetKey %d missing from oracle", targetKey)
+		}
+		verifyTableMatchesOracle(t, p, tbl, oracle)
+		verifyFreeList(t, p)
+	})
+
+	t.Run("table_cursor_value_into_reuses_scratch", func(t *testing.T) {
+		p := openMemPager(t, false, 0)
+		var tbl Table
+		want := []byte("hello-value-into-scratch-buffer")
+		if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+			var err error
+			tbl, err = CreateTable(ctx, rw)
+			if err != nil {
+				return err
+			}
+			return tbl.Insert(ctx, rw, 1, want)
+		}); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		if err := p.View(ctx, func(rtx *pager.ReadTx) error {
+			cur, err := tbl.OpenCursor(ctx, rtx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = cur.Close() }()
+			ok, err := cur.First(ctx)
+			if err != nil || !ok {
+				t.Fatalf("First = (%v, %v)", ok, err)
+			}
+			buf := make([]byte, 0, 128)
+			got, err := cur.ValueInto(ctx, buf)
+			if err != nil {
+				t.Fatalf("ValueInto: %v", err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("ValueInto = %q, want %q", got, want)
+			}
+			if cap(got) != cap(buf) || &got[0] != &buf[:1][0] {
+				t.Fatalf("ValueInto did not reuse caller scratch buffer")
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("View: %v", err)
+		}
 	})
 }

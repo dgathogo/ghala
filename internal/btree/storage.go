@@ -2,8 +2,6 @@ package btree
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"slices"
 
 	"ghala.dev/internal/page"
@@ -105,10 +103,7 @@ func CollectStorageStats(
 			for _, ptr := range toasts {
 				ovfIDs, oerr := record.VerifyToast(ctx, r, ptr, maxValBytes)
 				if oerr != nil {
-					if errors.Is(oerr, context.Canceled) || errors.Is(oerr, context.DeadlineExceeded) {
-						return StorageWalkStats{}, oerr
-					}
-					return StorageWalkStats{}, fmt.Errorf("%w: %w", ErrCorruptTree, oerr)
+					return StorageWalkStats{}, wrapToastVerifyErr(oerr)
 				}
 				for _, oid := range ovfIDs {
 					if _, seen := visited[oid]; seen {
