@@ -1308,3 +1308,109 @@ func TestCountPagesReadsManifestOnlyAndMatchesVerify(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCompactionAndHeaderValidationInvariants(t *testing.T) {
+	ctx := t.Context()
+	p := openMemPager(t, false, 0, pager.MinCacheFrames)
+	var mid page.ID
+	var err error
+	if err = p.Update(ctx, func(rw pager.PageReadWriter) error {
+		mid, err = Create(ctx, rw, Config{Tokenizer: fts.TokenizerWords, FieldCount: 1})
+		if err != nil {
+			return err
+		}
+		if err := FlushSegment(ctx, rw, mid, []Document{{RowKey: 1, Fields: []string{"alpha"}}}, nil); err != nil {
+			return err
+		}
+		return FlushSegment(ctx, rw, mid, []Document{{RowKey: 2, Fields: []string{"beta"}}}, nil)
+	}); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+
+	// prepareCompactedRange must reject mismatched DocCount / TombstoneCount vs manifest SegmentMeta.
+	if err := p.View(ctx, func(rtx *pager.ReadTx) error {
+		pl, err := validateReader(ctx, rtx, mid)
+		if err != nil {
+			return err
+		}
+		m, _, err := loadManifest(ctx, rtx, mid, pl)
+		if err != nil {
+			return err
+		}
+		mBad := *m
+		mBad.Segments = append([]segmentMeta(nil), m.Segments...)
+		mBad.Segments[0].DocCount = 99
+		if _, err := prepareCompactedRange(ctx, rtx, &mBad, 0, 1, pl); !errors.Is(err, ErrCorruptIndex) {
+			return fmt.Errorf("prepareCompactedRange bad DocCount err = %w, want ErrCorruptIndex", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// mergeSegmentPostings must reject orphan RowKey absent from owner, cross-block non-monotonic,
+	// and MaxRowKey mismatch.
+	_, ti, err := buildSegmentInputs(fts.TokenizerWords, 1, []Document{
+		{RowKey: 1, Fields: []string{"mono"}},
+		{RowKey: 2, Fields: []string{"mono"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b0 := encodePostingBlock(nil, ti[0].Postings[:1], fts.TokenizerWords)
+	b1 := encodePostingBlock(nil, ti[0].Postings[:1], fts.TokenizerWords)
+	stream := make([]byte, segmentHeaderSize+len(b0)+len(b1))
+	copy(stream[segmentHeaderSize:], b0)
+	copy(stream[segmentHeaderSize+len(b0):], b1)
+	badSeg := decodedSegment{
+		hdr: segmentHeader{
+			Tokenizer:      fts.TokenizerWords,
+			FieldCount:     1,
+			PostingsOffset: segmentHeaderSize,
+			TotalByteLen:   uint64(len(stream)),
+		},
+		buf:  stream,
+		dict: []dictEntry{{Term: "mono", DocFreq: BlockSize + 1, BlockStartIdx: 0, BlockCount: 2}},
+		blocks: []blockDirEntry{
+			{MaxRowKey: 1, PostingsRelOffset: 0, PostingsLen: uint32(len(b0))},
+			{MaxRowKey: 1, PostingsRelOffset: uint64(len(b0)), PostingsLen: uint32(len(b1))},
+		},
+	}
+	if _, err := mergeSegmentPostings(
+		[]decodedSegment{badSeg}, map[int64]int{1: 0}, fts.TokenizerWords, 1,
+	); !errors.Is(err, ErrCorruptIndex) {
+		t.Fatalf("mergeSegmentPostings non-monotonic err = %v, want ErrCorruptIndex", err)
+	}
+	// Single-block MaxRowKey mismatch.
+	maxMismatchSeg := decodedSegment{
+		hdr:  badSeg.hdr,
+		buf:  stream,
+		dict: []dictEntry{{Term: "mono", DocFreq: 1, BlockStartIdx: 0, BlockCount: 1}},
+		blocks: []blockDirEntry{
+			{MaxRowKey: 99, PostingsRelOffset: 0, PostingsLen: uint32(len(b0))},
+		},
+	}
+	if _, err := mergeSegmentPostings(
+		[]decodedSegment{maxMismatchSeg}, map[int64]int{1: 0}, fts.TokenizerWords, 1,
+	); !errors.Is(err, ErrCorruptIndex) {
+		t.Fatalf("mergeSegmentPostings MaxRowKey mismatch err = %v, want ErrCorruptIndex", err)
+	}
+	// Single-block orphan RowKey absent from owner map.
+	orphanSeg := decodedSegment{
+		hdr:    badSeg.hdr,
+		buf:    stream,
+		dict:   []dictEntry{{Term: "mono", DocFreq: 1, BlockStartIdx: 0, BlockCount: 1}},
+		blocks: badSeg.blocks[:1],
+	}
+	if _, err := mergeSegmentPostings(
+		[]decodedSegment{orphanSeg}, map[int64]int{}, fts.TokenizerWords, 1,
+	); !errors.Is(err, ErrCorruptIndex) {
+		t.Fatalf("mergeSegmentPostings orphan owner err = %v, want ErrCorruptIndex", err)
+	}
+	// computeBlockBounds must return ErrCorruptIndex when posting RowKey is missing from docMap.
+	if _, err := computeBlockBounds(ti[0].Postings[:1], map[int64][]uint32{}, 1); !errors.Is(
+		err, ErrCorruptIndex,
+	) {
+		t.Fatalf("computeBlockBounds missing docMap err = %v, want ErrCorruptIndex", err)
+	}
+}

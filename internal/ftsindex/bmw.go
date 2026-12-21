@@ -3,6 +3,7 @@ package ftsindex
 import (
 	"cmp"
 	"container/heap"
+	"context"
 	"fmt"
 	"math"
 	"slices"
@@ -12,6 +13,7 @@ import (
 )
 
 type queryCompiler struct {
+	ctx           context.Context
 	segs          []*searchSegment
 	vis           *visibilityResolver
 	scorer        *fts.BM25FScorer
@@ -65,7 +67,7 @@ func (qc *queryCompiler) compile(node fts.QueryNode) (clauseCursor, bool, error)
 	case *fts.OrNode:
 		return qc.compileOr(n)
 	case *fts.NotNode:
-		return nil, false, nil
+		return nil, false, fmt.Errorf("%w: unsupported negation shape", fts.ErrInvalidQuery)
 	default:
 		return nil, false, nil
 	}
@@ -81,9 +83,26 @@ func (qc *queryCompiler) compileTerm(n *fts.TermNode) (clauseCursor, bool, error
 		return tc, ok, err
 	}
 
+	if qc.ctx != nil {
+		if err := qc.ctx.Err(); err != nil {
+			return nil, false, err
+		}
+	}
 	termSet := make(map[string]struct{})
 	for _, s := range qc.segs {
-		s.collectPrefixTerms(n.Term, mask, termSet)
+		if qc.ctx != nil {
+			if err := qc.ctx.Err(); err != nil {
+				return nil, false, err
+			}
+		}
+		if !s.collectPrefixTerms(n.Term, mask, termSet, MaxPrefixExpansions) {
+			return nil, false, fmt.Errorf(
+				"%w: prefix %q exceeds %d-term expansion limit",
+				fts.ErrInvalidQuery,
+				n.Term,
+				MaxPrefixExpansions,
+			)
+		}
 	}
 	if len(termSet) == 0 {
 		return nil, false, nil
@@ -96,6 +115,11 @@ func (qc *queryCompiler) compileTerm(n *fts.TermNode) (clauseCursor, bool, error
 
 	clauses := make([]clauseCursor, 0, len(terms))
 	for _, t := range terms {
+		if qc.ctx != nil {
+			if err := qc.ctx.Err(); err != nil {
+				return nil, false, err
+			}
+		}
 		tc, ok, err := buildTermCursor(qc.segs, qc.vis, qc.scorer, qc.weights, t, mask, false)
 		if err != nil {
 			return nil, false, err
@@ -299,21 +323,21 @@ func sortHits(hits []SearchHit) {
 	})
 }
 
-func executeCursor(root clauseCursor, topK int) ([]SearchHit, error) {
+func executeCursor(ctx context.Context, root clauseCursor, topK int) ([]SearchHit, error) {
 	switch c := root.(type) {
 	case *orCursor:
 		if topK > 0 {
-			return runOrBMW(c, topK)
+			return runOrBMW(ctx, c, topK)
 		}
 	case *andCursor:
 		if topK > 0 {
-			return runAndBMW(c, topK)
+			return runAndBMW(ctx, c, topK)
 		}
 	}
-	return runGenericCursor(root, topK)
+	return runGenericCursor(ctx, root, topK)
 }
 
-func runGenericCursor(c clauseCursor, topK int) ([]SearchHit, error) {
+func runGenericCursor(ctx context.Context, c clauseCursor, topK int) ([]SearchHit, error) {
 	if !c.skipTo(math.MinInt64) {
 		return nil, c.lastErr()
 	}
@@ -324,7 +348,12 @@ func runGenericCursor(c clauseCursor, topK int) ([]SearchHit, error) {
 		topHeap = make(minHitHeap, 0, min(topK, 1024))
 	}
 
-	for {
+	for iter := 0; ; iter++ {
+		if ctx != nil && iter&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		docID, ok := c.curDoc()
 		if !ok {
 			break
@@ -370,7 +399,7 @@ func runGenericCursor(c clauseCursor, topK int) ([]SearchHit, error) {
 	return topHeap, nil
 }
 
-func runAndBMW(ac *andCursor, topK int) ([]SearchHit, error) {
+func runAndBMW(ctx context.Context, ac *andCursor, topK int) ([]SearchHit, error) {
 	if !ac.evalOrder[0].skipTo(math.MinInt64) {
 		if ac.evalOrder[0].lastErr() != nil {
 			return nil, ac.evalOrder[0].lastErr()
@@ -380,7 +409,12 @@ func runAndBMW(ac *andCursor, topK int) ([]SearchHit, error) {
 	}
 
 	topHeap := make(minHitHeap, 0, min(topK, 1024))
-	for {
+	for iter := 0; ; iter++ {
+		if ctx != nil && iter&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		cand, ok := ac.evalOrder[0].curDoc()
 		if !ok {
 			if ac.evalOrder[0].lastErr() != nil {
@@ -476,7 +510,7 @@ type indexedClause struct {
 	rk  int64
 }
 
-func runOrBMW(oc *orCursor, topK int) ([]SearchHit, error) {
+func runOrBMW(ctx context.Context, oc *orCursor, topK int) ([]SearchHit, error) {
 	active := make([]indexedClause, 0, len(oc.clauses))
 	for i, c := range oc.clauses {
 		if c.skipTo(math.MinInt64) {
@@ -491,12 +525,17 @@ func runOrBMW(oc *orCursor, topK int) ([]SearchHit, error) {
 	}
 
 	topHeap := make(minHitHeap, 0, min(topK, 1024))
-	slotScores := oc.slotScores
-	slotMatched := oc.slotMatched
-	slotBounds := oc.slotBounds
-	slotBoundMatched := oc.slotBoundMatched
+	slotScores := make([]float64, len(oc.clauses))
+	slotMatched := make([]bool, len(oc.clauses))
+	slotBounds := make([]float64, len(oc.clauses))
+	slotBoundMatched := make([]bool, len(oc.clauses))
 
-	for len(active) > 0 {
+	for iter := 0; len(active) > 0; iter++ {
+		if ctx != nil && iter&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		slices.SortFunc(active, func(a, b indexedClause) int {
 			if a.rk != b.rk {
 				return cmp.Compare(a.rk, b.rk)
@@ -514,17 +553,20 @@ func runOrBMW(oc *orCursor, topK int) ([]SearchHit, error) {
 		}
 
 		worst := topHeap[0]
-		clear(slotBoundMatched)
+		var runningSum float64
 		p := -1
 		for i, ic := range active {
-			slotBounds[ic.idx] = ic.c.maxScore()
-			slotBoundMatched[ic.idx] = true
-			if sumMatchedBoundsAST(slotBounds, slotBoundMatched) >= worst.Score {
+			runningSum += ic.c.maxScore()
+			conservativeUB := runningSum
+			if i > 0 && !math.IsInf(runningSum, 1) {
+				ulp := math.Nextafter(runningSum, math.Inf(1)) - runningSum
+				conservativeUB = runningSum + float64(4*i)*ulp
+			}
+			if conservativeUB >= worst.Score {
 				p = i
 				break
 			}
 		}
-		clear(slotBoundMatched)
 		if p == -1 {
 			for i := range active {
 				active[i].c.skipToEOF()

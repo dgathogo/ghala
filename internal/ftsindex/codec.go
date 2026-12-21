@@ -276,11 +276,14 @@ func computeBlockBounds(
 	postings []postingEntry,
 	docMap map[int64][]uint32,
 	fieldCount int,
-) []fts.FieldBlockBound {
+) ([]fts.FieldBlockBound, error) {
 	bounds := make([]fts.FieldBlockBound, fieldCount)
 	hasField := make([]bool, fieldCount)
 	for _, p := range postings {
-		fl := docMap[p.RowKey]
+		fl, ok := docMap[p.RowKey]
+		if !ok {
+			return nil, ErrCorruptIndex
+		}
 		for _, pf := range p.Fields {
 			if pf.TF == 0 {
 				continue
@@ -299,7 +302,7 @@ func computeBlockBounds(
 			}
 		}
 	}
-	return bounds
+	return bounds, nil
 }
 
 func mergeTermBounds(blocks []blockDirEntry, fieldCount int) []fts.FieldBlockBound {
@@ -398,7 +401,10 @@ func encodeSegment(
 			relOff := uint64(len(postingsBuf))
 			postingsBuf = encodePostingBlock(postingsBuf, slice, tokenizer)
 			pLen := uint32(uint64(len(postingsBuf)) - relOff)
-			bounds := computeBlockBounds(slice, docMap, fieldCount)
+			bounds, err := computeBlockBounds(slice, docMap, fieldCount)
+			if err != nil {
+				return nil, err
+			}
 
 			be := blockDirEntry{
 				MaxRowKey:         slice[len(slice)-1].RowKey,

@@ -476,6 +476,26 @@ func deduplicateTombstones(tombstones []int64, dedupDocs []Document) []int64 {
 	return out
 }
 
+func validateSegmentHeaderAgainstMeta(hdr segmentHeader, m *manifest, meta segmentMeta) error {
+	if hdr.SegmentID != meta.SegmentID ||
+		hdr.Tokenizer != m.Tokenizer ||
+		hdr.FieldCount != m.FieldCount ||
+		hdr.DocCount != meta.DocCount ||
+		hdr.TombstoneCount != meta.TombstoneCount ||
+		hdr.TotalByteLen != meta.StreamByteLen ||
+		hdr.TotalByteLen > uint64(math.MaxInt) ||
+		hdr.DictOffset > hdr.TotalByteLen ||
+		hdr.PostingsOffset > hdr.TotalByteLen {
+		return ErrCorruptIndex
+	}
+	if hdr.TermCount == 0 && (hdr.BlockDirOffset != hdr.DictOffset ||
+		hdr.PostingsOffset != hdr.BlockDirOffset ||
+		hdr.TotalByteLen != hdr.PostingsOffset) {
+		return ErrCorruptIndex
+	}
+	return nil
+}
+
 func resolveLiveKeysInSegments(
 	ctx context.Context,
 	r pager.PageReader,
@@ -503,15 +523,8 @@ func resolveLiveKeysInSegments(
 		if err != nil {
 			return nil, err
 		}
-		if hdr.SegmentID != seg.SegmentID ||
-			hdr.Tokenizer != m.Tokenizer ||
-			hdr.FieldCount != m.FieldCount ||
-			hdr.DocCount != seg.DocCount ||
-			hdr.TombstoneCount != seg.TombstoneCount ||
-			hdr.TotalByteLen != seg.StreamByteLen ||
-			hdr.DictOffset > seg.StreamByteLen ||
-			hdr.DictOffset > uint64(math.MaxInt) {
-			return nil, ErrCorruptIndex
+		if err := validateSegmentHeaderAgainstMeta(hdr, m, seg); err != nil {
+			return nil, err
 		}
 		if hdr.DocCount == 0 && hdr.TombstoneCount == 0 {
 			continue
@@ -772,6 +785,7 @@ func prepareCompactedRange(
 	segs := make([]decodedSegment, count)
 	oldSegPageIDs := make([]page.ID, 0, count)
 
+	seenOld := make(map[page.ID]struct{})
 	for i := range count {
 		meta := m.Segments[lo+i]
 		buf, pageIDs, err := readChain(
@@ -786,14 +800,20 @@ func prepareCompactedRange(
 		if err != nil {
 			return preparedCompaction{}, err
 		}
+		for _, pid := range pageIDs {
+			if _, dup := seenOld[pid]; dup {
+				return preparedCompaction{}, ErrCorruptIndex
+			}
+			seenOld[pid] = struct{}{}
+		}
 		oldSegPageIDs = append(oldSegPageIDs, pageIDs...)
 
 		hdr, err := decodeSegmentHeader(buf, true)
 		if err != nil {
 			return preparedCompaction{}, err
 		}
-		if hdr.SegmentID != meta.SegmentID || hdr.FieldCount != m.FieldCount || hdr.Tokenizer != m.Tokenizer {
-			return preparedCompaction{}, ErrCorruptIndex
+		if err := validateSegmentHeaderAgainstMeta(hdr, m, meta); err != nil {
+			return preparedCompaction{}, err
 		}
 		docs, tombs, err := decodeDocMetaAndTombstones(buf, hdr)
 		if err != nil {
@@ -883,6 +903,32 @@ func compactRange(
 	liveDocs := comp.liveDocs
 	mergedTombs := comp.mergedTombs
 	oldSegPageIDs := comp.oldSegPageIDs
+	oldSet := make(map[page.ID]struct{}, len(oldSegPageIDs))
+	for _, pid := range oldSegPageIDs {
+		oldSet[pid] = struct{}{}
+	}
+	if _, dup := oldSet[manifestID]; dup {
+		return ErrCorruptIndex
+	}
+	for _, cid := range contIDs {
+		if _, dup := oldSet[cid]; dup {
+			return ErrCorruptIndex
+		}
+	}
+	for i, seg := range m.Segments {
+		if i >= lo && i <= hi {
+			continue
+		}
+		survIDs, err := walkChainIDs(ctx, rw, seg.HeadPageID, page.KindFTSSegment, seg.PageCount, payloadLen)
+		if err != nil {
+			return err
+		}
+		for _, sid := range survIDs {
+			if _, dup := oldSet[sid]; dup {
+				return ErrCorruptIndex
+			}
+		}
+	}
 
 	mergedSegID := m.Segments[hi].SegmentID
 	var segBytes []byte
@@ -949,6 +995,7 @@ func mergeSegmentPostings(
 				return nil, ErrCorruptIndex
 			}
 			var collected []postingEntry
+			var prevBlockMax int64
 			for b := range int(de.BlockCount) {
 				be := seg.blocks[int(de.BlockStartIdx)+b]
 				blockDocCount := min(BlockSize, int(de.DocFreq)-b*BlockSize)
@@ -961,8 +1008,19 @@ func mergeSegmentPostings(
 				if err != nil {
 					return nil, err
 				}
+				if b > 0 && entries[0].RowKey <= prevBlockMax {
+					return nil, ErrCorruptIndex
+				}
+				if entries[len(entries)-1].RowKey != be.MaxRowKey {
+					return nil, ErrCorruptIndex
+				}
+				prevBlockMax = be.MaxRowKey
 				for _, p := range entries {
-					if owner[p.RowKey] == segIdx {
+					ownerSeg, ok := owner[p.RowKey]
+					if !ok {
+						return nil, ErrCorruptIndex
+					}
+					if ownerSeg == segIdx {
 						collected = append(collected, p)
 					}
 				}
@@ -985,6 +1043,11 @@ func mergeSegmentPostings(
 		slices.SortFunc(ps, func(a, b postingEntry) int {
 			return cmp.Compare(a.RowKey, b.RowKey)
 		})
+		for j := 1; j < len(ps); j++ {
+			if ps[j].RowKey == ps[j-1].RowKey {
+				return nil, ErrCorruptIndex
+			}
+		}
 		out[i] = termBuildInput{Term: t, Postings: ps}
 	}
 	return out, nil
@@ -999,13 +1062,8 @@ func verifySegmentBytes(
 	if err != nil {
 		return nil, nil, 0, 0, err
 	}
-	if hdr.SegmentID != meta.SegmentID ||
-		hdr.Tokenizer != m.Tokenizer ||
-		hdr.FieldCount != m.FieldCount ||
-		hdr.DocCount != meta.DocCount ||
-		hdr.TombstoneCount != meta.TombstoneCount ||
-		hdr.TotalByteLen != meta.StreamByteLen {
-		return nil, nil, 0, 0, ErrCorruptIndex
+	if err := validateSegmentHeaderAgainstMeta(hdr, m, meta); err != nil {
+		return nil, nil, 0, 0, err
 	}
 
 	docs, tombs, err := decodeDocMetaAndTombstones(buf, hdr)
@@ -1071,7 +1129,10 @@ func verifySegmentBytes(
 				}
 			}
 
-			wantBounds := computeBlockBounds(entries, docMap, hdr.FieldCount)
+			wantBounds, err := computeBlockBounds(entries, docMap, hdr.FieldCount)
+			if err != nil {
+				return nil, nil, 0, 0, err
+			}
 			if !slices.Equal(wantBounds, be.FieldBounds) {
 				return nil, nil, 0, 0, ErrCorruptIndex
 			}

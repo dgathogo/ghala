@@ -17,6 +17,7 @@ const (
 	BlockSize                  = 128
 	CompactionTierThreshold    = 4
 	CompactionDeadRatioPercent = 30
+	MaxPrefixExpansions        = 1024
 )
 
 // Sentinel errors returned by internal/ftsindex.

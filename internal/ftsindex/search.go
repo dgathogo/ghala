@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -116,6 +115,7 @@ func searchWithStats(
 	}
 
 	compiler := &queryCompiler{
+		ctx:           ctx,
 		segs:          segs,
 		vis:           vis,
 		scorer:        scorer,
@@ -136,7 +136,7 @@ func searchWithStats(
 		return nil, stats, nil
 	}
 
-	hits, err := executeCursor(rootCursor, opts.TopK)
+	hits, err := executeCursor(ctx, rootCursor, opts.TopK)
 	if err != nil {
 		return nil, stats, err
 	}
@@ -376,7 +376,8 @@ func (v *visibilityResolver) isVisible(segIdx int, rowKey int64) bool {
 	if v.singleSeg {
 		return true
 	}
-	return v.owner[rowKey] == segIdx
+	ownerSeg, ok := v.owner[rowKey]
+	return ok && ownerSeg == segIdx
 }
 
 type searchSegment struct {
@@ -606,16 +607,8 @@ func openSearchSegment(
 	if err != nil {
 		return nil, err
 	}
-	if hdr.SegmentID != seg.SegmentID ||
-		hdr.Tokenizer != m.Tokenizer ||
-		hdr.FieldCount != m.FieldCount ||
-		hdr.DocCount != seg.DocCount ||
-		hdr.TombstoneCount != seg.TombstoneCount ||
-		hdr.TotalByteLen != seg.StreamByteLen ||
-		hdr.PostingsOffset > seg.StreamByteLen ||
-		hdr.DictOffset > uint64(math.MaxInt) ||
-		hdr.PostingsOffset > uint64(math.MaxInt) {
-		return nil, ErrCorruptIndex
+	if err := validateSegmentHeaderAgainstMeta(hdr, m, seg); err != nil {
+		return nil, err
 	}
 	ss.hdr = hdr
 
@@ -723,9 +716,14 @@ func (s *searchSegment) findTerm(term string) (dictEntry, bool) {
 	return s.dict[idx], true
 }
 
-func (s *searchSegment) collectPrefixTerms(prefix string, allowedFields []bool, out map[string]struct{}) {
+func (s *searchSegment) collectPrefixTerms(
+	prefix string,
+	allowedFields []bool,
+	out map[string]struct{},
+	limit int,
+) bool {
 	if len(s.dict) == 0 {
-		return
+		return true
 	}
 	start, _ := slices.BinarySearchFunc(s.dict, prefix, func(de dictEntry, target string) int {
 		return strings.Compare(de.Term, target)
@@ -739,7 +737,11 @@ func (s *searchSegment) collectPrefixTerms(prefix string, allowedFields []bool, 
 			continue
 		}
 		out[de.Term] = struct{}{}
+		if len(out) > limit {
+			return false
+		}
 	}
+	return true
 }
 
 func (s *searchSegment) docFieldLens(rowKey int64) ([]uint32, bool) {

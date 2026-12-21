@@ -873,19 +873,15 @@ func (ac *andCursor) blockMaxAt(docID int64) (ub float64, zoneEnd int64) {
 }
 
 type orCursor struct {
-	clauses          []clauseCursor
-	active           []clauseCursor
-	slotScores       []float64
-	slotMatched      []bool
-	slotBounds       []float64
-	slotBoundMatched []bool
-	termUB           float64
-	estDocCount      uint64
-	curRK            int64
-	curScore         float64
-	initialized      bool
-	exhausted        bool
-	err              error
+	clauses     []clauseCursor
+	active      []clauseCursor
+	termUB      float64
+	estDocCount uint64
+	curRK       int64
+	curScore    float64
+	initialized bool
+	exhausted   bool
+	err         error
 }
 
 func newOrCursor(clauses []clauseCursor) *orCursor {
@@ -899,13 +895,9 @@ func newOrCursor(clauses []clauseCursor) *orCursor {
 		ub = math.Nextafter(ub, math.Inf(1))
 	}
 	return &orCursor{
-		clauses:          clauses,
-		slotScores:       make([]float64, len(clauses)),
-		slotMatched:      make([]bool, len(clauses)),
-		slotBounds:       make([]float64, len(clauses)),
-		slotBoundMatched: make([]bool, len(clauses)),
-		termUB:           ub,
-		estDocCount:      est,
+		clauses:     clauses,
+		termUB:      ub,
+		estDocCount: est,
 	}
 }
 

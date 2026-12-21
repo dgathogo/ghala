@@ -1237,7 +1237,7 @@ func TestRunOrBMWSkewedFloatSummationOrder(t *testing.T) {
 		c5,
 	})
 
-	hits, err := runOrBMW(oc, 1)
+	hits, err := runOrBMW(t.Context(), oc, 1)
 	if err != nil {
 		t.Fatalf("runOrBMW: %v", err)
 	}
@@ -1259,7 +1259,7 @@ func TestRunOrBMWSkewedFloatSummationOrder(t *testing.T) {
 		newMockClauseCursor(smallDocsNo1, smallBlocks),
 		c5No21,
 	})
-	hits2, err := runOrBMW(oc2, 1)
+	hits2, err := runOrBMW(t.Context(), oc2, 1)
 	if err != nil {
 		t.Fatalf("runOrBMW doc 20: %v", err)
 	}
@@ -1286,7 +1286,7 @@ func TestRunOrBMWSkewedFloatSummationOrder(t *testing.T) {
 		[]mockDocPosting{{10, pSmall}, {20, pSmall}},
 		[]mockBlock{{20, pSmall}},
 	)
-	hits3, err := runOrBMW(newOrCursor(pClauses), 1)
+	hits3, err := runOrBMW(t.Context(), newOrCursor(pClauses), 1)
 	if err != nil {
 		t.Fatalf("runOrBMW pivot order: %v", err)
 	}
@@ -1418,15 +1418,27 @@ func TestSearchCorruptNonMonotonicBlockMaxRowKey(t *testing.T) {
 	}
 	sc := &segTermCursor{
 		seg: ss,
-		de:  dictEntry{Term: "mono", DocFreq: 2},
+		de:  dictEntry{Term: "mono", DocFreq: BlockSize + 1},
 		blocks: []blockDirEntry{
 			{MaxRowKey: 1, PostingsRelOffset: 0, PostingsLen: uint32(len(block0Bytes))},
-			{MaxRowKey: 10, PostingsRelOffset: uint64(len(block0Bytes)), PostingsLen: uint32(len(block1Bytes))},
+			{MaxRowKey: 1, PostingsRelOffset: uint64(len(block0Bytes)), PostingsLen: uint32(len(block1Bytes))},
 		},
 		decodedBlockIdx: -1,
 	}
 	if err := sc.decodeBlock(1); !errors.Is(err, ErrCorruptIndex) {
 		t.Fatalf("decodeBlock overlapping RowKey <= prev block MaxRowKey: got %v, want ErrCorruptIndex", err)
+	}
+	// Separate test for entries[last].RowKey != be.MaxRowKey (block 0 isolates line 115 from line 118).
+	scMismatch := &segTermCursor{
+		seg: ss,
+		de:  dictEntry{Term: "mono", DocFreq: 1},
+		blocks: []blockDirEntry{
+			{MaxRowKey: 99, PostingsRelOffset: 0, PostingsLen: uint32(len(block0Bytes))},
+		},
+		decodedBlockIdx: -1,
+	}
+	if err := scMismatch.decodeBlock(0); !errors.Is(err, ErrCorruptIndex) {
+		t.Fatalf("decodeBlock MaxRowKey mismatch: got %v, want ErrCorruptIndex", err)
 	}
 }
 
@@ -1593,6 +1605,195 @@ func TestSearch_AllowedFieldsRestriction(t *testing.T) {
 			AllowedFields: []bool{true},
 		}); !errors.Is(err, ErrInvalidArgument) {
 			return fmt.Errorf("bad AllowedFields len err = %w, want ErrInvalidArgument", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type failingPageReader struct {
+	pager.PageReader
+	failID page.ID
+	err    error
+}
+
+func (f *failingPageReader) ReadPage(ctx context.Context, id page.ID) (pager.PageView, error) {
+	if id == f.failID {
+		return pager.PageView{}, f.err
+	}
+	return f.PageReader.ReadPage(ctx, id)
+}
+
+func TestSearchPrefixExpansionCapNotNodeAndOrphanOwner(t *testing.T) {
+	ctx := t.Context()
+	p := openMemPager(t, false, 0, pager.MinCacheFrames)
+	var mid page.ID
+	var err error
+	if err = p.Update(ctx, func(rw pager.PageReadWriter) error {
+		mid, err = Create(ctx, rw, Config{Tokenizer: fts.TokenizerWords, FieldCount: 1})
+		if err != nil {
+			return err
+		}
+		var b strings.Builder
+		for i := range 1025 {
+			if i > 0 {
+				b.WriteByte(' ')
+			}
+			fmt.Fprintf(&b, "p%d", i)
+		}
+		return FlushSegment(ctx, rw, mid, []Document{{RowKey: 1, Fields: []string{b.String()}}}, nil)
+	}); err != nil {
+		t.Fatalf("setup prefix cap: %v", err)
+	}
+
+	if err := p.View(ctx, func(rtx *pager.ReadTx) error {
+		if _, err := Search(ctx, rtx, mid, "p*", SearchOptions{
+			ColumnNames: []string{"body"},
+			Mode:        fts.ModeStrict,
+		}); !errors.Is(err, fts.ErrInvalidQuery) {
+			return fmt.Errorf("prefix > 1024 err = %w, want fts.ErrInvalidQuery", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Defensive *fts.NotNode rejection in queryCompiler.compile.
+	qc := &queryCompiler{}
+	if _, _, err := qc.compile(&fts.NotNode{Child: &fts.TermNode{Term: "a"}}); !errors.Is(err, fts.ErrInvalidQuery) {
+		t.Fatalf("compile(NotNode) = %v, want fts.ErrInvalidQuery", err)
+	}
+	if _, _, err := qc.compile(&fts.OrNode{Children: []fts.QueryNode{
+		&fts.NotNode{Child: &fts.TermNode{Term: "a"}},
+	}}); !errors.Is(err, fts.ErrInvalidQuery) {
+		t.Fatalf("compile(OrNode[NotNode]) = %v, want fts.ErrInvalidQuery", err)
+	}
+
+	// visibilityResolver.isVisible must use comma-ok and NOT alias absent RowKeys to seg 0.
+	vr := &visibilityResolver{owner: map[int64]int{1: 0}}
+	if vr.isVisible(0, 999) {
+		t.Fatalf("isVisible(0, 999) = true for absent RowKey, want false")
+	}
+}
+
+func TestSearchFaultInjectionAndOpenSearchSegmentEmptyTerms(t *testing.T) {
+	ctx := t.Context()
+	p := openMemPager(t, false, 0, pager.MinCacheFrames)
+	var mid page.ID
+	var segHead page.ID
+	var err error
+	if err = p.Update(ctx, func(rw pager.PageReadWriter) error {
+		mid, err = Create(ctx, rw, Config{Tokenizer: fts.TokenizerWords, FieldCount: 1})
+		if err != nil {
+			return err
+		}
+		docs := make([]Document, 160)
+		for i := range docs {
+			docs[i] = Document{RowKey: int64(i + 1), Fields: []string{"alpha beta"}}
+		}
+		if err := FlushSegment(ctx, rw, mid, docs, nil); err != nil {
+			return err
+		}
+		pl, err := validateReader(ctx, rw, mid)
+		if err != nil {
+			return err
+		}
+		m, _, err := loadManifest(ctx, rw, mid, pl)
+		if err != nil {
+			return err
+		}
+		segHead = m.Segments[0].HeadPageID
+		return nil
+	}); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+
+	boom := errors.New("injected read failure")
+	if err := p.View(ctx, func(rtx *pager.ReadTx) error {
+		fr := &failingPageReader{PageReader: rtx, failID: segHead, err: boom}
+		if _, err := Search(ctx, fr, mid, "alpha", SearchOptions{
+			ColumnNames: []string{"body"},
+			TopK:        5,
+		}); !errors.Is(err, boom) {
+			return fmt.Errorf("Search injected error = %w, want %q", err, boom.Error())
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Valid-header segment with DocCount>0, TermCount==0 and non-empty trailing dict/postings bytes.
+	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+		pl := rw.UsableSize() - page.EnvelopeSize
+		docs := []docMetaEntry{{RowKey: 1, FieldLens: []uint32{5}}}
+		base, err := encodeSegment(77, fts.TokenizerWords, 1, docs, nil, nil)
+		if err != nil {
+			return err
+		}
+		bad := append(append([]byte(nil), base...), 0xAA, 0xBB)
+		binary.LittleEndian.PutUint64(bad[72:80], uint64(len(bad))) // TotalByteLen
+		head, pc, err := writeNewChain(ctx, rw, page.KindFTSSegment, bad, pl)
+		if err != nil {
+			return err
+		}
+		meta := segmentMeta{
+			SegmentID:     77,
+			DocCount:      1,
+			HeadPageID:    head,
+			PageCount:     pc,
+			StreamByteLen: uint64(len(bad)),
+		}
+		m := &manifest{FieldCount: 1, Tokenizer: fts.TokenizerWords, LiveDocCount: 1, Segments: []segmentMeta{meta}}
+		_, err = openSearchSegment(ctx, rw, m, meta, 0, pl, &searchStats{})
+		if !errors.Is(err, ErrCorruptIndex) {
+			return fmt.Errorf("openSearchSegment trailing garbage err = %w, want ErrCorruptIndex", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIntersectTrigramsMultiBlockLeapfrog(t *testing.T) {
+	ctx := t.Context()
+	p := openMemPager(t, false, 0, pager.MinCacheFrames)
+	var mid page.ID
+	var err error
+	if err = p.Update(ctx, func(rw pager.PageReadWriter) error {
+		mid, err = Create(ctx, rw, Config{Tokenizer: fts.TokenizerTrigram, FieldCount: 1})
+		if err != nil {
+			return err
+		}
+		docs := make([]Document, 0, 320)
+		for i := range 320 {
+			rk := int64(i + 1)
+			switch {
+			case i%10 == 0:
+				docs = append(docs, Document{RowKey: rk, Fields: []string{"aaa bbb"}})
+			case i%2 == 0:
+				docs = append(docs, Document{RowKey: rk, Fields: []string{"aaa"}})
+			default:
+				docs = append(docs, Document{RowKey: rk, Fields: []string{"bbb"}})
+			}
+		}
+		return FlushSegment(ctx, rw, mid, docs, nil)
+	}); err != nil {
+		t.Fatalf("setup leapfrog: %v", err)
+	}
+	if err := p.View(ctx, func(rtx *pager.ReadTx) error {
+		got, err := IntersectTrigrams(ctx, rtx, mid, []string{"aaa", "bbb"}, TrigramOptions{})
+		if err != nil {
+			return err
+		}
+		var want []int64
+		for i := range 320 {
+			if i%10 == 0 {
+				want = append(want, int64(i+1))
+			}
+		}
+		if !slices.Equal(got, want) {
+			return fmt.Errorf("leapfrog got len=%d want len=%d", len(got), len(want))
 		}
 		return nil
 	}); err != nil {
