@@ -202,7 +202,7 @@ func (e *Engine) tryExecuteCached(
 						return NormalizeQueryError(lerr, query)
 					}
 					r, res, xerr := e.execLoweredInWriteTx(
-						ctx, query, lowered, pa, wtx.tx, wtx.wcat, wantRows, true, false, false, nil,
+						ctx, query, lowered, pa, wtx.tx, wtx.wcat, wantRows, true, false, false, nil, true,
 					)
 					if xerr != nil {
 						return xerr
@@ -213,7 +213,7 @@ func (e *Engine) tryExecuteCached(
 				}
 			}
 			r, res, xerr := e.executeCompiledDMLInTx(
-				ctx, curDML, curSpec, pa, wtx.tx, wtx.wcat, wantRows, true,
+				ctx, curDML, curSpec, pa, wtx.tx, wtx.wcat, wantRows, true, true,
 			)
 			if xerr != nil {
 				return xerr
@@ -317,7 +317,7 @@ func (e *Engine) runStatelessScript(
 								e.planCache.putDML(curCat.Epoch(), query, cdml, spec)
 							}
 							r, res, xerr := e.executeCompiledDMLInTx(
-								ctx, cdml, spec, pa, wtx.tx, wtx.wcat, wantRows, true,
+								ctx, cdml, spec, pa, wtx.tx, wtx.wcat, wantRows, true, true,
 							)
 							if xerr != nil {
 								return xerr
@@ -331,7 +331,7 @@ func (e *Engine) runStatelessScript(
 							return NormalizeQueryError(lerr, query)
 						}
 						r, res, xerr := e.execLoweredInWriteTx(
-							ctx, query, reLowered, pa, wtx.tx, wtx.wcat, wantRows, true, false, false, nil,
+							ctx, query, reLowered, pa, wtx.tx, wtx.wcat, wantRows, true, false, false, nil, true,
 						)
 						if xerr != nil {
 							return xerr
@@ -680,7 +680,7 @@ func (e *Engine) execAutocommitWriteSegment(
 			wantStmtRows := wantRows && isLast && (!allowBegin || curLowered.ReturnsRows())
 			r, res, xerr := e.execLoweredInWriteTx(
 				ctx, query, curLowered, pa, wtx.tx, wtx.wcat,
-				wantStmtRows, true, len(parsed) > 1, false, usedNamed,
+				wantStmtRows, true, len(parsed) > 1, false, usedNamed, false,
 			)
 			if xerr != nil {
 				return xerr

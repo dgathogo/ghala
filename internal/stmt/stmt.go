@@ -51,15 +51,16 @@ type ExecResult struct {
 //
 //nolint:revive // matches statement context API naming
 type StmtContext struct {
-	RW            pager.PageReadWriter
-	WCat          *catalog.WriteCatalog
-	Mem           *eval.MemoryAccount
-	Params        eval.Params
-	VirtualTables exec.VirtualTableProvider
-	FS            vfs.FS
-	Now           time.Time
-	MaxValueBytes uint32
-	Checks        *CheckCache
+	RW                pager.PageReadWriter
+	WCat              *catalog.WriteCatalog
+	Mem               *eval.MemoryAccount
+	Params            eval.Params
+	VirtualTables     exec.VirtualTableProvider
+	FS                vfs.FS
+	Now               time.Time
+	MaxValueBytes     uint32
+	Checks            *CheckCache
+	SkipStmtSavepoint bool
 }
 
 const maxStmtScratchCap = 64 << 10
@@ -137,6 +138,10 @@ func withStmtSavepoint(ctx context.Context, sctx *StmtContext, fn func(*execStat
 			st.fts.release()
 		}
 	}()
+
+	if sctx.SkipStmtSavepoint {
+		return fn(st)
+	}
 
 	sp := "__ghala_stmt_" + strconv.FormatUint(stmtSavepointSeq.Add(1), 10)
 	if err := sctx.RW.Savepoint(st.ctx, sp); err != nil {

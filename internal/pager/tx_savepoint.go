@@ -18,6 +18,28 @@ func (tx *WriteTx) allocUndoBuf() *page.Buffer {
 	return new(page.Buffer)
 }
 
+const maxFreeBeforeMaps = 8
+
+func (tx *WriteTx) allocBeforeMap() map[page.ID]*page.Buffer {
+	if n := len(tx.freeBeforeMaps); n > 0 {
+		m := tx.freeBeforeMaps[n-1]
+		tx.freeBeforeMaps[n-1] = nil
+		tx.freeBeforeMaps = tx.freeBeforeMaps[:n-1]
+		return m
+	}
+	return make(map[page.ID]*page.Buffer)
+}
+
+func (tx *WriteTx) freeBeforeMap(m map[page.ID]*page.Buffer) {
+	if m == nil {
+		return
+	}
+	clear(m)
+	if len(tx.freeBeforeMaps) < maxFreeBeforeMaps {
+		tx.freeBeforeMaps = append(tx.freeBeforeMaps, m)
+	}
+}
+
 func (tx *WriteTx) freeUndoBuf(b *page.Buffer) {
 	if b == nil {
 		return
@@ -66,7 +88,7 @@ func (tx *WriteTx) captureBeforeImage(id page.ID, src *page.Buffer) {
 	}
 	top := &tx.savepoints[len(tx.savepoints)-1]
 	if top.beforeImages == nil {
-		top.beforeImages = make(map[page.ID]*page.Buffer)
+		top.beforeImages = tx.allocBeforeMap()
 	}
 	if top.beforeImages[id] != nil {
 		return
@@ -98,6 +120,8 @@ func (tx *WriteTx) clearAllUndoState() {
 		}
 		tx.savepoints[i].beforeImages = nil
 	}
+	clear(tx.freeBeforeMaps)
+	tx.freeBeforeMaps = nil
 	tx.undoCount = 0
 	clear(tx.firstDirtyGen)
 }
@@ -219,7 +243,7 @@ func (tx *WriteTx) promoteSavepointsFrom(startIdx int) {
 			if parent != nil {
 				if gen, ok := tx.firstDirtyGen[pid]; ok && gen <= parent.savedGen {
 					if parent.beforeImages == nil {
-						parent.beforeImages = make(map[page.ID]*page.Buffer)
+						parent.beforeImages = tx.allocBeforeMap()
 					}
 					if parent.beforeImages[pid] == nil {
 						parent.beforeImages[pid] = buf
@@ -230,6 +254,7 @@ func (tx *WriteTx) promoteSavepointsFrom(startIdx int) {
 			}
 			tx.freeUndoBuf(buf)
 		}
+		tx.freeBeforeMap(sp.beforeImages)
 		sp.beforeImages = nil
 	}
 	rbStart := tx.savepoints[startIdx].rollbackFnLen
@@ -267,7 +292,7 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 			tx.undoCount--
 			if gen, ok := tx.firstDirtyGen[pid]; ok && gen <= sp.savedGen {
 				if restored == nil {
-					restored = make(map[page.ID]*page.Buffer)
+					restored = tx.allocBeforeMap()
 				}
 				if prev, exists := restored[pid]; exists {
 					tx.freeUndoBuf(prev)
@@ -277,6 +302,7 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 				tx.freeUndoBuf(buf)
 			}
 		}
+		tx.freeBeforeMap(tx.savepoints[k].beforeImages)
 		tx.savepoints[k].beforeImages = nil
 	}
 	tx.savepoints = tx.savepoints[:spIdx+1]
@@ -333,7 +359,7 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 				return broken
 			}
 			if restored == nil {
-				restored = make(map[page.ID]*page.Buffer)
+				restored = tx.allocBeforeMap()
 			}
 			restored[pid] = buf
 		}
@@ -444,6 +470,7 @@ func (tx *WriteTx) rollbackToSavepointIdx(ctx context.Context, spIdx int) error 
 		tx.freeUndoBuf(buf)
 		delete(restored, pid)
 	}
+	tx.freeBeforeMap(restored)
 	rbStart := sp.rollbackFnLen
 	for i := len(tx.rollbackFns) - 1; i >= rbStart; i-- {
 		if fn := tx.rollbackFns[i]; fn != nil {

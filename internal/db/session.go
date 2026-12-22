@@ -307,7 +307,7 @@ func (s *Session) stepInWriteTx(
 	isLast := idx == len(parsed)-1
 	r, res, err := s.engine.execLoweredInWriteTx(
 		ctx, query, lowered, pa, s.wtx.tx, s.wtx.wcat,
-		isLast, false, multiStmt, !multiStmt && !s.hasLets, usedNamed,
+		isLast, false, multiStmt, !multiStmt && !s.hasLets, usedNamed, false,
 	)
 	if err != nil {
 		return idx, nil, ExecResult{}, err
@@ -459,7 +459,7 @@ func (s *Session) stepIdle(
 			var xerr error
 			outRows, outRes, xerr = s.engine.execLoweredInWriteTx(
 				ctx, query, curLowered, pa, wtx.tx, wtx.wcat,
-				curLowered.ReturnsRows(), true, multiStmt, !multiStmt && !s.hasLets, usedNamed,
+				curLowered.ReturnsRows(), true, multiStmt, !multiStmt && !s.hasLets, usedNamed, false,
 			)
 			return xerr
 		})

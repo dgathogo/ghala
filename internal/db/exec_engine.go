@@ -244,6 +244,7 @@ func (e *Engine) execLoweredInWriteTx(
 	allowUnusedNamed bool,
 	allowCache bool,
 	usedNamed map[string]bool,
+	skipStmtSavepoint bool,
 ) (*Rows, ExecResult, error) {
 	switch s := lowered.(type) {
 	case *ir.PipelineStmt:
@@ -283,7 +284,7 @@ func (e *Engine) execLoweredInWriteTx(
 				if cdml, cerr := stmt.CompileDML(curCat, s); cerr == nil {
 					e.planCache.putDML(curCat.Epoch(), query, cdml, spec)
 					return e.executeCompiledDMLInTx(
-						ctx, cdml, spec, pa, rw, wcat, needRows, materialize,
+						ctx, cdml, spec, pa, rw, wcat, needRows, materialize, skipStmtSavepoint,
 					)
 				}
 			}
@@ -293,6 +294,7 @@ func (e *Engine) execLoweredInWriteTx(
 			return nil, ExecResult{}, err
 		}
 		sctx := e.newStmtContext(rw, wcat, params)
+		sctx.SkipStmtSavepoint = skipStmtSavepoint
 		op, res, err := stmt.ExecuteDML(ctx, sctx, s)
 		if err != nil {
 			return nil, ExecResult{}, NormalizeError(err)
@@ -306,6 +308,7 @@ func (e *Engine) execLoweredInWriteTx(
 			return nil, ExecResult{}, err
 		}
 		sctx := e.newStmtContext(rw, wcat, nil)
+		sctx.SkipStmtSavepoint = skipStmtSavepoint
 		if err := stmt.ExecuteDDL(ctx, sctx, s); err != nil {
 			return nil, ExecResult{}, NormalizeError(err)
 		}
@@ -325,12 +328,14 @@ func (e *Engine) executeCompiledDMLInTx(
 	wcat *catalog.WriteCatalog,
 	needRows bool,
 	materialize bool,
+	skipStmtSavepoint bool,
 ) (*Rows, ExecResult, error) {
 	params, err := bindStmtParams(spec, pa, false)
 	if err != nil {
 		return nil, ExecResult{}, err
 	}
 	sctx := e.newStmtContext(rw, wcat, params)
+	sctx.SkipStmtSavepoint = skipStmtSavepoint
 	op, res, err := stmt.ExecuteCompiledDML(ctx, sctx, cd)
 	if err != nil {
 		return nil, ExecResult{}, NormalizeError(err)

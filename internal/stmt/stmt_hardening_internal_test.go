@@ -224,6 +224,47 @@ func TestWithStmtSavepoint_FaultInjection(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+
+	t.Run("skip_stmt_savepoint_skips_rw_and_wcat_savepoints", func(t *testing.T) {
+		err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+			spErr := errors.New("savepoint must not be called")
+			frw := &faultSavepointRW{PageReadWriter: rw, savepointErr: spErr}
+			// Zero-value WriteCatalog would fail if WCat.Savepoint were invoked.
+			badCat := &catalog.WriteCatalog{}
+			ran := false
+			got := withStmtSavepoint(ctx, &StmtContext{
+				RW:                frw,
+				WCat:              badCat,
+				Now:               now,
+				SkipStmtSavepoint: true,
+			}, func(_ *execState) error {
+				ran = true
+				return nil
+			})
+			if got != nil || !ran {
+				t.Fatalf("got=%v ran=%v, want nil and true", got, ran)
+			}
+			if frw.rollbackCalls != 0 || frw.releaseCalls != 0 {
+				t.Fatalf("unexpected rollback/release calls = %d/%d", frw.rollbackCalls, frw.releaseCalls)
+			}
+			wantErr := errors.New("statement failure")
+			gotErr := withStmtSavepoint(ctx, &StmtContext{
+				RW:                frw,
+				WCat:              badCat,
+				Now:               now,
+				SkipStmtSavepoint: true,
+			}, func(_ *execState) error {
+				return wantErr
+			})
+			if !errors.Is(gotErr, wantErr) || frw.rollbackCalls != 0 || frw.releaseCalls != 0 {
+				t.Fatalf("gotErr=%v rollback/release=%d/%d", gotErr, frw.rollbackCalls, frw.releaseCalls)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func runWhiteboxScript(ctx context.Context, sctx *StmtContext, src string) error {

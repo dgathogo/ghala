@@ -3,6 +3,7 @@ package pager
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1134,4 +1135,130 @@ func TestSavepointRollbackCancelSafetyNestedOpenAndReloadFault(t *testing.T) {
 			t.Fatalf("Commit: %v", err)
 		}
 	})
+}
+
+func TestSavepointRecycledBeforeImageMaps(t *testing.T) {
+	ctx := t.Context()
+	fs := newTestSimFS(t, 4096, simvfs.FaultConfig{})
+	p, err := Open(ctx, "sp_recycle.db", Options{
+		FS:             fs,
+		CacheSizeBytes: 64 * page.PageSize,
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	var p1, p2 page.ID
+	if err := p.Update(ctx, func(rw PageReadWriter) error {
+		w1, err := rw.AllocPage(ctx, page.KindTableLeaf)
+		if err != nil {
+			return err
+		}
+		p1 = w1.ID()
+		writePatternPage(w1, 1)
+		w1.Release()
+
+		w2, err := rw.AllocPage(ctx, page.KindTableLeaf)
+		if err != nil {
+			return err
+		}
+		p2 = w2.ID()
+		writePatternPage(w2, 2)
+		w2.Release()
+		return nil
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	tx, err := p.BeginWrite(ctx)
+	if err != nil {
+		t.Fatalf("BeginWrite: %v", err)
+	}
+
+	// Dirty p1 and p2 before savepoints so every savepoint captures before-images.
+	w1, err := tx.WritePage(ctx, p1)
+	if err != nil {
+		t.Fatalf("WritePage p1: %v", err)
+	}
+	writePatternPage(w1, 10)
+	w1.Release()
+
+	w2, err := tx.WritePage(ctx, p2)
+	if err != nil {
+		t.Fatalf("WritePage p2: %v", err)
+	}
+	writePatternPage(w2, 20)
+	w2.Release()
+
+	// Create and release a savepoint touching p1; its map must be cleared and recycled.
+	if err := tx.Savepoint(ctx, "sp1"); err != nil {
+		t.Fatalf("Savepoint sp1: %v", err)
+	}
+	w1, err = tx.WritePage(ctx, p1)
+	if err != nil {
+		t.Fatalf("WritePage p1 in sp1: %v", err)
+	}
+	writePatternPage(w1, 11)
+	w1.Release()
+	if err := tx.ReleaseSavepoint("sp1"); err != nil {
+		t.Fatalf("ReleaseSavepoint sp1: %v", err)
+	}
+	if len(tx.freeBeforeMaps) != 1 || len(tx.freeBeforeMaps[0]) != 0 {
+		t.Fatalf("expected 1 empty recycled map after release, got len=%d", len(tx.freeBeforeMaps))
+	}
+
+	// Reuse the recycled map for sp2 touching only p2, then roll back sp2.
+	// p1 must keep 11 (proving no stale p1 entry leaked from sp1) and p2 must revert to 20.
+	if err := tx.Savepoint(ctx, "sp2"); err != nil {
+		t.Fatalf("Savepoint sp2: %v", err)
+	}
+	w2, err = tx.WritePage(ctx, p2)
+	if err != nil {
+		t.Fatalf("WritePage p2 in sp2: %v", err)
+	}
+	writePatternPage(w2, 99)
+	w2.Release()
+	if err := tx.RollbackTo(ctx, "sp2"); err != nil {
+		t.Fatalf("RollbackTo sp2: %v", err)
+	}
+	v1, err := tx.ReadPage(ctx, p1)
+	if err != nil {
+		t.Fatalf("ReadPage p1: %v", err)
+	}
+	assertPatternPage(t, v1, p1, 11)
+	v1.Release()
+	v2, err := tx.ReadPage(ctx, p2)
+	if err != nil {
+		t.Fatalf("ReadPage p2: %v", err)
+	}
+	assertPatternPage(t, v2, p2, 20)
+	v2.Release()
+
+	// Respect maxFreeBeforeMaps cap when releasing deeper nested savepoints.
+	for i := range maxFreeBeforeMaps + 4 {
+		name := fmt.Sprintf("nest_%d", i)
+		if err := tx.Savepoint(ctx, name); err != nil {
+			t.Fatalf("Savepoint %s: %v", name, err)
+		}
+		w, err := tx.WritePage(ctx, p1)
+		if err != nil {
+			t.Fatalf("WritePage %s: %v", name, err)
+		}
+		writePatternPage(w, uint64(100+i))
+		w.Release()
+	}
+	if err := tx.ReleaseSavepoint("nest_0"); err != nil {
+		t.Fatalf("ReleaseSavepoint nest_0: %v", err)
+	}
+	if len(tx.freeBeforeMaps) > maxFreeBeforeMaps {
+		t.Fatalf("freeBeforeMaps exceeded cap: got %d > %d", len(tx.freeBeforeMaps), maxFreeBeforeMaps)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if tx.freeBeforeMaps != nil {
+		t.Fatalf("expected freeBeforeMaps cleared on Commit, got len=%d", len(tx.freeBeforeMaps))
+	}
 }

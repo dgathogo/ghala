@@ -191,6 +191,7 @@ type WriteTx struct {
 	curGen            uint64
 	firstDirtyGen     map[page.ID]uint64
 	undoFree          []*page.Buffer
+	freeBeforeMaps    []map[page.ID]*page.Buffer
 	undoCount         int
 	onCommitFns       []func()
 	onTxRollbackFns   []func()

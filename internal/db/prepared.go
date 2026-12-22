@@ -481,7 +481,7 @@ func (ps *PreparedStmt) execAutocommit(
 		}
 		ctx, qt = ps.eng.beginQueryTrace(ctx, ps.query, stmtKind, false, cacheHit, false)
 		r, res, xerr := ps.eng.executeCompiledDMLInTx(
-			ctx, curDML, curSpec, pa, wtx.tx, wtx.wcat, wantRows, true,
+			ctx, curDML, curSpec, pa, wtx.tx, wtx.wcat, wantRows, true, true,
 		)
 		if xerr != nil {
 			return xerr
@@ -685,7 +685,7 @@ func (ps *PreparedStmt) execWriteTx(
 	}
 	ctx, qt = wtx.engine.beginQueryTrace(ctx, ps.query, stmtKind, false, cacheHit, true)
 	rows, res, err := wtx.engine.executeCompiledDMLInTx(
-		ctx, cd, spec, pa, wtx.tx, wtx.wcat, wantRows, true,
+		ctx, cd, spec, pa, wtx.tx, wtx.wcat, wantRows, true, false,
 	)
 	if err != nil {
 		return nil, ExecResult{}, err

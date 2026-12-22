@@ -882,7 +882,7 @@ func (tx *WriteTx) Query(ctx context.Context, query string, args ...any) (rowsOu
 			}
 			if cd != nil {
 				rows, _, err := tx.engine.executeCompiledDMLInTx(
-					ctx, cd, spec, pa, tx.tx, tx.wcat, true, true,
+					ctx, cd, spec, pa, tx.tx, tx.wcat, true, true, false,
 				)
 				if err != nil {
 					return nil, err
@@ -954,7 +954,7 @@ func (tx *WriteTx) Exec(ctx context.Context, query string, args ...any) (resOut 
 			}
 			if cd != nil {
 				rows, res, err := tx.engine.executeCompiledDMLInTx(
-					ctx, cd, spec, pa, tx.tx, tx.wcat, false, true,
+					ctx, cd, spec, pa, tx.tx, tx.wcat, false, true, false,
 				)
 				if rows != nil {
 					_ = rows.Close()
@@ -1058,7 +1058,7 @@ func (tx *WriteTx) execStatements(
 		isLast := i == len(parsed)-1
 		r, res, xerr := tx.engine.execLoweredInWriteTx(
 			ctx, query, lowered, pa, tx.tx, tx.wcat,
-			wantRows && isLast, tx.managed, len(parsed) > 1, len(parsed) == 1, usedNamed,
+			wantRows && isLast, tx.managed, len(parsed) > 1, len(parsed) == 1, usedNamed, false,
 		)
 		if xerr != nil {
 			return nil, ExecResult{}, xerr
