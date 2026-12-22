@@ -21,6 +21,15 @@ func (s *scope) resolveExpr(e syntax.Expr) (ir.Expr, error) {
 	case *syntax.IdentExpr:
 		// A function parameter shadows everything else while its body is inlined.
 		if v, ok := s.params[ex.Name]; ok {
+			if s.paramUsed != nil {
+				if s.paramUsed[ex.Name] {
+					if cerr := chargeIRExpr(v, s.scalarBudget); cerr != nil {
+						return nil, cerr
+					}
+				} else {
+					s.paramUsed[ex.Name] = true
+				}
+			}
 			return v, nil
 		}
 		// A visible column shadows a `let` binding of the same name; only when
@@ -700,25 +709,6 @@ func (s *scope) resolveBinaryWith(
 	ex *syntax.BinaryExpr,
 	resolveChild func(syntax.Expr) (ir.Expr, error),
 ) (ir.Expr, error) {
-	if ex.Op == token.TokenEq || ex.Op == token.TokenNeq {
-		lNull := isNullLiteral(ex.Left)
-		rNull := isNullLiteral(ex.Right)
-		if lNull && rNull {
-			return &ir.Literal{Value: ex.Op == token.TokenEq, Type: ir.TypeBool}, nil
-		}
-		if lNull || rNull {
-			operand := ex.Left
-			if lNull {
-				operand = ex.Right
-			}
-			sub, err := resolveChild(operand)
-			if err != nil {
-				return nil, err
-			}
-			return &ir.IsNull{Expr: sub, Not: ex.Op == token.TokenNeq}, nil
-		}
-	}
-
 	left, err := resolveChild(ex.Left)
 	if err != nil {
 		return nil, err
@@ -726,6 +716,19 @@ func (s *scope) resolveBinaryWith(
 	right, err := resolveChild(ex.Right)
 	if err != nil {
 		return nil, err
+	}
+	if ex.Op == token.TokenEq || ex.Op == token.TokenNeq {
+		lNull := isIRNullLiteral(left)
+		rNull := isIRNullLiteral(right)
+		if lNull && rNull {
+			return &ir.Literal{Value: ex.Op == token.TokenEq, Type: ir.TypeBool}, nil
+		}
+		if lNull {
+			return &ir.IsNull{Expr: right, Not: ex.Op == token.TokenNeq}, nil
+		}
+		if rNull {
+			return &ir.IsNull{Expr: left, Not: ex.Op == token.TokenNeq}, nil
+		}
 	}
 	left, right, err = s.coerceComparison(ex.Op, left, right)
 	if err != nil {
@@ -737,6 +740,11 @@ func (s *scope) resolveBinaryWith(
 		Right: right,
 		Type:  binaryType(ex.Op, left, right),
 	}, nil
+}
+
+func isIRNullLiteral(e ir.Expr) bool {
+	lit, ok := e.(*ir.Literal)
+	return ok && lit != nil && lit.Type == ir.TypeNull
 }
 
 func isDeclaredEnum(provider SchemaProvider, name string) bool {

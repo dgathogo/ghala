@@ -406,6 +406,123 @@ func chargeIRExpr(e ir.Expr, budget *int) error {
 	return err
 }
 
+// chargeSyntaxBody debits budget by the AST nodes introduced directly by e,
+// skipping references whose expansion is charged separately (parameters,
+// unshadowed bound scalars, and inlined user-function wrappers).
+func (s *scope) chargeSyntaxBody(e syntax.Expr, budget *int) error {
+	if e == nil || budget == nil {
+		return nil
+	}
+	switch ex := e.(type) {
+	case *syntax.IdentExpr:
+		if _, ok := s.params[ex.Name]; ok {
+			return nil
+		}
+		if !ex.Quoted && s.env != nil {
+			if idx, _, err := lookupColumnSegments(s.columns, []string{ex.Name}); err == nil && idx < 0 {
+				if _, ok := s.env.scalar(ex.Name); ok {
+					return nil
+				}
+				if uf, ok := s.env.lookupUserFunc(ex.Name); ok && len(uf.params) == 0 && !s.isShadowedFunc(ex.Name) {
+					return nil
+				}
+			}
+		}
+		return chargeBudget(budget, 1)
+	case *syntax.CallExpr:
+		inlined := s.env != nil && !s.isShadowedFunc(ex.Func)
+		if inlined {
+			_, inlined = s.env.lookupUserFunc(ex.Func)
+		}
+		if !inlined {
+			if err := chargeBudget(budget, 1); err != nil {
+				return err
+			}
+		}
+		for _, a := range ex.Args {
+			if err := s.chargeSyntaxBody(a.Value, budget); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *syntax.FieldAccessExpr:
+		if err := chargeBudget(budget, 1); err != nil {
+			return err
+		}
+		return s.chargeSyntaxBody(ex.Parent, budget)
+	case *syntax.UnaryExpr:
+		if err := chargeBudget(budget, 1); err != nil {
+			return err
+		}
+		return s.chargeSyntaxBody(ex.Expr, budget)
+	case *syntax.BinaryExpr:
+		if err := chargeBudget(budget, 1); err != nil {
+			return err
+		}
+		if err := s.chargeSyntaxBody(ex.Left, budget); err != nil {
+			return err
+		}
+		return s.chargeSyntaxBody(ex.Right, budget)
+	case *syntax.RangeExpr:
+		if err := chargeBudget(budget, 1); err != nil {
+			return err
+		}
+		if err := s.chargeSyntaxBody(ex.Start, budget); err != nil {
+			return err
+		}
+		return s.chargeSyntaxBody(ex.End, budget)
+	case *syntax.CaseExpr:
+		if err := chargeBudget(budget, 1); err != nil {
+			return err
+		}
+		for _, br := range ex.Branches {
+			if err := s.chargeSyntaxBody(br.Condition, budget); err != nil {
+				return err
+			}
+			if err := s.chargeSyntaxBody(br.Value, budget); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *syntax.TupleExpr:
+		if err := chargeBudget(budget, 1); err != nil {
+			return err
+		}
+		for _, f := range ex.Fields {
+			if err := s.chargeSyntaxBody(f.Value, budget); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *syntax.ArrayExpr:
+		if err := chargeBudget(budget, 1); err != nil {
+			return err
+		}
+		for _, it := range ex.Items {
+			if err := s.chargeSyntaxBody(it, budget); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *syntax.FStringExpr:
+		if err := chargeBudget(budget, 1); err != nil {
+			return err
+		}
+		for _, p := range ex.Parts {
+			if p.Expr != nil {
+				if err := s.chargeSyntaxBody(p.Expr, budget); err != nil {
+					return err
+				}
+			} else if err := chargeBudget(budget, 1); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return chargeBudget(budget, 1)
+	}
+}
+
 // inlineFunc resolves a call to a user-defined function by substituting its
 // arguments for its parameters and resolving the body in the caller's scope.
 // The body is resolved in a child scope that keeps the caller's columns (late
@@ -439,22 +556,26 @@ func (s *scope) inlineFunc(name string, uf *userFunc, call *syntax.CallExpr) (ir
 		args[i] = v
 	}
 
-	params := make(map[string]ir.Expr, len(s.params)+len(uf.params))
-	maps.Copy(params, s.params)
+	params := make(map[string]ir.Expr, len(uf.params))
 	for i, p := range uf.params {
 		params[p] = args[i]
 	}
 
+	budget := s.scalarBudget
+	if budget == nil {
+		b := MaxExpandedASTNodes
+		budget = &b
+	}
 	child := *s
 	child.params = params
+	child.scalarBudget = budget
+	child.paramUsed = make(map[string]bool, len(uf.params))
 	child.activeFuncs = append(append([]string(nil), s.activeFuncs...), name)
-	res, err := child.resolveExpr(uf.body)
-	if err != nil {
+	// Charge the body's own AST nodes before resolving; argument, scalar, and
+	// nested-call expansions charge scalarBudget separately (and repeated
+	// parameter uses charge inside resolveExpr).
+	if err := child.chargeSyntaxBody(uf.body, budget); err != nil {
 		return nil, err
 	}
-	budget := MaxExpandedASTNodes
-	if err := chargeIRExpr(res, &budget); err != nil {
-		return nil, err
-	}
-	return res, nil
+	return child.resolveExpr(uf.body)
 }

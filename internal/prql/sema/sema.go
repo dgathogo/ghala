@@ -48,7 +48,7 @@ func resolvePipeline(
 	provider SchemaProvider,
 	env *Env,
 ) (*ir.Pipeline, error) {
-	return resolvePipelineWithCount(stmt, provider, env, new(int))
+	return resolvePipelineWithCount(stmt, provider, env, new(int), nil)
 }
 
 func resolvePipelineWithCount(
@@ -56,6 +56,7 @@ func resolvePipelineWithCount(
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
+	scalarBudget *int,
 ) (*ir.Pipeline, error) {
 	if stmt == nil {
 		return nil, fmt.Errorf("%w: nil pipeline", ErrInvalidPipeline)
@@ -66,7 +67,11 @@ func resolvePipelineWithCount(
 	if inlineCount == nil {
 		inlineCount = new(int)
 	}
-	p, err := resolvePipelineCallsWithCount(stmt.Calls, provider, env, inlineCount)
+	if scalarBudget == nil {
+		b := MaxExpandedASTNodes
+		scalarBudget = &b
+	}
+	p, err := resolvePipelineCallsWithCount(stmt.Calls, provider, env, inlineCount, scalarBudget)
 	if err != nil {
 		return nil, err
 	}
@@ -80,6 +85,7 @@ func resolvePipelineCallsWithCount(
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
+	scalarBudget *int,
 ) (*ir.Pipeline, error) {
 	if provider == nil {
 		return nil, fmt.Errorf("%w: no schema provider", ErrInvalidPipeline)
@@ -89,6 +95,10 @@ func resolvePipelineCallsWithCount(
 	}
 	if inlineCount == nil {
 		inlineCount = new(int)
+	}
+	if scalarBudget == nil {
+		b := MaxExpandedASTNodes
+		scalarBudget = &b
 	}
 
 	head, ok := calls[0].(*syntax.CallExpr)
@@ -102,7 +112,7 @@ func resolvePipelineCallsWithCount(
 		}
 		return nil, fmt.Errorf("%w, got %s", ErrPipelineSource, describeExpr(calls[0]))
 	}
-	p, scope, err := resolveFromWithCount(head, provider, env, inlineCount)
+	p, scope, err := resolveFromWithCount(head, provider, env, inlineCount, scalarBudget)
 	if err != nil {
 		return nil, err
 	}
@@ -187,6 +197,7 @@ func resolveFromWithCount(
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
+	scalarBudget *int,
 ) (*ir.Pipeline, *scope, error) {
 	if len(call.Args) != 1 {
 		hint := ""
@@ -220,6 +231,10 @@ func resolveFromWithCount(
 	if inlineCount == nil {
 		inlineCount = new(int)
 	}
+	if scalarBudget == nil {
+		b := MaxExpandedASTNodes
+		scalarBudget = &b
+	}
 
 	p := &ir.Pipeline{}
 	var cols []ir.Column
@@ -228,7 +243,7 @@ func resolveFromWithCount(
 	val := arg.Value
 	if callVal, ok := val.(*syntax.CallExpr); ok && env != nil {
 		if _, isUF := env.lookupUserFunc(callVal.Func); isUF {
-			helper := &scope{provider: provider, env: env, inlineCount: inlineCount}
+			helper := &scope{provider: provider, env: env, inlineCount: inlineCount, scalarBudget: scalarBudget}
 			expanded, err := helper.expandUserFuncsAST(callVal)
 			if err != nil {
 				return nil, nil, err
@@ -238,7 +253,7 @@ func resolveFromWithCount(
 	} else if idVal, ok := val.(*syntax.IdentExpr); ok && !idVal.Quoted && env != nil {
 		if _, isRel := env.relation(idVal.Name); !isRel {
 			if uf, isUF := env.lookupUserFunc(idVal.Name); isUF && len(uf.params) == 0 {
-				helper := &scope{provider: provider, env: env, inlineCount: inlineCount}
+				helper := &scope{provider: provider, env: env, inlineCount: inlineCount, scalarBudget: scalarBudget}
 				expanded, err := helper.expandUserFuncsAST(idVal)
 				if err != nil {
 					return nil, nil, err
@@ -250,7 +265,7 @@ func resolveFromWithCount(
 
 	switch v := val.(type) {
 	case *syntax.ArrayExpr:
-		rel, err := resolveRelationWithCount(v.Items, env, inlineCount)
+		rel, err := resolveRelationWithCount(v.Items, env, inlineCount, scalarBudget)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -259,14 +274,15 @@ func resolveFromWithCount(
 
 	case *syntax.CallExpr:
 		inner, err := flattenPipelineExprWithScope(v, &scope{
-			provider:    provider,
-			env:         env,
-			inlineCount: inlineCount,
+			provider:     provider,
+			env:          env,
+			inlineCount:  inlineCount,
+			scalarBudget: scalarBudget,
 		})
 		if err != nil {
 			return nil, nil, err
 		}
-		sub, err := resolvePipelineCallsWithCount(inner, provider, env, inlineCount)
+		sub, err := resolvePipelineCallsWithCount(inner, provider, env, inlineCount, scalarBudget)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -278,7 +294,7 @@ func resolveFromWithCount(
 		// the local binding is inlined as a subquery.
 		if !v.Quoted {
 			if rel, ok := env.relation(v.Name); ok {
-				helper := &scope{inlineCount: inlineCount}
+				helper := &scope{inlineCount: inlineCount, scalarBudget: scalarBudget}
 				if err := helper.bumpInlineCount(); err != nil {
 					return nil, nil, err
 				}
@@ -294,10 +310,12 @@ func resolveFromWithCount(
 		sourceName = v.Name
 
 	case *syntax.FieldAccessExpr:
-		p.Source = dottedPath(v)
-		if idents, ok := fieldAccessIdents(v); ok {
-			p.SourceSegments = identsToStrings(idents)
+		idents, ok := fieldAccessIdents(v)
+		if !ok {
+			return nil, nil, fmt.Errorf("%w: invalid relation path %s", ErrPipelineSource, describeExpr(v))
 		}
+		p.SourceSegments = identsToStrings(idents)
+		p.Source = joinStrings(p.SourceSegments)
 		sourceName = p.Source
 
 	default:
@@ -325,12 +343,13 @@ func resolveFromWithCount(
 	}
 
 	return p, &scope{
-		provider:    provider,
-		columns:     cols,
-		source:      sourceName,
-		sourceCols:  cols,
-		env:         env,
-		inlineCount: inlineCount,
+		provider:     provider,
+		columns:      cols,
+		source:       sourceName,
+		sourceCols:   cols,
+		env:          env,
+		inlineCount:  inlineCount,
+		scalarBudget: scalarBudget,
 	}, nil
 }
 
@@ -440,7 +459,7 @@ func describeExpr(e syntax.Expr) string {
 // an ir.Relation. Rows must be tuples with the same named fields in the same
 // order; field values are resolved against an empty scope, so they may be
 // literals or parameters but not column references.
-func resolveRelationWithCount(rows []syntax.Expr, env *Env, inlineCount *int) (*ir.Relation, error) {
+func resolveRelationWithCount(rows []syntax.Expr, env *Env, inlineCount, scalarBudget *int) (*ir.Relation, error) {
 	if len(rows) == 0 {
 		return nil, fmt.Errorf("%w: must have at least one row", ErrInvalidRelation)
 	}
@@ -456,7 +475,7 @@ func resolveRelationWithCount(rows []syntax.Expr, env *Env, inlineCount *int) (*
 		names[i] = f.Name
 	}
 
-	empty := &scope{env: env, inlineCount: inlineCount}
+	empty := &scope{env: env, inlineCount: inlineCount, scalarBudget: scalarBudget}
 	out := &ir.Relation{Rows: make([][]ir.Expr, len(rows))}
 	for ri, rowExpr := range rows {
 		tup, ok := rowExpr.(*syntax.TupleExpr)
@@ -544,6 +563,9 @@ type scope struct {
 	shadowedFuncs map[string]bool
 	// scalarBudget bounds total expanded IR nodes when resolving `let` scalars.
 	scalarBudget *int
+	// paramUsed tracks which parameters of the current inlineFunc call have
+	// already been substituted once (so repeated uses charge scalarBudget).
+	paramUsed map[string]bool
 }
 
 // resolveCallMulti resolves a transform call that may desugar into one or more
@@ -703,12 +725,13 @@ func (s *scope) resolveSelect(call *syntax.CallExpr) (ir.Transform, *scope, erro
 		cols[i] = s.columnForSegments(e, name, segs)
 	}
 	next := &scope{
-		provider:    s.provider,
-		env:         s.env,
-		columns:     cols,
-		source:      s.source,
-		sourceCols:  cols,
-		inlineCount: s.inlineCount,
+		provider:     s.provider,
+		env:          s.env,
+		columns:      cols,
+		source:       s.source,
+		sourceCols:   cols,
+		inlineCount:  s.inlineCount,
+		scalarBudget: s.scalarBudget,
 	}
 	return &ir.Select{Fields: fields, Names: names, Segments: segsList}, next, nil
 }
@@ -729,7 +752,7 @@ func (s *scope) resolveDeriveMulti(call *syntax.CallExpr) ([]ir.Transform, *scop
 	// aggregation. A derive that contains one is lowered to ir.Window (plus a
 	// post-Select when wrapped in a composite expression).
 	for _, a := range assigns {
-		if isWindowCall(a.Value) {
+		if s.isWindowCall(a.Value) {
 			return s.resolveWindowDeriveMulti(assigns)
 		}
 	}
@@ -766,12 +789,13 @@ func (s *scope) resolveDeriveMulti(call *syntax.CallExpr) ([]ir.Transform, *scop
 		}
 	}
 	next := &scope{
-		provider:    s.provider,
-		env:         s.env,
-		columns:     work.columns,
-		source:      s.source,
-		sourceCols:  s.sourceCols,
-		inlineCount: s.inlineCount,
+		provider:     s.provider,
+		env:          s.env,
+		columns:      work.columns,
+		source:       s.source,
+		sourceCols:   s.sourceCols,
+		inlineCount:  s.inlineCount,
+		scalarBudget: s.scalarBudget,
 	}
 	return []ir.Transform{&ir.Derive{Assignments: out}}, next, nil
 }

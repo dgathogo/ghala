@@ -84,7 +84,7 @@ func (s *scope) resolveJoin(call *syntax.CallExpr) (ir.Transform, *scope, error)
 	}
 	var prefixSegs []string
 	if isCTEOrSub {
-		relPipe, inner, err = resolveRelationArgWithCount(*relArg, s.provider, s.env, s.inlineCount)
+		relPipe, inner, err = resolveRelationArgWithCount(*relArg, s.provider, s.env, s.inlineCount, s.scalarBudget)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -127,15 +127,16 @@ func (s *scope) resolveJoin(call *syntax.CallExpr) (ir.Transform, *scope, error)
 	combined = append(combined, prefixed...)
 
 	onScope := &scope{
-		provider:    s.provider,
-		env:         s.env,
-		columns:     combined,
-		source:      s.source,
-		sourceCols:  s.sourceCols,
-		thisCols:    s.columns,
-		thatCols:    inner,
-		thatOffset:  len(s.columns),
-		inlineCount: s.inlineCount,
+		provider:     s.provider,
+		env:          s.env,
+		columns:      combined,
+		source:       s.source,
+		sourceCols:   s.sourceCols,
+		thisCols:     s.columns,
+		thatCols:     inner,
+		thatOffset:   len(s.columns),
+		inlineCount:  s.inlineCount,
+		scalarBudget: s.scalarBudget,
 	}
 	on, err := resolveJoinCondition(onScope, condArg.Value)
 	if err != nil {
@@ -147,12 +148,13 @@ func (s *scope) resolveJoin(call *syntax.CallExpr) (ir.Transform, *scope, error)
 		outCols = s.columns
 	}
 	joined := &scope{
-		provider:    s.provider,
-		env:         s.env,
-		columns:     outCols,
-		source:      s.source,
-		sourceCols:  s.sourceCols,
-		inlineCount: s.inlineCount,
+		provider:     s.provider,
+		env:          s.env,
+		columns:      outCols,
+		source:       s.source,
+		sourceCols:   s.sourceCols,
+		inlineCount:  s.inlineCount,
+		scalarBudget: s.scalarBudget,
 	}
 	return &ir.Join{
 		Table:    table,
@@ -229,7 +231,7 @@ func (s *scope) resolveAggregateWithOffset(
 
 	hasComposite := false
 	for _, a := range assigns {
-		if !isDirectWindowCall(a.Value) {
+		if !isDirectAggregateCall(a.Value) {
 			hasComposite = true
 			break
 		}
@@ -256,7 +258,14 @@ func (s *scope) resolveAggregateWithOffset(
 			out[i] = ir.Assignment{Name: name, Segments: segs, Value: val}
 			cols[i] = s.columnForSegments(val, name, segs)
 		}
-		next := &scope{provider: s.provider, env: s.env, columns: cols, sourceCols: cols, inlineCount: s.inlineCount}
+		next := &scope{
+			provider:     s.provider,
+			env:          s.env,
+			columns:      cols,
+			sourceCols:   cols,
+			inlineCount:  s.inlineCount,
+			scalarBudget: s.scalarBudget,
+		}
 		return []ir.Transform{&ir.Aggregate{Assignments: out}}, next, nil
 	}
 
@@ -272,7 +281,7 @@ func (s *scope) resolveAggregateWithOffset(
 		return s.resolveCompositeExpr(
 			e,
 			func(leaf syntax.Expr) (ir.Expr, bool, error) {
-				if !isDirectWindowCall(leaf) {
+				if !isDirectAggregateCall(leaf) {
 					return nil, false, nil
 				}
 				aggVal, err := s.resolveAggregateExpr(leaf)
@@ -321,6 +330,9 @@ func (s *scope) resolveAggregateWithOffset(
 					if !ex.Quoted && s.env != nil {
 						if idx, _, err := lookupColumnSegments(s.columns, []string{ex.Name}); err == nil && idx < 0 {
 							if bound, ok := s.env.scalar(ex.Name); ok {
+								if cerr := chargeIRExpr(bound, s.scalarBudget); cerr != nil {
+									return nil, false, cerr
+								}
 								return bound, false, nil
 							}
 						}
@@ -359,11 +371,12 @@ func (s *scope) resolveAggregateWithOffset(
 	}
 
 	next := &scope{
-		provider:    s.provider,
-		env:         s.env,
-		columns:     finalCols,
-		sourceCols:  finalCols,
-		inlineCount: s.inlineCount,
+		provider:     s.provider,
+		env:          s.env,
+		columns:      finalCols,
+		sourceCols:   finalCols,
+		inlineCount:  s.inlineCount,
+		scalarBudget: s.scalarBudget,
 	}
 	return []ir.Transform{
 		&ir.Aggregate{Assignments: baseAggs},
@@ -475,12 +488,13 @@ func (s *scope) resolveGroupMulti(call *syntax.CallExpr) ([]ir.Transform, *scope
 					emitted = append(emitted, trs[1:]...)
 				}
 				work = &scope{
-					provider:    work.provider,
-					env:         work.env,
-					columns:     bodyScope.columns,
-					source:      work.source,
-					sourceCols:  work.sourceCols,
-					inlineCount: work.inlineCount,
+					provider:     work.provider,
+					env:          work.env,
+					columns:      bodyScope.columns,
+					source:       work.source,
+					sourceCols:   work.sourceCols,
+					inlineCount:  work.inlineCount,
+					scalarBudget: work.scalarBudget,
 				}
 				grouped = true
 			} else {
@@ -507,12 +521,13 @@ func (s *scope) resolveGroupMulti(call *syntax.CallExpr) ([]ir.Transform, *scope
 				emitted = append(emitted, trs[1:]...)
 			}
 			work = &scope{
-				provider:    work.provider,
-				env:         work.env,
-				columns:     bodyScope.columns,
-				source:      work.source,
-				sourceCols:  work.sourceCols,
-				inlineCount: work.inlineCount,
+				provider:     work.provider,
+				env:          work.env,
+				columns:      bodyScope.columns,
+				source:       work.source,
+				sourceCols:   work.sourceCols,
+				inlineCount:  work.inlineCount,
+				scalarBudget: work.scalarBudget,
 			}
 			grouped = true
 
@@ -560,11 +575,12 @@ func (s *scope) resolveGroupMulti(call *syntax.CallExpr) ([]ir.Transform, *scope
 			cols = append(cols, keyCols...)
 			cols = append(cols, bodyScope.columns...)
 			work = &scope{
-				provider:    work.provider,
-				env:         work.env,
-				columns:     cols,
-				sourceCols:  cols,
-				inlineCount: work.inlineCount,
+				provider:     work.provider,
+				env:          work.env,
+				columns:      cols,
+				sourceCols:   cols,
+				inlineCount:  work.inlineCount,
+				scalarBudget: work.scalarBudget,
 			}
 			grouped = true
 
@@ -644,7 +660,7 @@ func (s *scope) resolveAppend(call *syntax.CallExpr) (ir.Transform, *scope, erro
 	if relArg == nil {
 		return nil, nil, fmt.Errorf("%w: append requires a relation", ErrInvalidArgument)
 	}
-	rel, cols, err := resolveRelationArgWithCount(*relArg, s.provider, s.env, s.inlineCount)
+	rel, cols, err := resolveRelationArgWithCount(*relArg, s.provider, s.env, s.inlineCount, s.scalarBudget)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -660,11 +676,12 @@ func (s *scope) resolveAppend(call *syntax.CallExpr) (ir.Transform, *scope, erro
 	case "name":
 		merged := mergeColumns(s.columns, cols)
 		next := &scope{
-			provider:    s.provider,
-			env:         s.env,
-			columns:     merged,
-			sourceCols:  merged,
-			inlineCount: s.inlineCount,
+			provider:     s.provider,
+			env:          s.env,
+			columns:      merged,
+			sourceCols:   merged,
+			inlineCount:  s.inlineCount,
+			scalarBudget: s.scalarBudget,
 		}
 		return &ir.SetOp{Kind: "append", Relation: rel, ByName: true}, next, nil
 	default:
@@ -681,7 +698,7 @@ func (s *scope) resolveSetOp(call *syntax.CallExpr, kind string) (ir.Transform, 
 	if len(call.Args) != 1 || call.Args[0].Name != "" {
 		return nil, nil, fmt.Errorf("%w: %s takes one relation", ErrInvalidArgument, kind)
 	}
-	rel, cols, err := resolveRelationArgWithCount(call.Args[0], s.provider, s.env, s.inlineCount)
+	rel, cols, err := resolveRelationArgWithCount(call.Args[0], s.provider, s.env, s.inlineCount, s.scalarBudget)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -701,9 +718,16 @@ func resolveRelationArgWithCount(
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
+	scalarBudget *int,
 ) (*ir.Pipeline, []ir.Column, error) {
 	arg.Name = ""
-	p, sc, err := resolveFromWithCount(&syntax.CallExpr{Args: []syntax.CallArg{arg}}, provider, env, inlineCount)
+	p, sc, err := resolveFromWithCount(
+		&syntax.CallExpr{Args: []syntax.CallArg{arg}},
+		provider,
+		env,
+		inlineCount,
+		scalarBudget,
+	)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -856,12 +880,13 @@ func (s *scope) resolveSelectExclude(excluded [][]string) (ir.Transform, *scope,
 		cols = append(cols, c)
 	}
 	next := &scope{
-		provider:    s.provider,
-		env:         s.env,
-		columns:     cols,
-		source:      s.source,
-		sourceCols:  columnSetOf(cols, s.sourceCols),
-		inlineCount: s.inlineCount,
+		provider:     s.provider,
+		env:          s.env,
+		columns:      cols,
+		source:       s.source,
+		sourceCols:   columnSetOf(cols, s.sourceCols),
+		inlineCount:  s.inlineCount,
+		scalarBudget: s.scalarBudget,
 	}
 	return &ir.Select{Fields: fields, Names: names, Segments: segsList}, next, nil
 }
@@ -1113,12 +1138,13 @@ func (s *scope) resolveSearch(call *syntax.CallExpr) (ir.Transform, *scope, erro
 			cols = append(cols, scoreCol)
 		}
 		next = &scope{
-			provider:    s.provider,
-			env:         s.env,
-			columns:     cols,
-			source:      s.source,
-			sourceCols:  s.sourceCols,
-			inlineCount: s.inlineCount,
+			provider:     s.provider,
+			env:          s.env,
+			columns:      cols,
+			source:       s.source,
+			sourceCols:   s.sourceCols,
+			inlineCount:  s.inlineCount,
+			scalarBudget: s.scalarBudget,
 		}
 	}
 

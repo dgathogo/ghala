@@ -64,16 +64,17 @@ func LowerStatementEnv(
 		env = NewEnv()
 	}
 	inlineCount := new(int)
+	scalarBudget := MaxExpandedASTNodes
 	switch st := stmt.(type) {
 	case *syntax.PipelineStmt:
-		p, err := resolvePipelineWithCount(st, provider, env, inlineCount)
+		p, err := resolvePipelineWithCount(st, provider, env, inlineCount, &scalarBudget)
 		if err != nil {
 			return nil, err
 		}
 		return &ir.PipelineStmt{Pipeline: p}, nil
 
 	case *syntax.LetStmt:
-		return lowerLet(st, provider, env, inlineCount)
+		return lowerLet(st, provider, env, inlineCount, &scalarBudget)
 
 	case *syntax.CreateTypeStmt:
 		return lowerCreateType(st, provider)
@@ -84,9 +85,9 @@ func LowerStatementEnv(
 	case *syntax.ImportTableStmt:
 		return lowerImportTable(st)
 	case *syntax.CreateViewStmt:
-		return lowerCreateView(st, provider, env, inlineCount)
+		return lowerCreateView(st, provider, env, inlineCount, &scalarBudget)
 	case *syntax.CreateIndexStmt:
-		return lowerCreateIndex(st, provider, env, inlineCount)
+		return lowerCreateIndex(st, provider, env, inlineCount, &scalarBudget)
 	case *syntax.AlterTableStmt:
 		return lowerAlterTable(st, provider)
 
@@ -102,11 +103,11 @@ func LowerStatementEnv(
 		return &ir.DropStmt{Kind: "enum", Name: st.Name, IfExists: st.IfExists}, nil
 
 	case *syntax.InsertStmt:
-		return lowerInsert(st, provider, env, inlineCount)
+		return lowerInsert(st, provider, env, inlineCount, &scalarBudget)
 	case *syntax.UpdateStmt:
-		return lowerUpdate(st, provider, env, inlineCount)
+		return lowerUpdate(st, provider, env, inlineCount, &scalarBudget)
 	case *syntax.DeleteStmt:
-		return lowerDelete(st, provider, env, inlineCount)
+		return lowerDelete(st, provider, env, inlineCount, &scalarBudget)
 
 	case *syntax.CheckpointStmt:
 		return &ir.AdminStmt{Kind: "checkpoint"}, nil
@@ -150,12 +151,13 @@ func lowerLet(
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
+	scalarBudget *int,
 ) (ir.Statement, error) {
 	if fn, ok := st.Value.(*syntax.FuncExpr); ok {
 		return lowerFuncLet(st.Name, fn, env)
 	}
 
-	p, ok, err := relationValue(st.Value, provider, env, inlineCount)
+	p, expandedVal, ok, err := relationValue(st.Value, provider, env, inlineCount, scalarBudget)
 	if err != nil {
 		return nil, err
 	}
@@ -164,9 +166,12 @@ func lowerLet(
 		return &ir.LetStmt{Name: st.Name, Relation: true}, nil
 	}
 
-	scalarBudget := MaxExpandedASTNodes
-	scalarScope := &scope{provider: provider, env: env, inlineCount: inlineCount, scalarBudget: &scalarBudget}
-	v, err := scalarScope.resolveExpr(st.Value)
+	if scalarBudget == nil {
+		b := MaxExpandedASTNodes
+		scalarBudget = &b
+	}
+	scalarScope := &scope{provider: provider, env: env, inlineCount: inlineCount, scalarBudget: scalarBudget}
+	v, err := scalarScope.resolveExpr(expandedVal)
 	if err != nil {
 		return nil, err
 	}
@@ -206,29 +211,31 @@ func lowerFuncLet(name string, fn *syntax.FuncExpr, env *Env) (ir.Statement, err
 }
 
 // relationValue reports whether a `let` value is a relation, returning its
-// resolved pipeline.
+// resolved pipeline. When it is not a relation, the returned syntax.Expr holds
+// any macro-expanded AST so the caller does not re-expand it.
 func relationValue(
 	e syntax.Expr,
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
-) (*ir.Pipeline, bool, error) {
+	scalarBudget *int,
+) (*ir.Pipeline, syntax.Expr, bool, error) {
 	if call, ok := e.(*syntax.CallExpr); ok && env != nil {
 		if _, isUF := env.lookupUserFunc(call.Func); isUF {
-			helper := &scope{provider: provider, env: env, inlineCount: inlineCount}
+			helper := &scope{provider: provider, env: env, inlineCount: inlineCount, scalarBudget: scalarBudget}
 			expanded, err := helper.expandUserFuncsAST(call)
 			if err != nil {
-				return nil, false, err
+				return nil, nil, false, err
 			}
 			e = expanded
 		}
 	} else if id, ok := e.(*syntax.IdentExpr); ok && !id.Quoted && env != nil {
 		if _, isRel := env.relation(id.Name); !isRel {
 			if uf, isUF := env.lookupUserFunc(id.Name); isUF && len(uf.params) == 0 {
-				helper := &scope{provider: provider, env: env, inlineCount: inlineCount}
+				helper := &scope{provider: provider, env: env, inlineCount: inlineCount, scalarBudget: scalarBudget}
 				expanded, err := helper.expandUserFuncsAST(id)
 				if err != nil {
-					return nil, false, err
+					return nil, nil, false, err
 				}
 				e = expanded
 			}
@@ -238,40 +245,52 @@ func relationValue(
 	switch v := e.(type) {
 	case *syntax.ArrayExpr:
 		if len(v.Items) == 0 {
-			return nil, false, nil
+			return nil, e, false, nil
 		}
 		if _, isTuple := v.Items[0].(*syntax.TupleExpr); !isTuple {
-			return nil, false, nil
+			return nil, e, false, nil
 		}
-		rel, err := resolveRelationWithCount(v.Items, env, inlineCount)
+		rel, err := resolveRelationWithCount(v.Items, env, inlineCount, scalarBudget)
 		if err != nil {
-			return nil, false, err
+			return nil, nil, false, err
 		}
-		return &ir.Pipeline{Relation: rel, Columns: rel.Columns}, true, nil
+		return &ir.Pipeline{Relation: rel, Columns: rel.Columns}, e, true, nil
 
 	case *syntax.IdentExpr:
 		if !v.Quoted && env != nil {
 			if rel, ok := env.relation(v.Name); ok {
-				return rel, true, nil
+				return rel, e, true, nil
 			}
 		}
-		return nil, false, nil
+		return nil, e, false, nil
 
 	case *syntax.CallExpr:
-		calls, err := flattenPipelineExprWithScope(v, &scope{provider: provider, env: env, inlineCount: inlineCount})
+		var probeCount int
+		if inlineCount != nil {
+			probeCount = *inlineCount
+		}
+		calls, err := flattenPipelineExprWithScope(v, &scope{
+			provider:     provider,
+			env:          env,
+			inlineCount:  &probeCount,
+			scalarBudget: scalarBudget,
+		})
 		if err == nil && len(calls) > 0 {
 			if head, ok := calls[0].(*syntax.CallExpr); ok && isFromCall(head) {
-				p, err := resolvePipelineCallsWithCount(calls, provider, env, inlineCount)
-				if err != nil {
-					return nil, false, err
+				if inlineCount != nil {
+					*inlineCount = probeCount
 				}
-				return p, true, nil
+				p, err := resolvePipelineCallsWithCount(calls, provider, env, inlineCount, scalarBudget)
+				if err != nil {
+					return nil, nil, false, err
+				}
+				return p, e, true, nil
 			}
 		}
-		return nil, false, nil
+		return nil, e, false, nil
 
 	default:
-		return nil, false, nil
+		return nil, e, false, nil
 	}
 }
 
@@ -294,6 +313,8 @@ func lowerCreateType(st *syntax.CreateTypeStmt, provider SchemaProvider) (ir.Sta
 		return nil, err
 	}
 	seen := make(map[string]struct{}, len(fields))
+	visiting := map[string]bool{strings.ToLower(st.Name): true}
+	done := make(map[string]bool)
 	for _, f := range fields {
 		if f.Name == "" {
 			return nil, fmt.Errorf("%w: create type %q fields must be named", ErrInvalidArgument, st.Name)
@@ -308,8 +329,7 @@ func lowerCreateType(st *syntax.CreateTypeStmt, provider SchemaProvider) (ir.Sta
 				return nil, fmt.Errorf("%w: recursive composite type %q", ErrInvalidArgument, st.Name)
 			}
 			if provider != nil {
-				visited := map[string]bool{strings.ToLower(st.Name): true}
-				if err := checkTypeCycle(f.TypeName, provider, visited); err != nil {
+				if err := checkTypeCycle(f.TypeName, provider, visiting, done); err != nil {
 					return nil, err
 				}
 			}
@@ -318,24 +338,29 @@ func lowerCreateType(st *syntax.CreateTypeStmt, provider SchemaProvider) (ir.Sta
 	return &ir.CreateTypeStmt{Name: st.Name, Fields: fields}, nil
 }
 
-func checkTypeCycle(typeName string, provider SchemaProvider, visited map[string]bool) error {
+func checkTypeCycle(typeName string, provider SchemaProvider, visiting, done map[string]bool) error {
 	key := strings.ToLower(typeName)
-	if visited[key] {
+	if done[key] {
+		return nil
+	}
+	if visiting[key] {
 		return fmt.Errorf("%w: cyclic composite type reference involving %q", ErrInvalidArgument, typeName)
 	}
 	fields, ok := provider.Composite(typeName)
 	if !ok {
+		done[key] = true
 		return nil
 	}
-	visited[key] = true
-	defer delete(visited, key)
+	visiting[key] = true
+	defer delete(visiting, key)
 	for _, f := range fields {
 		if f.TypeName != "" && (f.Type == ir.TypeComposite || f.Type == ir.TypeUnknown) {
-			if err := checkTypeCycle(f.TypeName, provider, visited); err != nil {
+			if err := checkTypeCycle(f.TypeName, provider, visiting, done); err != nil {
 				return err
 			}
 		}
 	}
+	done[key] = true
 	return nil
 }
 
@@ -650,6 +675,7 @@ func lowerCreateView(
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
+	scalarBudget *int,
 ) (ir.Statement, error) {
 	if st.OrReplace && st.IfNotExists {
 		return nil, fmt.Errorf(
@@ -663,7 +689,7 @@ func lowerCreateView(
 	if st.Query == nil || st.Query.Explain {
 		return nil, fmt.Errorf("%w: create view requires a non-explain pipeline", ErrInvalidArgument)
 	}
-	p, err := resolvePipelineWithCount(st.Query, provider, env, inlineCount)
+	p, err := resolvePipelineWithCount(st.Query, provider, env, inlineCount, scalarBudget)
 	if err != nil {
 		return nil, err
 	}
@@ -685,6 +711,7 @@ func lowerCreateIndex(
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
+	scalarBudget *int,
 ) (ir.Statement, error) {
 	keyCount := len(st.Keys)
 	if keyCount == 0 {
@@ -769,18 +796,19 @@ func lowerCreateIndex(
 				return nil, schemaErr
 			}
 			sc := &scope{
-				provider:    provider,
-				env:         env,
-				columns:     tableCols,
-				source:      st.Table,
-				sourceCols:  tableCols,
-				inlineCount: inlineCount,
+				provider:     provider,
+				env:          env,
+				columns:      tableCols,
+				source:       st.Table,
+				sourceCols:   tableCols,
+				inlineCount:  inlineCount,
+				scalarBudget: scalarBudget,
 			}
 			expandedExpr, err := sc.expandUserFuncsAST(k.Expr)
 			if err != nil {
 				return nil, err
 			}
-			if isWindowCall(expandedExpr) {
+			if sc.isWindowCall(expandedExpr) {
 				return nil, fmt.Errorf(
 					"%w: index expression key cannot contain aggregates or window functions",
 					ErrInvalidArgument,
@@ -788,6 +816,10 @@ func lowerCreateIndex(
 			}
 			resolved, err := sc.resolveExpr(expandedExpr)
 			if err != nil {
+				return nil, err
+			}
+			keyBudget := MaxExpandedASTNodes
+			if err := chargeIRExpr(resolved, &keyBudget); err != nil {
 				return nil, err
 			}
 			if err := validateIndexExpr(resolved); err != nil {

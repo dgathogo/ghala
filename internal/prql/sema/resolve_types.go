@@ -15,11 +15,6 @@ import (
 	"ghala.dev/internal/prql/token"
 )
 
-func isNullLiteral(e syntax.Expr) bool {
-	lit, ok := e.(*syntax.LiteralExpr)
-	return ok && lit.Type == token.TokenKeyword && lit.Value == "null"
-}
-
 func dottedPath(fa *syntax.FieldAccessExpr) string {
 	// Dotted paths are shallow, so collect the segments into a stack buffer and
 	// join them root-to-leaf. Only the result string is heap-allocated; a

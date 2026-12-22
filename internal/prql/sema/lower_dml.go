@@ -9,11 +9,19 @@ import (
 	"ghala.dev/internal/prql/syntax"
 )
 
+// segmentPathKey returns a collision-free, case-insensitive canonical key for
+// a discrete segment slice (distinguishing single-segment `a.b` from
+// composite a.b).
+func segmentPathKey(segs []string) string {
+	return strings.ToLower(strings.Join(segs, "\x00"))
+}
+
 func lowerInsert(
 	st *syntax.InsertStmt,
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
+	scalarBudget *int,
 ) (ir.Statement, error) {
 	var tableCols []ir.Column
 	if provider != nil {
@@ -30,12 +38,12 @@ func lowerInsert(
 		tblSegs = []string{st.Table}
 	}
 
-	s := &scope{provider: provider, env: env, inlineCount: inlineCount}
+	s := &scope{provider: provider, env: env, inlineCount: inlineCount, scalarBudget: scalarBudget}
 
 	// `from … | insert target`: the pipeline's output columns are the target
 	// columns, positionally.
 	if st.Source != nil {
-		src, err := resolvePipelineCallsWithCount(st.Source.Calls, provider, env, inlineCount)
+		src, err := resolvePipelineCallsWithCount(st.Source.Calls, provider, env, inlineCount, scalarBudget)
 		if err != nil {
 			return nil, err
 		}
@@ -55,7 +63,7 @@ func lowerInsert(
 		if err := lowerInsertConflict(st, s, tableCols, out); err != nil {
 			return nil, err
 		}
-		ret, err := lowerReturning(st.Returning, tableCols, provider, env, inlineCount)
+		ret, err := lowerReturning(st.Returning, tableCols, provider, env, inlineCount, scalarBudget)
 		if err != nil {
 			return nil, err
 		}
@@ -64,6 +72,7 @@ func lowerInsert(
 	}
 
 	type colMeta struct {
+		key  string
 		name string
 		segs []string
 	}
@@ -77,6 +86,10 @@ func lowerInsert(
 			segs := identsToStrings(f.Segments)
 			if len(segs) == 0 && f.Name != "" {
 				segs = []string{f.Name}
+			}
+			key := segmentPathKey(segs)
+			if _, dup := fields[key]; dup {
+				return nil, fmt.Errorf("%w: duplicate column %q in insert row %d", ErrDuplicateName, f.Name, i)
 			}
 			var targetCol *ir.Column
 			if tableCols != nil {
@@ -102,16 +115,19 @@ func lowerInsert(
 					return nil, err
 				}
 			}
-			fields[f.Name] = r
-			if !seen[f.Name] {
-				seen[f.Name] = true
-				colMetas = append(colMetas, colMeta{name: f.Name, segs: segs})
+			fields[key] = r
+			if !seen[key] {
+				seen[key] = true
+				colMetas = append(colMetas, colMeta{key: key, name: f.Name, segs: segs})
 			}
 		}
 		resolved[i] = fields
 	}
 	sort.Slice(colMetas, func(i, j int) bool {
-		return colMetas[i].name < colMetas[j].name
+		if colMetas[i].name != colMetas[j].name {
+			return colMetas[i].name < colMetas[j].name
+		}
+		return colMetas[i].key < colMetas[j].key
 	})
 
 	columns := make([]string, len(colMetas))
@@ -123,9 +139,9 @@ func lowerInsert(
 
 	rows := make([][]ir.Expr, len(resolved))
 	for i, fields := range resolved {
-		row := make([]ir.Expr, len(columns))
-		for j, name := range columns {
-			row[j] = fields[name]
+		row := make([]ir.Expr, len(colMetas))
+		for j, m := range colMetas {
+			row[j] = fields[m.key]
 		}
 		rows[i] = row
 	}
@@ -140,7 +156,7 @@ func lowerInsert(
 	if err := lowerInsertConflict(st, s, tableCols, out); err != nil {
 		return nil, err
 	}
-	ret, err := lowerReturning(st.Returning, tableCols, provider, env, inlineCount)
+	ret, err := lowerReturning(st.Returning, tableCols, provider, env, inlineCount, scalarBudget)
 	if err != nil {
 		return nil, err
 	}
@@ -289,12 +305,12 @@ func validateConflictTargets(
 	targetKeys := make([]string, len(targets))
 	seen := make(map[string]struct{}, len(targets))
 	for i, segs := range targets {
-		key := strings.ToLower(joinStrings(segs))
-		if _, dup := seen[key]; dup {
+		dupKey := segmentPathKey(segs)
+		if _, dup := seen[dupKey]; dup {
 			return fmt.Errorf("%w: duplicate conflict target column %q", ErrDuplicateName, joinStrings(segs))
 		}
-		seen[key] = struct{}{}
-		targetKeys[i] = key
+		seen[dupKey] = struct{}{}
+		targetKeys[i] = strings.ToLower(joinStrings(segs))
 		if tableCols != nil {
 			if _, err := resolveInColumnsSegments(tableCols, segs, joinStrings(segs), 0, false, provider); err != nil {
 				return fmt.Errorf(
@@ -401,6 +417,7 @@ func constraintSetMatches(constraint, targetKeys []string) bool {
 		if _, ok := set[k]; !ok {
 			return false
 		}
+		delete(set, k)
 	}
 	return true
 }
@@ -499,12 +516,13 @@ func lowerUpdate(
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
+	scalarBudget *int,
 ) (ir.Statement, error) {
-	p, err := resolvePipelineWithCount(&st.Source, provider, env, inlineCount)
+	p, err := resolvePipelineWithCount(&st.Source, provider, env, inlineCount, scalarBudget)
 	if err != nil {
 		return nil, err
 	}
-	sc := &scope{provider: provider, env: env, columns: p.Columns, inlineCount: inlineCount}
+	sc := &scope{provider: provider, env: env, columns: p.Columns, inlineCount: inlineCount, scalarBudget: scalarBudget}
 	assigns := make([]ir.Assignment, len(st.Assignments))
 	for i, a := range st.Assignments {
 		segs := identsToStrings(a.Segments)
@@ -533,7 +551,7 @@ func lowerUpdate(
 		}
 		assigns[i] = ir.Assignment{Name: a.Name, Segments: segs, Value: v}
 	}
-	ret, err := lowerReturning(st.Returning, p.Columns, provider, env, inlineCount)
+	ret, err := lowerReturning(st.Returning, p.Columns, provider, env, inlineCount, scalarBudget)
 	if err != nil {
 		return nil, err
 	}
@@ -565,12 +583,13 @@ func lowerDelete(
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
+	scalarBudget *int,
 ) (ir.Statement, error) {
-	p, err := resolvePipelineWithCount(&st.Source, provider, env, inlineCount)
+	p, err := resolvePipelineWithCount(&st.Source, provider, env, inlineCount, scalarBudget)
 	if err != nil {
 		return nil, err
 	}
-	ret, err := lowerReturning(st.Returning, p.Columns, provider, env, inlineCount)
+	ret, err := lowerReturning(st.Returning, p.Columns, provider, env, inlineCount, scalarBudget)
 	if err != nil {
 		return nil, err
 	}
@@ -650,15 +669,15 @@ func ResolveTableExpr(
 	cols []ir.Column,
 	provider SchemaProvider,
 ) (ir.Expr, error) {
-	if isWindowCall(e) {
-		return nil, fmt.Errorf("%w: expression cannot contain aggregates or window functions", ErrInvalidArgument)
-	}
 	enriched := enrichColumns(cols, provider)
 	sc := &scope{
 		provider:   provider,
 		columns:    enriched,
 		source:     tableName,
 		sourceCols: enriched,
+	}
+	if sc.isWindowCall(e) {
+		return nil, fmt.Errorf("%w: expression cannot contain aggregates or window functions", ErrInvalidArgument)
 	}
 	return sc.resolveExpr(e)
 }
@@ -727,11 +746,12 @@ func lowerReturning(
 	provider SchemaProvider,
 	env *Env,
 	inlineCount *int,
+	scalarBudget *int,
 ) ([]ir.Assignment, error) {
 	if len(assigns) == 0 {
 		return nil, nil
 	}
-	s := &scope{provider: provider, env: env, columns: cols, inlineCount: inlineCount}
+	s := &scope{provider: provider, env: env, columns: cols, inlineCount: inlineCount, scalarBudget: scalarBudget}
 	out := make([]ir.Assignment, len(assigns))
 	for i, a := range assigns {
 		e, err := s.resolveExpr(a.Value)

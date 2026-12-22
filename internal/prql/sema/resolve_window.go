@@ -10,9 +10,32 @@ import (
 	"ghala.dev/internal/prql/token"
 )
 
+// isShadowedWindowIdent reports whether a bare identifier is shadowed by
+// quoting, a function parameter, a visible column, or a bound scalar.
+func (s *scope) isShadowedWindowIdent(ex *syntax.IdentExpr) bool {
+	if ex.Quoted {
+		return true
+	}
+	if s == nil {
+		return false
+	}
+	if _, ok := s.params[ex.Name]; ok {
+		return true
+	}
+	if idx, _, err := lookupColumnSegments(s.columns, []string{ex.Name}); err != nil || idx >= 0 {
+		return true
+	}
+	if s.env != nil {
+		if _, ok := s.env.scalar(ex.Name); ok {
+			return true
+		}
+	}
+	return false
+}
+
 // isWindowCall reports whether an expression is or contains an aggregate/window
 // function call, which in `derive` position is a window computation.
-func isWindowCall(e syntax.Expr) bool {
+func (s *scope) isWindowCall(e syntax.Expr) bool {
 	if e == nil {
 		return false
 	}
@@ -22,51 +45,77 @@ func isWindowCall(e syntax.Expr) bool {
 			return true
 		}
 		for _, a := range ex.Args {
-			if isWindowCall(a.Value) {
+			if s.isWindowCall(a.Value) {
 				return true
 			}
 		}
 	case *syntax.IdentExpr:
+		if s.isShadowedWindowIdent(ex) {
+			return false
+		}
 		fn, ok := lookupFunc(ex.Name)
 		return ok && fn.Kind == FuncAggregate
+	case *syntax.FieldAccessExpr:
+		return s.isWindowCall(ex.Parent)
 	case *syntax.BinaryExpr:
-		return isWindowCall(ex.Left) || isWindowCall(ex.Right)
+		return s.isWindowCall(ex.Left) || s.isWindowCall(ex.Right)
 	case *syntax.UnaryExpr:
-		return isWindowCall(ex.Expr)
+		return s.isWindowCall(ex.Expr)
 	case *syntax.CaseExpr:
 		for _, br := range ex.Branches {
-			if isWindowCall(br.Condition) || isWindowCall(br.Value) {
+			if s.isWindowCall(br.Condition) || s.isWindowCall(br.Value) {
 				return true
 			}
 		}
 	case *syntax.FStringExpr:
 		for _, p := range ex.Parts {
-			if isWindowCall(p.Expr) {
+			if s.isWindowCall(p.Expr) {
 				return true
 			}
 		}
 	case *syntax.TupleExpr:
 		for _, f := range ex.Fields {
-			if isWindowCall(f.Value) {
+			if s.isWindowCall(f.Value) {
 				return true
 			}
 		}
 	case *syntax.ArrayExpr:
-		return slices.ContainsFunc(ex.Items, isWindowCall)
+		return slices.ContainsFunc(ex.Items, s.isWindowCall)
 	case *syntax.RangeExpr:
-		return isWindowCall(ex.Start) || isWindowCall(ex.End)
+		return s.isWindowCall(ex.Start) || s.isWindowCall(ex.End)
 	}
 	return false
 }
 
 // isDirectWindowCall reports whether e is a bare window/aggregate call (not
-// wrapped in a composite expression).
-func isDirectWindowCall(e syntax.Expr) bool {
+// wrapped in a composite expression) respecting scope shadowing and quoting.
+func (s *scope) isDirectWindowCall(e syntax.Expr) bool {
 	switch ex := e.(type) {
 	case *syntax.CallExpr:
 		fn, ok := lookupFunc(ex.Func)
 		return ok && fn.Kind == FuncAggregate
 	case *syntax.IdentExpr:
+		if s.isShadowedWindowIdent(ex) {
+			return false
+		}
+		fn, ok := lookupFunc(ex.Name)
+		return ok && fn.Kind == FuncAggregate
+	}
+	return false
+}
+
+// isDirectAggregateCall reports whether e is a bare aggregate call in
+// `aggregate` position (where unquoted stdlib aggregate names take precedence
+// over same-named table columns, while quoted identifiers remain column refs).
+func isDirectAggregateCall(e syntax.Expr) bool {
+	switch ex := e.(type) {
+	case *syntax.CallExpr:
+		fn, ok := lookupFunc(ex.Func)
+		return ok && fn.Kind == FuncAggregate
+	case *syntax.IdentExpr:
+		if ex.Quoted {
+			return false
+		}
 		fn, ok := lookupFunc(ex.Name)
 		return ok && fn.Kind == FuncAggregate
 	}
@@ -82,7 +131,7 @@ func isDirectWindowCall(e syntax.Expr) bool {
 func (s *scope) resolveWindowDeriveMulti(assigns []syntax.Assignment) ([]ir.Transform, *scope, error) {
 	hasComposite := false
 	for _, a := range assigns {
-		if isWindowCall(a.Value) && !isDirectWindowCall(a.Value) {
+		if s.isWindowCall(a.Value) && !s.isDirectWindowCall(a.Value) {
 			hasComposite = true
 			break
 		}
@@ -104,18 +153,28 @@ func (s *scope) resolveWindowDeriveMulti(assigns []syntax.Assignment) ([]ir.Tran
 	finalNames := make([]string, len(assigns))
 	finalSegs := make([][]string, len(assigns))
 
+	synIdx := 0
 	lowerComposite := func(e syntax.Expr) (ir.Expr, error) {
 		resolved, _, err := s.resolveCompositeExpr(
 			e,
 			func(leaf syntax.Expr) (ir.Expr, bool, error) {
-				if !isDirectWindowCall(leaf) {
+				if !s.isDirectWindowCall(leaf) {
 					return nil, false, nil
 				}
 				callExpr, err := s.resolveWindowExpr(leaf)
 				if err != nil {
 					return nil, false, err
 				}
-				synName := fmt.Sprintf("__win_%d", len(winAssigns))
+				var synName string
+				for {
+					cand := fmt.Sprintf("__win_%d", synIdx)
+					synIdx++
+					if idx, _, cerr := lookupColumnSegments(winCols, []string{cand}); cerr != nil || idx >= 0 {
+						continue
+					}
+					synName = cand
+					break
+				}
 				idx := len(winCols)
 				winAssigns = append(winAssigns, ir.Assignment{
 					Name:     synName,
@@ -204,12 +263,13 @@ func (s *scope) resolveWindowDeriveMulti(assigns []syntax.Assignment) ([]ir.Tran
 	}
 
 	next := &scope{
-		provider:    s.provider,
-		env:         s.env,
-		columns:     outCols,
-		source:      s.source,
-		sourceCols:  s.sourceCols,
-		inlineCount: s.inlineCount,
+		provider:     s.provider,
+		env:          s.env,
+		columns:      outCols,
+		source:       s.source,
+		sourceCols:   s.sourceCols,
+		inlineCount:  s.inlineCount,
+		scalarBudget: s.scalarBudget,
 	}
 	return []ir.Transform{
 		&ir.Window{Assignments: winAssigns},
@@ -256,12 +316,13 @@ func (s *scope) resolveWindowDerive(assigns []syntax.Assignment) (ir.Transform, 
 		}
 	}
 	next := &scope{
-		provider:    s.provider,
-		env:         s.env,
-		columns:     cols,
-		source:      s.source,
-		sourceCols:  s.sourceCols,
-		inlineCount: s.inlineCount,
+		provider:     s.provider,
+		env:          s.env,
+		columns:      cols,
+		source:       s.source,
+		sourceCols:   s.sourceCols,
+		inlineCount:  s.inlineCount,
+		scalarBudget: s.scalarBudget,
 	}
 	return &ir.Window{Assignments: out}, next, nil
 }
@@ -276,8 +337,10 @@ func (s *scope) resolveWindowExpr(e syntax.Expr) (ir.Expr, error) {
 			return s.lowerWindowCall(fn, ex.Args)
 		}
 	case *syntax.IdentExpr:
-		if fn, ok := lookupFunc(ex.Name); ok && fn.Kind == FuncAggregate {
-			return s.lowerWindowCall(fn, nil)
+		if !s.isShadowedWindowIdent(ex) {
+			if fn, ok := lookupFunc(ex.Name); ok && fn.Kind == FuncAggregate {
+				return s.lowerWindowCall(fn, nil)
+			}
 		}
 	}
 	return s.resolveExpr(e)
