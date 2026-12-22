@@ -40,10 +40,20 @@ func TestV1HexBlobLiterals(t *testing.T) {
 		t.Fatalf("expected identifier + string, got %+v", toks)
 	}
 
-	for _, bad := range []string{`x"abc"`, `x"a"`, `x"zz"`, `x"dead beef"`, `x"dead\nbeef"`, `x"abc`} {
-		t.Run("invalid_"+bad, func(t *testing.T) {
-			if _, err := TokenizeAll(bad); err == nil {
-				t.Errorf("TokenizeAll(%s) succeeded, want error", bad)
+	for _, tc := range []struct {
+		input   string
+		wantErr error
+	}{
+		{`x"abc"`, ErrInvalidBlob},
+		{`x"a"`, ErrInvalidBlob},
+		{`x"zz"`, ErrInvalidBlob},
+		{`x"dead beef"`, ErrInvalidBlob},
+		{`x"dead\nbeef"`, ErrInvalidBlob},
+		{`x"abc`, ErrUnterminatedString},
+	} {
+		t.Run("invalid_"+tc.input, func(t *testing.T) {
+			if _, err := TokenizeAll(tc.input); !errors.Is(err, tc.wantErr) {
+				t.Errorf("TokenizeAll(%s) err = %v, want %v", tc.input, err, tc.wantErr)
 			}
 		})
 	}

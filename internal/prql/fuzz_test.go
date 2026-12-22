@@ -45,7 +45,7 @@ func FuzzFacade(f *testing.F) {
 		"explain analyze from users",
 		"a == 1",
 		`f"{coalesce b \"{b}\"}"`,
-		`f"""{coalesce b \'a"b\'}"""`,
+		`f"""{coalesce b "a\"b"}"""`,
 		"f\"{\\x23 \\\"}\n1}\"",
 	}
 	for _, s := range seeds {

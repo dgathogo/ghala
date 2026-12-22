@@ -478,6 +478,7 @@ func (l *Lexer) nextToken() (token.Token, error) {
 			}, ErrSStringUnsupported
 		}
 		if l.ch == '\'' {
+			l.readRune() // consume the opening single quote
 			return token.Token{
 				Type:    token.TokenIllegal,
 				Literal: "",
@@ -589,8 +590,8 @@ func (l *Lexer) lineContinues() bool {
 // characters (`"…"`, `"""…"""`, and longer odd runs). When raw is true, escape
 // sequences are left untouched (r-strings).
 //
-// An even run of quotes is treated as a sequence of single-quote strings, so
-// `""` is the empty string rather than an invalid delimiter.
+// An even run of quotes is treated as a sequence of single-character
+// double-quote delimiters, so `""` is the empty string rather than an invalid delimiter.
 func (l *Lexer) readString(quote rune, raw bool) (string, error) {
 	delim := l.countQuoteRun(quote)
 	if delim%2 == 0 {
