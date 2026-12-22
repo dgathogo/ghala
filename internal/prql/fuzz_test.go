@@ -1,11 +1,14 @@
 package prql
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"ghala.dev/internal/prql/ir"
+)
 
 // FuzzFacade asserts every public entry point returns a result or an error for
-// arbitrary input — never a panic or hang. The facade is thin, but it is the
-// package's public contract, so it is fuzzed directly rather than only through
-// the subpackages.
+// arbitrary input — never a panic or hang.
 func FuzzFacade(f *testing.F) {
 	seeds := []string{
 		"",
@@ -41,15 +44,36 @@ func FuzzFacade(f *testing.F) {
 		`backup to "snap.ghala"`,
 		"explain analyze from users",
 		"a == 1",
+		`f"{coalesce b \"{b}\"}"`,
+		`f"""{coalesce b \'a"b\'}"""`,
+		"f\"{\\x23 \\\"}\n1}\"",
 	}
 	for _, s := range seeds {
 		f.Add([]byte(s))
 	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 4096 {
+			data = data[:4096]
+		}
 		input := string(data)
 		_, _ = Compile(input, nil)
 		_, _ = CompilePipeline(input, nil)
+		_, _ = CompileQuery(input, nil)
+		_, _ = CompileExpr(input, nil)
+		_, _ = CompileDefaultExpr(input, ir.TypeInt, "", nil)
+		_, _ = CompileTableExpr(input, "t", nil, nil)
+		_, _ = RenameColumnInExpr(input, "oldcol", "newcol")
+		norm := NormalizeQueryWithLimit(input, 128)
+		if len(norm) > 128 {
+			t.Fatalf("NormalizeQueryWithLimit exceeded cap: %d > 128", len(norm))
+		}
+		sc := NewStatementScanner(strings.NewReader(input), 256)
+		for sc.Scan() {
+			if len(sc.Text()) > 256 {
+				t.Fatalf("StatementScanner exceeded cap: %d > 256", len(sc.Text()))
+			}
+		}
 		stmts, err := ParseStatements(input)
 		if err == nil {
 			for _, stmt := range stmts {

@@ -2,10 +2,12 @@ package prql
 
 import (
 	"ghala.dev/internal/prql/sema"
+	"ghala.dev/internal/prql/syntax"
 )
 
-// Re-exported front-end limits from sema.
+// Re-exported front-end limits from syntax and sema.
 const (
+	MaxQueryBytes       = syntax.MaxQueryBytes
 	MaxColumns          = sema.MaxColumns
 	MaxEnumMembers      = sema.MaxEnumMembers
 	MaxIndexKeys        = sema.MaxIndexKeys
@@ -13,8 +15,18 @@ const (
 	MaxExpandedASTNodes = sema.MaxExpandedASTNodes
 )
 
-// Sentinel errors re-exported from sema.
+// Sentinel errors re-exported from syntax and sema.
 var (
+	ErrUnterminatedString      = syntax.ErrUnterminatedString
+	ErrUnterminatedQuotedIdent = syntax.ErrUnterminatedQuotedIdent
+	ErrInvalidDate             = syntax.ErrInvalidDate
+	ErrInvalidEscape           = syntax.ErrInvalidEscape
+	ErrInputTooLarge           = syntax.ErrInputTooLarge
+	ErrIdentTooLong            = syntax.ErrIdentTooLong
+	ErrEmptyIdent              = syntax.ErrEmptyIdent
+	ErrInvalidBlob             = syntax.ErrInvalidBlob
+	ErrUnsupportedSyntax       = syntax.ErrUnsupportedSyntax
+
 	ErrUnimplemented         = sema.ErrUnimplemented
 	ErrEnumMemberLimit       = sema.ErrEnumMemberLimit
 	ErrEnumValueOutOfRange   = sema.ErrEnumValueOutOfRange

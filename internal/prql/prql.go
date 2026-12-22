@@ -43,9 +43,6 @@ func (c *Compiler) Lower(stmt ParsedStatement, schema SchemaProvider) (ir.Statem
 	return sema.LowerStatementEnv(stmt.node, schema, c.env)
 }
 
-// MaxQueryBytes is the default maximum query/script input size (1 MiB).
-const MaxQueryBytes = syntax.MaxQueryBytes
-
 // ParsedStatement is an opaque parsed PRQL statement. It is the only handle the
 // backend holds between parsing and lowering; the underlying AST is private to
 // the front-end.

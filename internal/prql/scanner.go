@@ -11,9 +11,13 @@ import (
 	"ghala.dev/internal/prql/syntax"
 )
 
-const scannerReadChunk = 8192
+const (
+	scannerReadChunk      = 8192
+	maxConsecutiveNoProgr = 100
+)
 
-var errInvalidUTF8 = errors.New("prql: invalid UTF-8 in statement stream")
+// ErrInvalidUTF8 is returned when StatementScanner encounters invalid UTF-8.
+var ErrInvalidUTF8 = errors.New("prql: invalid UTF-8 in statement stream")
 
 // StatementScanner streams PRQL statements from an io.Reader, splitting on
 // top-level semicolons and newlines outside strings, comments, quoted
@@ -24,6 +28,7 @@ type StatementScanner struct {
 	buf          []byte
 	pos          int
 	eof          bool
+	pendingErr   error
 	err          error
 	text         string
 }
@@ -101,13 +106,22 @@ func (s *StatementScanner) fill() error {
 	if s.eof {
 		return nil
 	}
+	if s.pendingErr != nil {
+		err := s.pendingErr
+		s.pendingErr = nil
+		s.eof = true
+		return err
+	}
 	var chunk [scannerReadChunk]byte
+	emptyReads := 0
 	for {
 		n, err := s.r.Read(chunk[:])
 		if n > 0 {
 			s.buf = append(s.buf, chunk[:n]...)
 			if err == io.EOF {
 				s.eof = true
+			} else if err != nil {
+				s.pendingErr = err
 			}
 			return nil
 		}
@@ -116,7 +130,13 @@ func (s *StatementScanner) fill() error {
 			return nil
 		}
 		if err != nil {
+			s.eof = true
 			return err
+		}
+		emptyReads++
+		if emptyReads >= maxConsecutiveNoProgr {
+			s.eof = true
+			return io.ErrNoProgress
 		}
 	}
 }
@@ -145,7 +165,7 @@ func (s *StatementScanner) peekRuneAt(off int) (rune, int, bool, error) {
 	}
 	r, size := utf8.DecodeRune(s.buf[off:])
 	if r == utf8.RuneError && size == 1 {
-		return 0, 0, false, errInvalidUTF8
+		return 0, 0, false, ErrInvalidUTF8
 	}
 	return r, size, true, nil
 }
@@ -182,6 +202,11 @@ func (s *StatementScanner) skipLineComment(pos int, enforceLimit bool) (int, err
 			if err := s.checkLimit(pos); err != nil {
 				return 0, err
 			}
+		} else if pos > scannerReadChunk*2 {
+			// Discard consumed bytes from unbounded leading comments so memory stays O(chunk).
+			s.pos = pos
+			s.compact(false)
+			pos = 0
 		}
 		r, size, ok, err := s.peekRuneAt(pos)
 		if err != nil || !ok {
@@ -433,6 +458,8 @@ func (s *StatementScanner) scanFString(pos int) (int, error) {
 				if run == delim {
 					return endPos, nil
 				}
+				pos = endPos
+				continue
 			}
 			if r == '\\' {
 				_, nextPos, err := s.decodeEscapeAt(pos)
@@ -488,8 +515,23 @@ func (s *StatementScanner) scanFString(pos int) (int, error) {
 				return 0, err
 			}
 			pos = nextPos
-			if dec == `"` || dec == `'` {
-				pos, err = s.scanOuterEscapedNested(pos, q, rune(dec[0]))
+			switch dec {
+			case "{":
+				depth++
+			case "}":
+				depth--
+			case "#":
+				pos, err = s.skipLineComment(pos, true)
+				if err != nil {
+					return 0, err
+				}
+			case "`":
+				pos, err = s.scanBacktickIdentBody(pos)
+				if err != nil {
+					return 0, err
+				}
+			case `"`, `'`:
+				pos, err = s.scanOuterEscapedNested(pos, q, delim, rune(dec[0]))
 				if err != nil {
 					return 0, err
 				}
@@ -516,7 +558,7 @@ func (s *StatementScanner) countRunAt(pos int, q rune, limit int) (int, int, err
 	return run, pos, nil
 }
 
-func (s *StatementScanner) scanOuterEscapedNested(pos int, outerQ, nestedQ rune) (int, error) {
+func (s *StatementScanner) scanOuterEscapedNested(pos int, outerQ rune, outerDelim int, nestedQ rune) (int, error) {
 	innerEsc := false
 	for {
 		if err := s.checkLimit(pos); err != nil {
@@ -526,8 +568,20 @@ func (s *StatementScanner) scanOuterEscapedNested(pos int, outerQ, nestedQ rune)
 		if err != nil {
 			return 0, err
 		}
-		if !ok || r == outerQ {
+		if !ok {
 			return 0, syntax.ErrUnterminatedString
+		}
+		if r == outerQ {
+			run, runPos, rerr := s.countRunAt(pos, outerQ, outerDelim)
+			if rerr != nil {
+				return 0, rerr
+			}
+			if run >= outerDelim {
+				return 0, syntax.ErrUnterminatedString
+			}
+			pos = runPos
+			innerEsc = false
+			continue
 		}
 		if r == '\\' {
 			dec, nextPos, err := s.decodeEscapeAt(pos)
@@ -628,6 +682,8 @@ func (s *StatementScanner) scanQuotedString(pos int, raw bool) (int, error) {
 			if run == delim {
 				return runPos, nil
 			}
+			pos = runPos
+			continue
 		}
 		if r == '\\' && !raw {
 			pos += size
@@ -681,7 +737,10 @@ func (s *StatementScanner) scanHexBlob(pos int) (int, error) {
 }
 
 func (s *StatementScanner) scanBacktickIdent(pos int) (int, error) {
-	pos++ // skip opening '`'
+	return s.scanBacktickIdentBody(pos + 1) // skip opening '`'
+}
+
+func (s *StatementScanner) scanBacktickIdentBody(pos int) (int, error) {
 	start := pos
 	for {
 		if err := s.checkLimit(pos); err != nil {
