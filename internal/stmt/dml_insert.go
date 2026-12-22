@@ -327,6 +327,12 @@ func insertOneRowWithPlan(
 		Mem:    st.mem,
 	}
 
+	var assignReleases []func()
+	defer func() {
+		for _, fn := range assignReleases {
+			fn()
+		}
+	}()
 	for j, m := range mappings {
 		if exprRow != nil {
 			if exprRow[j] == nil {
@@ -337,18 +343,22 @@ func insertOneRowWithPlan(
 			if j < len(rowEvals) {
 				preEval = rowEvals[j]
 			}
-			if err := applyResolvedAssignmentToRow(
+			rel, err := applyResolvedAssignmentToRow(
 				st, cat, tbl, plainVals, m.colIdx, m.fieldPath, exprRow[j], preEval, nil, ectx,
-			); err != nil {
+			)
+			if err != nil {
 				return err
 			}
+			assignReleases = append(assignReleases, rel)
 		} else {
 			assignedCol[m.colIdx] = true
-			if err := applyResolvedAssignmentToRow(
+			rel, err := applyResolvedAssignmentToRow(
 				st, cat, tbl, plainVals, m.colIdx, m.fieldPath, nil, nil, &valRow[j], ectx,
-			); err != nil {
+			)
+			if err != nil {
 				return err
 			}
+			assignReleases = append(assignReleases, rel)
 		}
 	}
 
@@ -604,12 +614,13 @@ func handleInsertConflictWithPlan(
 	for _, a := range conflict.clause.Assignments {
 		refExprs = append(refExprs, a.Value)
 	}
-	evalExisting, err := detoastSliceIfReferenced(
-		st.ctx, st.sctx.RW, tbl.RecordSchema(), oldRawVals, refExprs, st.maxValueBytes,
+	evalExisting, releaseExisting, err := detoastSliceIfReferenced(
+		st.ctx, st.sctx.RW, st.mem, tbl.RecordSchema(), oldRawVals, refExprs, st.maxValueBytes,
 	)
 	if err != nil {
 		return false, err
 	}
+	defer releaseExisting()
 
 	rowView := eval.ConflictRowView{
 		Existing: eval.SliceRowView(evalExisting),
@@ -654,6 +665,12 @@ func handleInsertConflictWithPlan(
 	}
 
 	newVals := slices.Clone(oldRawVals)
+	var assignReleases []func()
+	defer func() {
+		for _, fn := range assignReleases {
+			fn()
+		}
+	}()
 	for i, a := range conflict.clause.Assignments {
 		if ci != nil && i < len(ci.conflictTargets) {
 			tgt := ci.conflictTargets[i]
@@ -661,15 +678,21 @@ func handleInsertConflictWithPlan(
 			if i < len(ci.conflictAssignEvals) {
 				preEval = ci.conflictAssignEvals[i]
 			}
-			if err := applyResolvedAssignmentToRow(
+			rel, err := applyResolvedAssignmentToRow(
 				st, cat, tbl, newVals, tgt.colIdx, tgt.fieldPath, a.Value, preEval, nil, ectx,
-			); err != nil {
+			)
+			if err != nil {
 				return false, err
 			}
-		} else if err := applyAssignmentToRow(
-			st, cat, tbl, newVals, a.Segments, a.Name, a.Value, nil, ectx,
-		); err != nil {
-			return false, err
+			assignReleases = append(assignReleases, rel)
+		} else {
+			rel, err := applyAssignmentToRow(
+				st, cat, tbl, newVals, a.Segments, a.Name, a.Value, nil, ectx,
+			)
+			if err != nil {
+				return false, err
+			}
+			assignReleases = append(assignReleases, rel)
 		}
 	}
 

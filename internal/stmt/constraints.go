@@ -223,6 +223,12 @@ func validateTableChecks(
 	evalRow := vals
 	cloned := false
 	schema := tbl.RecordSchema()
+	var reservedToast int64
+	defer func() {
+		if st.mem != nil && reservedToast > 0 {
+			st.mem.Release(reservedToast)
+		}
+	}()
 	for i := range evalRow {
 		if !evalRow[i].IsToast() {
 			continue
@@ -234,10 +240,13 @@ func validateTableChecks(
 			evalRow = slices.Clone(vals)
 			cloned = true
 		}
-		resolved, derr := record.DetoastValue(st.ctx, st.sctx.RW, schema.Column(i), evalRow[i], st.maxValueBytes)
+		resolved, res, derr := detoastValueBudgeted(
+			st.ctx, st.sctx.RW, st.mem, schema.Column(i), evalRow[i], st.maxValueBytes,
+		)
 		if derr != nil {
 			return derr
 		}
+		reservedToast += res
 		evalRow[i] = resolved
 	}
 

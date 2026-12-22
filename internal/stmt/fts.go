@@ -276,24 +276,14 @@ func (st *execState) detoastForFTS(
 		if !need {
 			continue
 		}
-		ptr := out[idx].Toast()
-		if uint64(ptr.TotalByteLen) > uint64(st.maxValueBytes) {
-			release()
-			return nil, noop, record.ErrValueTooLarge
-		}
-		est := int64(ptr.TotalByteLen)
-		if st.mem != nil && est > 0 {
-			if err := st.mem.Reserve(est); err != nil {
-				release()
-				return nil, noop, err
-			}
-			reserved += est
-		}
-		resolved, err := record.DetoastValue(st.ctx, st.sctx.RW, schema.Column(idx), out[idx], st.maxValueBytes)
+		resolved, res, err := detoastValueBudgeted(
+			st.ctx, st.sctx.RW, st.mem, schema.Column(idx), out[idx], st.maxValueBytes,
+		)
 		if err != nil {
 			release()
 			return nil, noop, err
 		}
+		reserved += res
 		out[idx] = resolved
 	}
 	return out, release, nil

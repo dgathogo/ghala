@@ -293,6 +293,51 @@ func retainRowScratch(cur, next []byte) []byte {
 	return cur
 }
 
+func detoastValueBudgeted(
+	ctx context.Context,
+	r pager.PageReader,
+	mem *eval.MemoryAccount,
+	col record.ColumnSpec,
+	val record.Value,
+	maxValBytes uint32,
+) (record.Value, int64, error) {
+	if !val.IsToast() {
+		return val, 0, nil
+	}
+	ptr := val.Toast()
+	if err := record.ValidateToastPointer(ptr); err != nil {
+		return record.Value{}, 0, err
+	}
+	effMax := maxValBytes
+	if effMax == 0 {
+		effMax = record.DefaultMaxValueBytes
+	}
+	if ptr.TotalByteLen > effMax {
+		return record.Value{}, 0, fmt.Errorf("%w: TOAST value %d exceeds limit %d",
+			record.ErrValueTooLarge, ptr.TotalByteLen, effMax)
+	}
+	if col.Type == record.TypeStruct && ptr.TotalByteLen > uint32(record.MaxStructBytes) {
+		return record.Value{}, 0, fmt.Errorf("%w: TOAST struct %d exceeds limit %d",
+			record.ErrStructTooLarge, ptr.TotalByteLen, record.MaxStructBytes)
+	}
+	est := int64(ptr.TotalByteLen)
+	var reserved int64
+	if mem != nil && est > 0 {
+		if err := mem.Reserve(est); err != nil {
+			return record.Value{}, 0, err
+		}
+		reserved = est
+	}
+	resolved, err := record.DetoastValue(ctx, r, col, val, maxValBytes)
+	if err != nil {
+		if mem != nil && reserved > 0 {
+			mem.Release(reserved)
+		}
+		return record.Value{}, 0, err
+	}
+	return resolved, reserved, nil
+}
+
 func decodeProjectedRowIntoChunk(
 	ctx context.Context,
 	r pager.PageReader,
@@ -323,34 +368,13 @@ func decodeProjectedRowIntoChunk(
 			if !vals[i].IsToast() {
 				continue
 			}
-			ptr := vals[i].Toast()
-			if err := record.ValidateToastPointer(ptr); err != nil {
-				return vals, err
-			}
-			effMax := maxValBytes
-			if effMax == 0 {
-				effMax = record.DefaultMaxValueBytes
-			}
-			if ptr.TotalByteLen > effMax {
-				return vals, fmt.Errorf("%w: TOAST value %d exceeds limit %d",
-					record.ErrValueTooLarge, ptr.TotalByteLen, effMax)
-			}
-			col := recSchema.Column(colIdx)
-			if col.Type == record.TypeStruct && ptr.TotalByteLen > uint32(record.MaxStructBytes) {
-				return vals, fmt.Errorf("%w: TOAST struct %d exceeds limit %d",
-					record.ErrStructTooLarge, ptr.TotalByteLen, record.MaxStructBytes)
-			}
-			est := int64(ptr.TotalByteLen)
-			if mem != nil && est > 0 {
-				if err := mem.Reserve(est); err != nil {
-					return vals, err
-				}
-				reservedToast += est
-			}
-			resolved, err := record.DetoastValue(ctx, r, col, vals[i], maxValBytes)
+			resolved, res, err := detoastValueBudgeted(
+				ctx, r, mem, recSchema.Column(colIdx), vals[i], maxValBytes,
+			)
 			if err != nil {
 				return vals, err
 			}
+			reservedToast += res
 			vals[i] = resolved
 		}
 	} else {

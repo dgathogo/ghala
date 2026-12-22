@@ -390,12 +390,57 @@ func applyAssignmentToRow(
 	expr ir.Expr,
 	rawVal *record.Value,
 	ectx *eval.EvalContext,
-) error {
+) (func(), error) {
 	colIdx, fieldPath, err := resolveColumnTarget(tbl, segs, fallbackName)
 	if err != nil {
-		return err
+		return func() {}, err
 	}
 	return applyResolvedAssignmentToRow(st, cat, tbl, row, colIdx, fieldPath, expr, nil, rawVal, ectx)
+}
+
+func detoastValueBudgeted(
+	ctx context.Context,
+	rw pager.PageReadWriter,
+	mem *eval.MemoryAccount,
+	col record.ColumnSpec,
+	val record.Value,
+	maxValBytes uint32,
+) (record.Value, int64, error) {
+	if !val.IsToast() {
+		return val, 0, nil
+	}
+	ptr := val.Toast()
+	if err := record.ValidateToastPointer(ptr); err != nil {
+		return record.Value{}, 0, err
+	}
+	effMax := maxValBytes
+	if effMax == 0 {
+		effMax = record.DefaultMaxValueBytes
+	}
+	if ptr.TotalByteLen > effMax {
+		return record.Value{}, 0, fmt.Errorf("%w: TOAST value %d exceeds limit %d",
+			record.ErrValueTooLarge, ptr.TotalByteLen, effMax)
+	}
+	if col.Type == record.TypeStruct && ptr.TotalByteLen > uint32(record.MaxStructBytes) {
+		return record.Value{}, 0, fmt.Errorf("%w: TOAST struct %d exceeds limit %d",
+			record.ErrStructTooLarge, ptr.TotalByteLen, record.MaxStructBytes)
+	}
+	est := int64(ptr.TotalByteLen)
+	var reserved int64
+	if mem != nil && est > 0 {
+		if err := mem.Reserve(est); err != nil {
+			return record.Value{}, 0, err
+		}
+		reserved = est
+	}
+	resolved, err := record.DetoastValue(ctx, rw, col, val, maxValBytes)
+	if err != nil {
+		if mem != nil && reserved > 0 {
+			mem.Release(reserved)
+		}
+		return record.Value{}, 0, err
+	}
+	return resolved, reserved, nil
 }
 
 func applyResolvedAssignmentToRow(
@@ -409,7 +454,8 @@ func applyResolvedAssignmentToRow(
 	preEval *eval.ExprEvaluator,
 	rawVal *record.Value,
 	ectx *eval.EvalContext,
-) error {
+) (func(), error) {
+	noop := func() {}
 	col := tbl.Columns[colIdx]
 	if len(fieldPath) == 0 {
 		var (
@@ -422,30 +468,44 @@ func applyResolvedAssignmentToRow(
 			val, err = evalAssignExprWithEval(st, cat, expr, preEval, col.Type, col.TypeName, col.Nullable, ectx)
 		}
 		if err != nil {
-			return err
+			return noop, err
 		}
 		row[colIdx] = val
-		return nil
+		return noop, nil
 	}
 
 	if col.Type != ir.TypeComposite {
-		return fmt.Errorf("%w: column %s.%s is not composite", record.ErrTypeMismatch, tbl.Name, col.Name)
+		return noop, fmt.Errorf("%w: column %s.%s is not composite", record.ErrTypeMismatch, tbl.Name, col.Name)
 	}
 	baseVal := row[colIdx]
+	relBase := noop
 	if baseVal.IsToast() {
 		colSpec := tbl.RecordSchema().Column(colIdx)
-		var err error
-		baseVal, err = record.DetoastValue(st.ctx, st.sctx.RW, colSpec, baseVal, st.maxValueBytes)
+		var (
+			res int64
+			err error
+		)
+		baseVal, res, err = detoastValueBudgeted(st.ctx, st.sctx.RW, st.mem, colSpec, baseVal, st.maxValueBytes)
 		if err != nil {
-			return err
+			return noop, err
+		}
+		if res > 0 && st.mem != nil {
+			rem := res
+			relBase = func() {
+				if rem > 0 {
+					st.mem.Release(rem)
+					rem = 0
+				}
+			}
 		}
 	}
 	updated, err := setCompositePath(st, cat, baseVal, col.TypeName, fieldPath, expr, rawVal, ectx)
 	if err != nil {
-		return err
+		relBase()
+		return noop, err
 	}
 	row[colIdx] = updated
-	return nil
+	return relBase, nil
 }
 
 func setCompositePath(
@@ -519,11 +579,16 @@ func setCompositePath(
 func detoastSliceIfReferenced(
 	ctx context.Context,
 	rw pager.PageReadWriter,
+	mem *eval.MemoryAccount,
 	schema *record.Schema,
 	vals []record.Value,
 	exprs []ir.Expr,
 	maxValBytes uint32,
-) ([]record.Value, error) {
+) ([]record.Value, func(), error) {
+	noop := func() {}
+	if len(exprs) == 0 {
+		return vals, noop, nil
+	}
 	hasAnyToast := false
 	for _, v := range vals {
 		if v.IsToast() {
@@ -532,7 +597,7 @@ func detoastSliceIfReferenced(
 		}
 	}
 	if !hasAnyToast {
-		return vals, nil
+		return vals, noop, nil
 	}
 
 	needed := make([]bool, len(vals))
@@ -540,18 +605,27 @@ func detoastSliceIfReferenced(
 	for _, ex := range exprs {
 		collectReferencedCols(ex, needed, &needAll)
 	}
+	var reserved int64
+	release := func() {
+		if mem != nil && reserved > 0 {
+			mem.Release(reserved)
+			reserved = 0
+		}
+	}
 	out := append([]record.Value(nil), vals...)
 	for i := range out {
 		if !out[i].IsToast() || (!needAll && !needed[i]) {
 			continue
 		}
-		resolved, err := record.DetoastValue(ctx, rw, schema.Column(i), out[i], maxValBytes)
+		resolved, res, err := detoastValueBudgeted(ctx, rw, mem, schema.Column(i), out[i], maxValBytes)
 		if err != nil {
-			return nil, err
+			release()
+			return nil, noop, err
 		}
+		reserved += res
 		out[i] = resolved
 	}
-	return out, nil
+	return out, release, nil
 }
 
 func collectReferencedCols(expr ir.Expr, needed []bool, needAll *bool) {
@@ -608,15 +682,30 @@ func collectReferencedCols(expr ir.Expr, needed []bool, needAll *bool) {
 func detoastSingleCol(
 	ctx context.Context,
 	rw pager.PageReadWriter,
+	mem *eval.MemoryAccount,
 	schema *record.Schema,
 	colIdx int,
 	val record.Value,
 	maxValBytes uint32,
-) (record.Value, error) {
+) (record.Value, func(), error) {
+	noop := func() {}
 	if !val.IsToast() {
-		return val, nil
+		return val, noop, nil
 	}
-	return record.DetoastValue(ctx, rw, schema.Column(colIdx), val, maxValBytes)
+	resolved, res, err := detoastValueBudgeted(ctx, rw, mem, schema.Column(colIdx), val, maxValBytes)
+	if err != nil {
+		return record.Value{}, noop, err
+	}
+	if res == 0 || mem == nil {
+		return resolved, noop, nil
+	}
+	rem := res
+	return resolved, func() {
+		if rem > 0 {
+			mem.Release(rem)
+			rem = 0
+		}
+	}, nil
 }
 
 func extractIndexKeyAndInclude(
@@ -653,7 +742,21 @@ func extractIndexKeyAndIncludeInto(
 		keyVals = make([]record.Value, len(idx.Keys))
 	}
 
-	var detoastedRow []record.Value
+	var (
+		detoastedRow []record.Value
+		keyReleases  []func()
+		incReleases  []func()
+	)
+	releaseDetoastedRow := func() {}
+	defer func() {
+		for _, fn := range incReleases {
+			fn()
+		}
+		for _, fn := range keyReleases {
+			fn()
+		}
+		releaseDetoastedRow()
+	}()
 	getDetoastedRow := func() ([]record.Value, error) {
 		if detoastedRow != nil {
 			return detoastedRow, nil
@@ -664,10 +767,13 @@ func extractIndexKeyAndIncludeInto(
 				exprs = append(exprs, k.Expr)
 			}
 		}
-		dr, derr := detoastSliceIfReferenced(st.ctx, st.sctx.RW, recSchema, vals, exprs, st.maxValueBytes)
+		dr, rel, derr := detoastSliceIfReferenced(
+			st.ctx, st.sctx.RW, st.mem, recSchema, vals, exprs, st.maxValueBytes,
+		)
 		if derr != nil {
 			return nil, derr
 		}
+		releaseDetoastedRow = rel
 		detoastedRow = dr
 		return detoastedRow, nil
 	}
@@ -720,10 +826,13 @@ func extractIndexKeyAndIncludeInto(
 				segs[0],
 			)
 		}
-		cv, derr := detoastSingleCol(st.ctx, st.sctx.RW, recSchema, colIdx, vals[colIdx], st.maxValueBytes)
+		cv, relCV, derr := detoastSingleCol(
+			st.ctx, st.sctx.RW, st.mem, recSchema, colIdx, vals[colIdx], st.maxValueBytes,
+		)
 		if derr != nil {
 			return nil, false, nil, derr
 		}
+		keyReleases = append(keyReleases, relCV)
 		leafType, leafEnumID, leafVal, lerr := walkCompositeKeyField(cat, colDef, cv, segs[1:])
 		if lerr != nil {
 			return nil, false, nil, lerr
@@ -754,10 +863,13 @@ func extractIndexKeyAndIncludeInto(
 				)
 			}
 			incSpecs[i] = recSchema.Column(colIdx)
-			iv, derr := detoastSingleCol(st.ctx, st.sctx.RW, recSchema, colIdx, vals[colIdx], st.maxValueBytes)
+			iv, relIV, derr := detoastSingleCol(
+				st.ctx, st.sctx.RW, st.mem, recSchema, colIdx, vals[colIdx], st.maxValueBytes,
+			)
 			if derr != nil {
 				return nil, false, nil, derr
 			}
+			incReleases = append(incReleases, relIV)
 			incVals[i] = iv
 		}
 		incSchema, serr := record.NewSchema(incSpecs)

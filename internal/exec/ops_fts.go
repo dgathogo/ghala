@@ -306,30 +306,55 @@ func (o *ftsSearchOp) Next(ctx context.Context) (*eval.Chunk, error) {
 				return nil, err
 			}
 			o.recValBuf = recVals
+			var reservedToast int64
+			releaseToast := func() {
+				if o.mem != nil && reservedToast > 0 {
+					o.mem.Release(reservedToast)
+					reservedToast = 0
+				}
+			}
 			for i, colIdx := range o.tmpl.recProjInts {
 				if !recVals[i].IsToast() {
 					continue
 				}
-				resolved, err := record.DetoastValue(
-					ctx, &o.reader, o.tmpl.recSchema.Column(colIdx), recVals[i], o.env.maxValueBytes,
+				resolved, res, err := detoastValueBudgeted(
+					ctx, &o.reader, o.mem, o.tmpl.recSchema.Column(colIdx), recVals[i], o.env.maxValueBytes,
 				)
 				if err != nil {
+					releaseToast()
 					addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 					o.stats.PagesRead += o.reader.reads - prevReads
 					return nil, err
 				}
+				reservedToast += res
 				recVals[i] = resolved
 			}
+
+			for i, sl := range o.tmpl.slots {
+				switch sl.kind {
+				case ftsSlotScore:
+					o.outRowBuf[i] = record.FloatValue(hit.Score)
+				case ftsSlotRowKey:
+					o.outRowBuf[i] = record.IntValue(hit.RowKey)
+				default:
+					o.outRowBuf[i] = recVals[sl.recPos]
+				}
+			}
+			err = o.outChunk.AppendRow(o.outRowBuf)
+			releaseToast()
+			if err != nil {
+				addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
+				o.stats.PagesRead += o.reader.reads - prevReads
+				return nil, err
+			}
+			continue
 		}
 
 		for i, sl := range o.tmpl.slots {
-			switch sl.kind {
-			case ftsSlotScore:
+			if sl.kind == ftsSlotScore {
 				o.outRowBuf[i] = record.FloatValue(hit.Score)
-			case ftsSlotRowKey:
+			} else {
 				o.outRowBuf[i] = record.IntValue(hit.RowKey)
-			default:
-				o.outRowBuf[i] = recVals[sl.recPos]
 			}
 		}
 		err := o.outChunk.AppendRow(o.outRowBuf)

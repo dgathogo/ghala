@@ -139,14 +139,18 @@ func validateChildForeignKeys(
 			// SQL MATCH SIMPLE: NULL FK values bypass parent existence checks.
 			continue
 		}
+		relFK := func() {}
 		if fkVal.IsToast() {
 			var err error
-			fkVal, err = detoastSingleCol(st.ctx, st.sctx.RW, schema, colIdx, fkVal, st.maxValueBytes)
+			fkVal, relFK, err = detoastSingleCol(
+				st.ctx, st.sctx.RW, st.mem, schema, colIdx, fkVal, st.maxValueBytes,
+			)
 			if err != nil {
 				return err
 			}
 		}
 		exists, err := parentRowExists(st, cat, fk, fkVal)
+		relFK()
 		if err != nil {
 			return err
 		}
@@ -220,16 +224,23 @@ func validateParentKeyUpdateRestrict(
 		}
 		refCol := parentTbl.Columns[inc.refColIdx]
 		var err error
+		relOld := func() {}
 		if oldVal.IsToast() {
-			oldVal, err = detoastSingleCol(st.ctx, st.sctx.RW, schema, inc.refColIdx, oldVal, st.maxValueBytes)
+			oldVal, relOld, err = detoastSingleCol(
+				st.ctx, st.sctx.RW, st.mem, schema, inc.refColIdx, oldVal, st.maxValueBytes,
+			)
 			if err != nil {
 				return err
 			}
 		}
 		newVal := newVals[inc.refColIdx]
+		relNew := func() {}
 		if newVal.IsToast() {
-			newVal, err = detoastSingleCol(st.ctx, st.sctx.RW, schema, inc.refColIdx, newVal, st.maxValueBytes)
+			newVal, relNew, err = detoastSingleCol(
+				st.ctx, st.sctx.RW, st.mem, schema, inc.refColIdx, newVal, st.maxValueBytes,
+			)
 			if err != nil {
+				relOld()
 				return err
 			}
 		}
@@ -238,16 +249,22 @@ func validateParentKeyUpdateRestrict(
 				LeftEnumID:  refCol.EnumID,
 				RightEnumID: refCol.EnumID,
 			})
+			relNew()
 			if err != nil {
+				relOld()
 				return err
 			}
 			if tri == valcmp.TriTrue {
+				relOld()
 				continue
 			}
+		} else {
+			relNew()
 		}
 
 		exists, _, release, err := findReferencingChildRows(st, inc.childTbl, inc.childColIdx, oldVal, true)
 		release()
+		relOld()
 		if err != nil {
 			return err
 		}
@@ -377,9 +394,10 @@ func applyParentDeleteAction(
 			if curFKVal.IsNull() {
 				continue
 			}
+			relCurFK := func() {}
 			if curFKVal.IsToast() {
-				curFKVal, err = detoastSingleCol(
-					st.ctx, st.sctx.RW, childTbl.RecordSchema(), inc.childColIdx, curFKVal, st.maxValueBytes,
+				curFKVal, relCurFK, err = detoastSingleCol(
+					st.ctx, st.sctx.RW, st.mem, childTbl.RecordSchema(), inc.childColIdx, curFKVal, st.maxValueBytes,
 				)
 				if err != nil {
 					return err
@@ -387,12 +405,14 @@ func applyParentDeleteAction(
 			}
 			matchVal, compatible := coerceKeyLookupValue(refVal, childCol.Type)
 			if !compatible {
+				relCurFK()
 				continue
 			}
 			tri, _, err := valcmp.Compare3VL(curFKVal, matchVal, valcmp.CompareOptions{
 				LeftEnumID:  childCol.EnumID,
 				RightEnumID: childCol.EnumID,
 			})
+			relCurFK()
 			if err != nil {
 				return err
 			}
@@ -436,14 +456,22 @@ func detoastIncomingRefCols(
 	cat *catalog.Catalog,
 	tbl *catalog.TableDef,
 	rawVals []record.Value,
-) ([]record.Value, error) {
+) ([]record.Value, func(), error) {
+	noop := func() {}
 	incoming := st.getIncomingFKs(cat, tbl)
 	if len(incoming) == 0 {
-		return rawVals, nil
+		return rawVals, noop, nil
 	}
 	out := rawVals
 	cloned := false
 	schema := tbl.RecordSchema()
+	var releases []func()
+	release := func() {
+		for _, fn := range releases {
+			fn()
+		}
+		releases = nil
+	}
 	for _, inc := range incoming {
 		if !out[inc.refColIdx].IsToast() {
 			continue
@@ -452,13 +480,17 @@ func detoastIncomingRefCols(
 			out = slices.Clone(rawVals)
 			cloned = true
 		}
-		v, err := detoastSingleCol(st.ctx, st.sctx.RW, schema, inc.refColIdx, out[inc.refColIdx], st.maxValueBytes)
+		v, rel, err := detoastSingleCol(
+			st.ctx, st.sctx.RW, st.mem, schema, inc.refColIdx, out[inc.refColIdx], st.maxValueBytes,
+		)
 		if err != nil {
-			return nil, err
+			release()
+			return nil, noop, err
 		}
+		releases = append(releases, rel)
 		out[inc.refColIdx] = v
 	}
-	return out, nil
+	return out, release, nil
 }
 
 func findReferencingChildRows(
@@ -703,14 +735,18 @@ func scanTableMatchingCol(
 
 		colVal := vals[colIdx]
 		if !colVal.IsNull() {
+			relCol := func() {}
 			if colVal.IsToast() {
-				colVal, verr = detoastSingleCol(st.ctx, st.sctx.RW, schema, colIdx, colVal, st.maxValueBytes)
+				colVal, relCol, verr = detoastSingleCol(
+					st.ctx, st.sctx.RW, st.mem, schema, colIdx, colVal, st.maxValueBytes,
+				)
 				if verr != nil {
 					err = verr
 					break
 				}
 			}
 			tri, _, cerr := valcmp.Compare3VL(colVal, targetVal, opts)
+			relCol()
 			if cerr != nil {
 				err = cerr
 				break

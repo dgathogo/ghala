@@ -60,6 +60,8 @@ type compiledIndexScan struct {
 	keySubCols    []int
 	keyPaths      [][]int
 	keyEvals      []*eval.ExprEvaluator
+	keyNeedCols   [][]bool
+	keyNeedAll    []bool
 	keyIsDynamic  []bool
 	projInts      []int
 	recProjInts   []int
@@ -138,6 +140,8 @@ func compileIndexScanNode(n *plan.PhysicalIndexScan) (*compiledIndexScan, error)
 	keySubCols := make([]int, numKeys)
 	keyPaths := make([][]int, numKeys)
 	keyEvals := make([]*eval.ExprEvaluator, numKeys)
+	keyNeedCols := make([][]bool, numKeys)
+	keyNeedAll := make([]bool, numKeys)
 	keyIsDynamic := make([]bool, numKeys)
 	for i, k := range n.Index.Keys {
 		keyColIdxs[i] = -1
@@ -148,6 +152,11 @@ func compileIndexScanNode(n *plan.PhysicalIndexScan) (*compiledIndexScan, error)
 				return nil, err
 			}
 			keyEvals[i] = ev
+			needed := make([]bool, len(n.Table.Columns))
+			needAll := false
+			collectExecReferencedCols(k.Expr, needed, &needAll)
+			keyNeedCols[i] = needed
+			keyNeedAll[i] = needAll
 			ct := ev.OutputType()
 			rt := ct.Type
 			enumID := ct.EnumID
@@ -290,6 +299,8 @@ func compileIndexScanNode(n *plan.PhysicalIndexScan) (*compiledIndexScan, error)
 		keySubCols:    keySubCols,
 		keyPaths:      keyPaths,
 		keyEvals:      keyEvals,
+		keyNeedCols:   keyNeedCols,
+		keyNeedAll:    keyNeedAll,
 		keyIsDynamic:  keyIsDynamic,
 		projInts:      projInts,
 		recProjInts:   recProjInts,
@@ -322,18 +333,20 @@ func (c *compiledIndexScan) instantiate(env *execEnv, params eval.Params) (Opera
 }
 
 type truncatedBoundCheck struct {
-	keyPos  int
-	colIdx  int
-	subCol  int
-	keyPath []int
-	keyEval *eval.ExprEvaluator
-	enumID  int
-	hasLo   bool
-	loVal   record.Value
-	loIncl  bool
-	hasHi   bool
-	hiVal   record.Value
-	hiIncl  bool
+	keyPos   int
+	colIdx   int
+	subCol   int
+	keyPath  []int
+	keyEval  *eval.ExprEvaluator
+	needCols []bool
+	needAll  bool
+	enumID   int
+	hasLo    bool
+	loVal    record.Value
+	loIncl   bool
+	hasHi    bool
+	hiVal    record.Value
+	hiIncl   bool
 }
 
 type indexRangeScratch struct {
@@ -777,12 +790,14 @@ func resolveIndexKeyRange(
 
 	makeTruncCheck := func() *truncatedBoundCheck {
 		return &truncatedBoundCheck{
-			keyPos:  m - 1,
-			colIdx:  tmpl.keyColIdxs[m-1],
-			subCol:  tmpl.keySubCols[m-1],
-			keyPath: tmpl.keyPaths[m-1],
-			keyEval: tmpl.keyEvals[m-1],
-			enumID:  tailSpec.EnumID,
+			keyPos:   m - 1,
+			colIdx:   tmpl.keyColIdxs[m-1],
+			subCol:   tmpl.keySubCols[m-1],
+			keyPath:  tmpl.keyPaths[m-1],
+			keyEval:  tmpl.keyEvals[m-1],
+			needCols: tmpl.keyNeedCols[m-1],
+			needAll:  tmpl.keyNeedAll[m-1],
+			enumID:   tailSpec.EnumID,
 		}
 	}
 

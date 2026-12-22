@@ -574,6 +574,12 @@ func backfillIndex(st *execState, cat *catalog.Catalog, tbl *catalog.TableDef, i
 
 			kBytes, hasNull, incBytes, kerr := extractIndexKeyAndInclude(st, cat, tbl, tablePRQL, idx, vals)
 			if kerr != nil {
+				if reserved > 0 && errors.Is(kerr, exec.ErrMemoryLimitExceeded) {
+					st.mem.Release(reserved)
+					reserved = 0
+					clear(entries)
+					return backfillIndexStreaming(st, cat, tbl, tablePRQL, tblBT, idx, hasTextKey)
+				}
 				return wrapIndexKeySizeErr(kerr, hasTextKey)
 			}
 			need := int64(len(kBytes) + len(incBytes) + indexBackfillEntryOverhead)

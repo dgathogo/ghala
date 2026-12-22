@@ -296,8 +296,9 @@ func TestCreateIndexBackfillModesAndRollback(t *testing.T) {
 	}
 
 	// Mode B (tight WorkMem triggers streaming fallback) on 16-frame cache.
+	// Budget fits a single 2400B TOASTed `bio` value while forcing streaming across 150 rows.
 	h.execScript(`create index idx_name_stream on users { name } include { bio }`, func(sc *stmt.StmtContext) {
-		sc.Mem = eval.NewMemoryAccount(256, nil)
+		sc.Mem = eval.NewMemoryAccount(4096, nil)
 	})
 	rows = h.query(`from users | filter name == "User_001" | select { id, bio }`)
 	if len(rows) != 1 || rows[0][0].Int64() != 1 || len(rows[0][1].Text()) != 2400 {

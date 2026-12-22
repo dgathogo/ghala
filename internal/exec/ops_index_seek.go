@@ -9,6 +9,7 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/eval"
+	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/valcmp"
 )
@@ -273,11 +274,68 @@ func compareTruncCheckValue(tc *truncatedBoundCheck, val record.Value) (bool, er
 	return true, nil
 }
 
+func collectExecReferencedCols(expr ir.Expr, needed []bool, needAll *bool) {
+	if expr == nil || *needAll {
+		return
+	}
+	switch ex := expr.(type) {
+	case *ir.Literal, *ir.BlobLit, *ir.EnumRef, *ir.Param:
+		return
+	case *ir.ColumnRef:
+		if ex.Index >= 0 && ex.Index < len(needed) {
+			needed[ex.Index] = true
+		} else {
+			*needAll = true
+		}
+	case *ir.ExcludedRef, *ir.RowRef:
+		*needAll = true
+	case *ir.Unary:
+		collectExecReferencedCols(ex.Expr, needed, needAll)
+	case *ir.IsNull:
+		collectExecReferencedCols(ex.Expr, needed, needAll)
+	case *ir.Binary:
+		collectExecReferencedCols(ex.Left, needed, needAll)
+		collectExecReferencedCols(ex.Right, needed, needAll)
+	case *ir.Call:
+		for _, a := range ex.Args {
+			collectExecReferencedCols(a.Value, needed, needAll)
+		}
+	case *ir.FString:
+		for _, p := range ex.Parts {
+			collectExecReferencedCols(p.Expr, needed, needAll)
+		}
+	case *ir.Array:
+		for _, it := range ex.Items {
+			collectExecReferencedCols(it, needed, needAll)
+		}
+	case *ir.Tuple:
+		for _, f := range ex.Fields {
+			collectExecReferencedCols(f.Value, needed, needAll)
+		}
+	case *ir.Range:
+		collectExecReferencedCols(ex.Start, needed, needAll)
+		collectExecReferencedCols(ex.End, needed, needAll)
+	case *ir.Case:
+		for _, br := range ex.Branches {
+			collectExecReferencedCols(br.Condition, needed, needAll)
+			collectExecReferencedCols(br.Value, needed, needAll)
+		}
+	default:
+		*needAll = true
+	}
+}
+
 func (o *indexScanOp) matchesTruncCheck(ctx context.Context, rowBytes []byte) (bool, error) {
 	tc := o.keyRange.truncCheck
 	if tc == nil {
 		return true, nil
 	}
+	var reservedToast int64
+	defer func() {
+		if o.mem != nil && reservedToast > 0 {
+			o.mem.Release(reservedToast)
+		}
+	}()
 	if tc.keyEval != nil {
 		rowVals, err := record.DecodeRow(rowBytes, o.tmpl.recSchema, o.truncRowBuf[:0])
 		if err != nil {
@@ -287,9 +345,13 @@ func (o *indexScanOp) matchesTruncCheck(ctx context.Context, rowBytes []byte) (b
 			if !rowVals[i].IsToast() {
 				continue
 			}
-			resolved, err := record.DetoastValue(
+			if !tc.needAll && (i >= len(tc.needCols) || !tc.needCols[i]) {
+				continue
+			}
+			resolved, res, err := detoastValueBudgeted(
 				ctx,
 				&o.reader,
+				o.mem,
 				o.tmpl.recSchema.Column(i),
 				rowVals[i],
 				o.env.maxValueBytes,
@@ -297,6 +359,7 @@ func (o *indexScanOp) matchesTruncCheck(ctx context.Context, rowBytes []byte) (b
 			if err != nil {
 				return false, err
 			}
+			reservedToast += res
 			rowVals[i] = resolved
 		}
 		o.truncRowBuf = rowVals
@@ -323,10 +386,12 @@ func (o *indexScanOp) matchesTruncCheck(ctx context.Context, rowBytes []byte) (b
 		return false, err
 	}
 	if val.IsToast() {
-		val, err = record.DetoastValue(ctx, &o.reader, colSpec, val, o.env.maxValueBytes)
+		var res int64
+		val, res, err = detoastValueBudgeted(ctx, &o.reader, o.mem, colSpec, val, o.env.maxValueBytes)
 		if err != nil {
 			return false, err
 		}
+		reservedToast += res
 	}
 	for _, idx := range tc.keyPath {
 		if val.IsNull() {

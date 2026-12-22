@@ -132,12 +132,13 @@ func executeUpdateWithPlan(
 
 		var evalVals []record.Value
 		var evalSchema []ir.Column
+		releaseEvalVals := func() {}
 		if tgt.pipelineRow != nil {
 			evalVals = tgt.pipelineRow
 			evalSchema = s.Pipeline.Columns
 		} else {
-			evalVals, err = detoastSliceIfReferenced(
-				st.ctx, st.sctx.RW, tbl.RecordSchema(), oldRawVals, assignExprs, st.maxValueBytes,
+			evalVals, releaseEvalVals, err = detoastSliceIfReferenced(
+				st.ctx, st.sctx.RW, st.mem, tbl.RecordSchema(), oldRawVals, assignExprs, st.maxValueBytes,
 			)
 			if err != nil {
 				return nil, ExecResult{}, err
@@ -154,6 +155,14 @@ func executeUpdateWithPlan(
 			Mem:    st.mem,
 		}
 		newVals := slices.Clone(oldRawVals)
+		var assignReleases []func()
+		releaseRowMem := func() {
+			for _, fn := range assignReleases {
+				fn()
+			}
+			assignReleases = nil
+			releaseEvalVals()
+		}
 		for i, a := range s.Assignments {
 			if cu != nil && i < len(cu.assignTargets) {
 				tgtMap := cu.assignTargets[i]
@@ -161,23 +170,33 @@ func executeUpdateWithPlan(
 				if i < len(cu.assignEvals) {
 					preEval = cu.assignEvals[i]
 				}
-				if err := applyResolvedAssignmentToRow(
+				rel, err := applyResolvedAssignmentToRow(
 					st, cat, tbl, newVals, tgtMap.colIdx, tgtMap.fieldPath, a.Value, preEval, nil, ectx,
-				); err != nil {
+				)
+				if err != nil {
+					releaseRowMem()
 					return nil, ExecResult{}, err
 				}
-			} else if err := applyAssignmentToRow(
-				st, cat, tbl, newVals, a.Segments, a.Name, a.Value, nil, ectx,
-			); err != nil {
-				return nil, ExecResult{}, err
+				assignReleases = append(assignReleases, rel)
+			} else {
+				rel, err := applyAssignmentToRow(
+					st, cat, tbl, newVals, a.Segments, a.Name, a.Value, nil, ectx,
+				)
+				if err != nil {
+					releaseRowMem()
+					return nil, ExecResult{}, err
+				}
+				assignReleases = append(assignReleases, rel)
 			}
 		}
 
-		if _, err := applyRowUpdate(
+		_, updErr := applyRowUpdate(
 			st, cat, tbl, tablePRQL, tblBT, tgt.rowKey, oldRowBytes, oldRawVals, newVals,
 			affectedIndexes, s.Returning, s.Pipeline.Columns, origins, tgt.pipelineRow, retBuilder, false, &res,
-		); err != nil {
-			return nil, ExecResult{}, err
+		)
+		releaseRowMem()
+		if updErr != nil {
+			return nil, ExecResult{}, updErr
 		}
 		tbl, _ = st.sctx.WCat.Current().Table(tbl.Name)
 	}
@@ -380,11 +399,13 @@ func applyRowUpdate(
 
 	res.RowsAffected++
 	if retBuilder != nil {
-		retRow, err := buildReturningRow(st, tbl, newVals, returningAssigns, pipeCols, origins, pipelineRow)
+		retRow, relRet, err := buildReturningRow(st, tbl, newVals, returningAssigns, pipeCols, origins, pipelineRow)
 		if err != nil {
 			return 0, err
 		}
-		if err := retBuilder.addRow(retRow); err != nil {
+		err = retBuilder.addRow(retRow)
+		relRet()
+		if err != nil {
 			return 0, err
 		}
 	}
@@ -528,19 +549,22 @@ func deleteOneTableRow(
 	}
 
 	if retBuilder != nil {
-		retRow, err := buildReturningRow(st, tbl, oldRawVals, returningAssigns, pipeCols, origins, pipelineRow)
+		retRow, relRet, err := buildReturningRow(st, tbl, oldRawVals, returningAssigns, pipeCols, origins, pipelineRow)
 		if err != nil {
 			return false, err
 		}
-		if err := retBuilder.addRow(retRow); err != nil {
+		err = retBuilder.addRow(retRow)
+		relRet()
+		if err != nil {
 			return false, err
 		}
 	}
 
-	refVals, err := detoastIncomingRefCols(st, cat, tbl, oldRawVals)
+	refVals, relRefVals, err := detoastIncomingRefCols(st, cat, tbl, oldRawVals)
 	if err != nil {
 		return false, err
 	}
+	defer relRefVals()
 
 	needFTSDelete := st.ftsActive(tbl)
 
@@ -827,31 +851,41 @@ func buildReturningRow(
 	pipeCols []ir.Column,
 	origins []targetColOrigin,
 	pipelineRow []record.Value,
-) ([]record.Value, error) {
+) ([]record.Value, func(), error) {
+	noop := func() {}
 	if pipelineRow != nil {
 		merged := slices.Clone(pipelineRow)
+		var releases []func()
+		release := func() {
+			for _, fn := range releases {
+				fn()
+			}
+			releases = nil
+		}
 		for i := range pipeCols {
 			if i >= len(merged) {
 				break
 			}
 			if i < len(origins) && origins[i].isTarget && origins[i].tableColIdx < len(tableVals) {
 				colIdx := origins[i].tableColIdx
-				v, err := detoastSingleCol(
-					st.ctx, st.sctx.RW, tbl.RecordSchema(), colIdx, tableVals[colIdx], st.maxValueBytes,
+				v, rel, err := detoastSingleCol(
+					st.ctx, st.sctx.RW, st.mem, tbl.RecordSchema(), colIdx, tableVals[colIdx], st.maxValueBytes,
 				)
 				if err != nil {
-					return nil, err
+					release()
+					return nil, noop, err
 				}
+				releases = append(releases, rel)
 				merged[i] = v
 			}
 		}
-		return merged, nil
+		return merged, release, nil
 	}
 	exprs := make([]ir.Expr, len(assigns))
 	for i, a := range assigns {
 		exprs[i] = a.Value
 	}
 	return detoastSliceIfReferenced(
-		st.ctx, st.sctx.RW, tbl.RecordSchema(), tableVals, exprs, st.maxValueBytes,
+		st.ctx, st.sctx.RW, st.mem, tbl.RecordSchema(), tableVals, exprs, st.maxValueBytes,
 	)
 }
