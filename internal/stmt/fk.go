@@ -10,12 +10,16 @@ import (
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/valcmp"
 )
 
-const fkSpoolRowBytes = 16
+const (
+	fkSpoolRowBytes     = 16
+	fkVisitedEntryBytes = 64
+)
 
 type incomingFK struct {
 	childTbl    *catalog.TableDef
@@ -24,23 +28,57 @@ type incomingFK struct {
 	refColIdx   int
 }
 
+func tableHasIncomingCascade(incoming []incomingFK) bool {
+	for i := range incoming {
+		if strings.EqualFold(incoming[i].fk.OnDelete, "cascade") {
+			return true
+		}
+	}
+	return false
+}
+
 type cascadeKey struct {
 	table  string
 	rowKey int64
 }
 
 type cascadeDeleteState struct {
-	visited map[cascadeKey]struct{}
+	visited  map[cascadeKey]struct{}
+	mem      *eval.MemoryAccount
+	reserved int64
 }
 
-func newCascadeDeleteState() *cascadeDeleteState {
+func newCascadeDeleteState(mem *eval.MemoryAccount) *cascadeDeleteState {
 	return &cascadeDeleteState{
-		visited: make(map[cascadeKey]struct{}),
+		mem: mem,
 	}
 }
 
-func (s *cascadeDeleteState) markVisited(table string, rowKey int64) {
-	s.visited[cascadeKey{table: strings.ToLower(table), rowKey: rowKey}] = struct{}{}
+func (s *cascadeDeleteState) release() {
+	if s.reserved > 0 && s.mem != nil {
+		s.mem.Release(s.reserved)
+		s.reserved = 0
+	}
+	s.visited = nil
+}
+
+func (s *cascadeDeleteState) markVisited(table string, rowKey int64) error {
+	k := cascadeKey{table: strings.ToLower(table), rowKey: rowKey}
+	if _, exists := s.visited[k]; exists {
+		return nil
+	}
+	entryBytes := fkVisitedEntryBytes + int64(len(k.table))
+	if s.mem != nil {
+		if err := s.mem.Reserve(entryBytes); err != nil {
+			return err
+		}
+		s.reserved += entryBytes
+	}
+	if s.visited == nil {
+		s.visited = make(map[cascadeKey]struct{})
+	}
+	s.visited[k] = struct{}{}
+	return nil
 }
 
 func (s *cascadeDeleteState) isVisited(table string, rowKey int64) bool {
@@ -590,9 +628,12 @@ func lookupIndexMatchingRows(
 		}
 	}
 
+	var keyScratch []byte
 	ok, err := cur.Seek(st.ctx, kBytes)
 	for err == nil && ok {
-		if !indexKeyMatchesLeading(cur.Key(), kBytes, exact) {
+		curKey := cur.KeyInto(keyScratch[:0])
+		keyScratch = retainScratch(keyScratch, curKey)
+		if !indexKeyMatchesLeading(curKey, kBytes, exact) {
 			break
 		}
 		if onlyCheckExists {
@@ -643,14 +684,16 @@ func scanTableMatchingCol(
 		}
 	}
 
+	var rowScratch []byte
 	ok, err := cur.First(st.ctx)
 	for err == nil && ok {
 		rk := cur.Key()
-		rowBytes, verr := cur.Value(st.ctx)
+		rowBytes, verr := cur.ValueInto(st.ctx, rowScratch[:0])
 		if verr != nil {
 			err = verr
 			break
 		}
+		rowScratch = retainScratch(rowScratch, rowBytes)
 		vals, derr := record.DecodeRow(rowBytes, schema, valsBuf[:0])
 		if derr != nil {
 			err = derr

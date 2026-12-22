@@ -311,32 +311,58 @@ func applyRowUpdate(
 	}
 
 	if st.ftsActive(tbl) {
-		oldFull, err := st.detoastForFTS(tbl, oldRawVals)
-		if err != nil {
-			return 0, err
-		}
-		newFull, err := st.detoastForFTS(tbl, newVals)
-		if err != nil {
-			return 0, err
-		}
-		if err := freeReplacedToastPointers(
-			st.ctx,
-			st.sctx.RW,
-			tbl.RecordSchema(),
-			oldRowBytes,
-			newRowBytes,
-		); err != nil {
-			return 0, err
-		}
 		if newRowKey != oldRowKey {
+			newFull, releaseNew, err := st.detoastForFTS(tbl, newVals)
+			if err != nil {
+				return 0, err
+			}
+			defer releaseNew()
+			if err := freeReplacedToastPointers(
+				st.ctx,
+				st.sctx.RW,
+				tbl.RecordSchema(),
+				oldRowBytes,
+				newRowBytes,
+			); err != nil {
+				return 0, err
+			}
 			if err := st.ftsOnDelete(tbl, oldRowKey); err != nil {
 				return 0, err
 			}
 			if err := st.ftsOnInsert(tbl, newRowKey, newFull); err != nil {
 				return 0, err
 			}
-		} else {
+		} else if ftsIndexedColsChanged(tbl, oldRawVals, newVals) {
+			oldFull, releaseOld, err := st.detoastForFTS(tbl, oldRawVals)
+			if err != nil {
+				return 0, err
+			}
+			defer releaseOld()
+			newFull, releaseNew, err := st.detoastForFTS(tbl, newVals)
+			if err != nil {
+				return 0, err
+			}
+			defer releaseNew()
+			if err := freeReplacedToastPointers(
+				st.ctx,
+				st.sctx.RW,
+				tbl.RecordSchema(),
+				oldRowBytes,
+				newRowBytes,
+			); err != nil {
+				return 0, err
+			}
 			if err := st.ftsOnUpdate(tbl, newRowKey, oldFull, newFull); err != nil {
+				return 0, err
+			}
+		} else {
+			if err := freeReplacedToastPointers(
+				st.ctx,
+				st.sctx.RW,
+				tbl.RecordSchema(),
+				oldRowBytes,
+				newRowBytes,
+			); err != nil {
 				return 0, err
 			}
 		}
@@ -439,7 +465,8 @@ func executeDeleteWithPlan(
 	}
 
 	tblBT := btree.Table{Root: tbl.RootPageID, MaxValueBytes: st.maxValueBytes}
-	fkState := newCascadeDeleteState()
+	fkState := newCascadeDeleteState(st.mem)
+	defer fkState.release()
 	var res ExecResult
 	for _, tgt := range targets {
 		deleted, err := deleteOneTableRow(
@@ -485,7 +512,11 @@ func deleteOneTableRow(
 		return false, err
 	}
 	st.rowScratch = retainScratch(st.rowScratch, oldRowBytes)
-	fkState.markVisited(tbl.Name, rowKey)
+	if depth > 0 || tableHasIncomingCascade(st.getIncomingFKs(cat, tbl)) {
+		if err := fkState.markVisited(tbl.Name, rowKey); err != nil {
+			return false, err
+		}
+	}
 
 	oldRawVals, err := record.DecodeRow(oldRowBytes, tbl.RecordSchema(), nil)
 	if err != nil {

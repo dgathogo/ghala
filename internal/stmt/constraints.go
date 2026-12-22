@@ -14,8 +14,10 @@ import (
 )
 
 type compiledCheck struct {
-	name string
-	eval *eval.ExprEvaluator
+	name       string
+	eval       *eval.ExprEvaluator
+	neededCols []bool
+	needAll    bool
 }
 
 type compiledTableChecks struct {
@@ -175,7 +177,17 @@ func compileTableChecks(cat *catalog.Catalog, tbl *catalog.TableDef) (compiledTa
 				err,
 			)
 		}
-		collectReferencedCols(pred, out.neededCols, &out.needAll)
+		ccNeeded := make([]bool, len(tbl.Columns))
+		var ccNeedAll bool
+		collectReferencedCols(pred, ccNeeded, &ccNeedAll)
+		if ccNeedAll {
+			out.needAll = true
+		}
+		for i, needed := range ccNeeded {
+			if needed {
+				out.neededCols[i] = true
+			}
+		}
 		ev, err := eval.NewExprEvaluator(pred, nil, tablePRQL)
 		if err != nil {
 			return compiledTableChecks{}, fmt.Errorf(
@@ -187,8 +199,10 @@ func compileTableChecks(cat *catalog.Catalog, tbl *catalog.TableDef) (compiledTa
 			)
 		}
 		out.checks = append(out.checks, compiledCheck{
-			name: rc.name,
-			eval: ev,
+			name:       rc.name,
+			eval:       ev,
+			neededCols: ccNeeded,
+			needAll:    ccNeedAll,
 		})
 	}
 	return out, nil

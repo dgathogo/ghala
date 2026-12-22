@@ -5,12 +5,14 @@ import (
 	"io"
 	"testing"
 	"unicode/utf8"
+
+	"ghala.dev/internal/record"
 )
 
 // Fuzz target for CSV streaming and type inference:
 //   - csvInferAndStream returns typed columns and rows or an error — never panics — on arbitrary bytes.
-//   - On success every row has exactly one value per column, and each non-nil
-//     value's Go type matches its column's inferred csvKind.
+//   - On success every row has exactly one value per column, and each non-null
+//     value's record.Type matches its column's inferred csvKind.
 func FuzzInferAndStream(f *testing.F) {
 	f.Add([]byte("a,b\n1,2\n"), uint8(','), false)
 	f.Add([]byte("1,2,3\n4,5,6\n"), uint8(','), true)
@@ -37,30 +39,30 @@ func FuzzInferAndStream(f *testing.F) {
 				cols = append([]csvColumn(nil), c...)
 				return nil
 			},
-			func(row []any) error {
+			func(row []record.Value) error {
 				if len(row) != len(cols) {
 					t.Fatalf("row %d has %d values for %d columns", ri, len(row), len(cols))
 				}
 				for ci, v := range row {
-					if v == nil {
+					if v.IsNull() {
 						continue
 					}
 					switch cols[ci].Kind {
 					case csvKindInt:
-						if _, ok := v.(int64); !ok {
-							t.Fatalf("row %d col %d: %T for csvKindInt", ri, ci, v)
+						if v.Type() != record.TypeInt {
+							t.Fatalf("row %d col %d: %s for csvKindInt", ri, ci, v.Type())
 						}
 					case csvKindFloat:
-						if _, ok := v.(float64); !ok {
-							t.Fatalf("row %d col %d: %T for csvKindFloat", ri, ci, v)
+						if v.Type() != record.TypeFloat {
+							t.Fatalf("row %d col %d: %s for csvKindFloat", ri, ci, v.Type())
 						}
 					case csvKindBool:
-						if _, ok := v.(bool); !ok {
-							t.Fatalf("row %d col %d: %T for csvKindBool", ri, ci, v)
+						if v.Type() != record.TypeBool {
+							t.Fatalf("row %d col %d: %s for csvKindBool", ri, ci, v.Type())
 						}
 					case csvKindText:
-						if _, ok := v.(string); !ok {
-							t.Fatalf("row %d col %d: %T for csvKindText", ri, ci, v)
+						if v.Type() != record.TypeText {
+							t.Fatalf("row %d col %d: %s for csvKindText", ri, ci, v.Type())
 						}
 					}
 				}

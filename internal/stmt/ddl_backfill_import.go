@@ -15,6 +15,7 @@ import (
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
+	"ghala.dev/internal/prql"
 	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/vfs"
@@ -251,10 +252,38 @@ func validateAddColumnChecks(
 	if err != nil {
 		return err
 	}
-	refsOtherCols := compiled.needAll
+	neededCols := compiled.neededCols
+	needAll := compiled.needAll
+	if newCol.CheckName != "" {
+		var matchedNeeded []bool
+		matchedNeedAll := false
+		matched := false
+		for i := range compiled.checks {
+			if !strings.EqualFold(compiled.checks[i].name, newCol.CheckName) {
+				continue
+			}
+			matched = true
+			if compiled.checks[i].needAll {
+				matchedNeedAll = true
+			}
+			if matchedNeeded == nil && len(compiled.checks[i].neededCols) > 0 {
+				matchedNeeded = make([]bool, len(compiled.checks[i].neededCols))
+			}
+			for j, needed := range compiled.checks[i].neededCols {
+				if needed {
+					matchedNeeded[j] = true
+				}
+			}
+		}
+		if matched {
+			neededCols = matchedNeeded
+			needAll = matchedNeedAll
+		}
+	}
+	refsOtherCols := needAll
 	if !refsOtherCols {
 		for i := range newColIdx {
-			if i < len(compiled.neededCols) && compiled.neededCols[i] {
+			if i < len(neededCols) && neededCols[i] {
 				refsOtherCols = true
 				break
 			}
@@ -749,8 +778,6 @@ func importTableDDL(st *execState, s *ir.ImportTableStmt) error {
 	var (
 		tbl        *catalog.TableDef
 		recSchema  *record.Schema
-		csvCols    []csvColumn
-		plainVals  []record.Value
 		encScratch []byte
 		tb         *btree.TableBulkLoader
 		rowKey     int64
@@ -762,8 +789,10 @@ func importTableDDL(st *execState, s *ir.ImportTableStmt) error {
 	}()
 
 	opts := csvOptions{
-		Separator: s.Source.Separator,
-		NoHeader:  s.Source.NoHeader,
+		Separator:     s.Source.Separator,
+		NoHeader:      s.Source.NoHeader,
+		MaxColumns:    prql.MaxColumns,
+		MaxValueBytes: st.maxValueBytes,
 	}
 	err := csvInferAndStream(
 		st.ctx,
@@ -792,11 +821,9 @@ func importTableDDL(st *execState, s *ir.ImportTableStmt) error {
 			}
 			tbl = created
 			recSchema = created.RecordSchema()
-			csvCols = cols
-			plainVals = make([]record.Value, len(cols))
 			return nil
 		},
-		func(row []any) error {
+		func(row []record.Value) error {
 			if tb == nil {
 				var lerr error
 				tb, lerr = btree.NewTableBulkLoader(st.ctx, st.sctx.RW, btree.BulkLoadOptions{
@@ -807,18 +834,11 @@ func importTableDDL(st *execState, s *ir.ImportTableStmt) error {
 					return lerr
 				}
 			}
-			for i := range csvCols {
-				v, verr := csvAnyToRecordValue(row[i], st.maxValueBytes)
-				if verr != nil {
-					return verr
-				}
-				plainVals[i] = v
-			}
 			rowBytes, _, eerr := record.EncodeRowWithTOASTLimitTo(
 				st.ctx,
 				st.sctx.RW,
 				recSchema,
-				plainVals,
+				row,
 				record.DefaultInlineTargetBytes,
 				st.maxValueBytes,
 				encScratch[:0],
@@ -858,29 +878,5 @@ func csvKindToPRQLType(k csvKind) ir.Type {
 		return ir.TypeBool
 	default:
 		return ir.TypeText
-	}
-}
-
-func csvAnyToRecordValue(v any, maxValueBytes uint32) (record.Value, error) {
-	if v == nil {
-		return record.NullValue(), nil
-	}
-	switch x := v.(type) {
-	case int64:
-		return record.IntValue(x), nil
-	case float64:
-		return record.FloatValue(x), nil
-	case bool:
-		return record.BoolValue(x), nil
-	case string:
-		if !utf8.ValidString(x) {
-			return record.Value{}, record.ErrInvalidUTF8
-		}
-		if uint64(len(x)) > uint64(maxValueBytes) {
-			return record.Value{}, record.ErrValueTooLarge
-		}
-		return record.TextValue(x), nil
-	default:
-		return record.Value{}, fmt.Errorf("%w: unexpected csv value type %T", ErrInvalidArgument, v)
 	}
 }

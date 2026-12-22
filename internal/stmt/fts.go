@@ -207,12 +207,47 @@ func (st *execState) ensureFTSBuffer() *ftsStmtBuffer {
 	return st.fts
 }
 
+func ftsScalarValuesEqual(ov, nv record.Value) bool {
+	oEmpty := ov.IsNull() || (ov.Type() == record.TypeText && ov.Text() == "")
+	nEmpty := nv.IsNull() || (nv.Type() == record.TypeText && nv.Text() == "")
+	if oEmpty && nEmpty {
+		return true
+	}
+	if ov.IsNull() || nv.IsNull() || ov.Type() != record.TypeText || nv.Type() != record.TypeText {
+		return false
+	}
+	return ov.Text() == nv.Text()
+}
+
+func ftsIndexedColsChanged(tbl *catalog.TableDef, oldRawVals, newVals []record.Value) bool {
+	for i := range tbl.TextIndexes {
+		for _, colName := range tbl.TextIndexes[i].Columns {
+			_, idx, ok := tbl.Column(colName)
+			if !ok || idx < 0 || idx >= len(oldRawVals) || idx >= len(newVals) {
+				return true
+			}
+			ov, nv := oldRawVals[idx], newVals[idx]
+			if ov.IsToast() || nv.IsToast() {
+				if !ov.IsToast() || !nv.IsToast() || ov.Toast() != nv.Toast() {
+					return true
+				}
+				continue
+			}
+			if !ftsScalarValuesEqual(ov, nv) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (st *execState) detoastForFTS(
 	tbl *catalog.TableDef,
 	rawVals []record.Value,
-) ([]record.Value, error) {
+) ([]record.Value, func(), error) {
+	noop := func() {}
 	if tbl == nil || len(tbl.TextIndexes) == 0 {
-		return rawVals, nil
+		return rawVals, noop, nil
 	}
 	needed := make([]bool, len(rawVals))
 	anyToast := false
@@ -226,21 +261,42 @@ func (st *execState) detoastForFTS(
 		}
 	}
 	if !anyToast {
-		return rawVals, nil
+		return rawVals, noop, nil
 	}
 	schema := tbl.RecordSchema()
 	out := slices.Clone(rawVals)
+	var reserved int64
+	release := func() {
+		if reserved > 0 && st.mem != nil {
+			st.mem.Release(reserved)
+			reserved = 0
+		}
+	}
 	for idx, need := range needed {
 		if !need {
 			continue
 		}
+		ptr := out[idx].Toast()
+		if uint64(ptr.TotalByteLen) > uint64(st.maxValueBytes) {
+			release()
+			return nil, noop, record.ErrValueTooLarge
+		}
+		est := int64(ptr.TotalByteLen)
+		if st.mem != nil && est > 0 {
+			if err := st.mem.Reserve(est); err != nil {
+				release()
+				return nil, noop, err
+			}
+			reserved += est
+		}
 		resolved, err := record.DetoastValue(st.ctx, st.sctx.RW, schema.Column(idx), out[idx], st.maxValueBytes)
 		if err != nil {
-			return nil, err
+			release()
+			return nil, noop, err
 		}
 		out[idx] = resolved
 	}
-	return out, nil
+	return out, release, nil
 }
 
 func extractFTSFields(tbl *catalog.TableDef, tidx *catalog.TextIndexDef, vals []record.Value) ([]string, error) {
@@ -286,6 +342,41 @@ func (st *execState) ftsOnInsert(tbl *catalog.TableDef, rowKey int64, fullVals [
 	return nil
 }
 
+func ftsIndexFieldsEqual(
+	tbl *catalog.TableDef,
+	tidx *catalog.TextIndexDef,
+	oldFull, newFull []record.Value,
+) (bool, error) {
+	equal := true
+	for _, colName := range tidx.Columns {
+		_, idx, ok := tbl.Column(colName)
+		if !ok || idx < 0 || idx >= len(oldFull) || idx >= len(newFull) {
+			return false, fmt.Errorf("%w: text index %q column %q missing", ErrInvalidArgument, tidx.Name, colName)
+		}
+		ov, nv := oldFull[idx], newFull[idx]
+		if !ov.IsNull() && ov.Type() != record.TypeText {
+			return false, fmt.Errorf(
+				"%w: text index %q column %q has non-text value",
+				ErrInvalidArgument,
+				tidx.Name,
+				colName,
+			)
+		}
+		if !nv.IsNull() && nv.Type() != record.TypeText {
+			return false, fmt.Errorf(
+				"%w: text index %q column %q has non-text value",
+				ErrInvalidArgument,
+				tidx.Name,
+				colName,
+			)
+		}
+		if !ftsScalarValuesEqual(ov, nv) {
+			equal = false
+		}
+	}
+	return equal, nil
+}
+
 func (st *execState) ftsOnUpdate(
 	tbl *catalog.TableDef,
 	rowKey int64,
@@ -297,16 +388,16 @@ func (st *execState) ftsOnUpdate(
 	buf := st.ensureFTSBuffer()
 	for i := range tbl.TextIndexes {
 		tidx := &tbl.TextIndexes[i]
-		oldFields, err := extractFTSFields(tbl, tidx, oldFull)
+		eq, err := ftsIndexFieldsEqual(tbl, tidx, oldFull, newFull)
 		if err != nil {
 			return err
+		}
+		if eq {
+			continue
 		}
 		newFields, err := extractFTSFields(tbl, tidx, newFull)
 		if err != nil {
 			return err
-		}
-		if slices.Equal(oldFields, newFields) {
-			continue
 		}
 		if err := buf.upsertDoc(tidx.RootPageID, rowKey, newFields); err != nil {
 			return err
@@ -500,12 +591,50 @@ func backfillTextIndex(
 			}
 			valsBuf = vals
 
+			estBytes := ftsDocMemOverhead
+			for _, colIdx := range colIdxs {
+				v := vals[colIdx]
+				var add int64
+				if v.IsToast() {
+					ptr := v.Toast()
+					if uint64(ptr.TotalByteLen) > uint64(st.maxValueBytes) {
+						_ = cur.Close()
+						return record.ErrValueTooLarge
+					}
+					add = int64(ptr.TotalByteLen)
+				} else if !v.IsNull() && v.Type() == record.TypeText {
+					add = int64(len(v.Text()))
+				}
+				if add > math.MaxInt64-estBytes {
+					_ = cur.Close()
+					return record.ErrValueTooLarge
+				}
+				estBytes += add
+			}
+			if len(batchDocs) > 0 && (len(batchDocs) >= ftsBackfillBatchCap || batchBytes+estBytes > softBatchLimit) {
+				nextKey = rk
+				seekFromNext = true
+				pausedMidScan = true
+				break
+			}
+			if err := st.mem.Reserve(estBytes); err != nil {
+				if len(batchDocs) > 0 {
+					nextKey = rk
+					seekFromNext = true
+					pausedMidScan = true
+					break
+				}
+				_ = cur.Close()
+				return err
+			}
+
 			fields := make([]string, len(colIdxs))
 			for fi, colIdx := range colIdxs {
 				v := vals[colIdx]
 				if v.IsToast() {
 					v, err = record.DetoastValue(st.ctx, st.sctx.RW, schema.Column(colIdx), v, st.maxValueBytes)
 					if err != nil {
+						st.mem.Release(estBytes)
 						_ = cur.Close()
 						return err
 					}
@@ -516,21 +645,20 @@ func backfillTextIndex(
 			}
 
 			docBytes := measureDocBytes(fields)
-			if len(batchDocs) > 0 && (len(batchDocs) >= ftsBackfillBatchCap || batchBytes+docBytes > softBatchLimit) {
-				nextKey = rk
-				seekFromNext = true
-				pausedMidScan = true
-				break
-			}
-			if err := st.mem.Reserve(docBytes); err != nil {
-				if len(batchDocs) > 0 {
-					nextKey = rk
-					seekFromNext = true
-					pausedMidScan = true
-					break
+			if docBytes > estBytes {
+				if err := st.mem.Reserve(docBytes - estBytes); err != nil {
+					st.mem.Release(estBytes)
+					if len(batchDocs) > 0 {
+						nextKey = rk
+						seekFromNext = true
+						pausedMidScan = true
+						break
+					}
+					_ = cur.Close()
+					return err
 				}
-				_ = cur.Close()
-				return err
+			} else if docBytes < estBytes {
+				st.mem.Release(estBytes - docBytes)
 			}
 			batchBytes += docBytes
 			batchDocs = append(batchDocs, ftsindex.Document{

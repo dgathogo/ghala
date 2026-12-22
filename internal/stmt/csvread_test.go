@@ -7,7 +7,30 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"ghala.dev/internal/record"
 )
+
+func recordRowToAny(row []record.Value) []any {
+	out := make([]any, len(row))
+	for i, v := range row {
+		if v.IsNull() {
+			out[i] = nil
+			continue
+		}
+		switch v.Type() {
+		case record.TypeInt:
+			out[i] = v.Int64()
+		case record.TypeFloat:
+			out[i] = v.Float64()
+		case record.TypeBool:
+			out[i] = v.Bool()
+		default:
+			out[i] = v.Text()
+		}
+	}
+	return out
+}
 
 func TestInferColumns_AllNullIsText(t *testing.T) {
 	cols, err := csvInferColumns(t.Context(), strings.NewReader("a,b\n,\n,\n"), csvOptions{})
@@ -37,10 +60,8 @@ func TestInferAndStream_BasicAndOptions(t *testing.T) {
 			gotCols = append([]csvColumn(nil), cols...)
 			return nil
 		},
-		func(row []any) error {
-			cp := make([]any, len(row))
-			copy(cp, row)
-			gotRows = append(gotRows, cp)
+		func(row []record.Value) error {
+			gotRows = append(gotRows, recordRowToAny(row))
 			return nil
 		},
 	)
@@ -83,10 +104,8 @@ func TestInferAndStream_NoHeaderAndHeaderOnlyAndEmpty(t *testing.T) {
 			cols = append([]csvColumn(nil), c...)
 			return nil
 		},
-		func(row []any) error {
-			cp := make([]any, len(row))
-			copy(cp, row)
-			rows = append(rows, cp)
+		func(row []record.Value) error {
+			rows = append(rows, recordRowToAny(row))
 			return nil
 		},
 	)
@@ -111,8 +130,8 @@ func TestInferAndStream_NoHeaderAndHeaderOnlyAndEmpty(t *testing.T) {
 			cols = append([]csvColumn(nil), c...)
 			return nil
 		},
-		func(row []any) error {
-			rows = append(rows, row)
+		func(row []record.Value) error {
+			rows = append(rows, recordRowToAny(row))
 			return nil
 		},
 	)
@@ -132,7 +151,7 @@ func TestInferAndStream_NoHeaderAndHeaderOnlyAndEmpty(t *testing.T) {
 		},
 		csvOptions{},
 		nil,
-		func([]any) error { return nil },
+		func([]record.Value) error { return nil },
 	); err == nil {
 		t.Fatal("expected error for empty CSV")
 	}
@@ -151,7 +170,7 @@ func TestInferAndStream_ErrorsCancelAndYieldStop(t *testing.T) {
 			onColsCalled = true
 			return nil
 		},
-		func([]any) error { return nil },
+		func([]record.Value) error { return nil },
 	)
 	if err == nil || onColsCalled {
 		t.Fatalf("ragged CSV err=%v onColsCalled=%v", err, onColsCalled)
@@ -167,7 +186,7 @@ func TestInferAndStream_ErrorsCancelAndYieldStop(t *testing.T) {
 		},
 		csvOptions{},
 		nil,
-		func([]any) error {
+		func([]record.Value) error {
 			seen++
 			if seen == 2 {
 				return stopErr
@@ -189,7 +208,7 @@ func TestInferAndStream_ErrorsCancelAndYieldStop(t *testing.T) {
 		},
 		csvOptions{},
 		nil,
-		func([]any) error { return nil },
+		func([]record.Value) error { return nil },
 	); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled err=%v, want context.Canceled", err)
 	}
@@ -218,8 +237,8 @@ func TestInferColumnsAndStreamRows_LargeStreamO1Memory(t *testing.T) {
 	}
 
 	count := 0
-	err = csvStreamRows(t.Context(), strings.NewReader(payload), cols, csvOptions{}, func(row []any) error {
-		if row[0] != int64(1) {
+	err = csvStreamRows(t.Context(), strings.NewReader(payload), cols, csvOptions{}, func(row []record.Value) error {
+		if row[0].Type() != record.TypeInt || row[0].Int64() != int64(1) {
 			return errors.New("unexpected int value")
 		}
 		count++

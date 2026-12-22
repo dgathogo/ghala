@@ -169,15 +169,6 @@ func buildLiteralMappings(tbl *catalog.TableDef, cols []string, colSegs [][]stri
 }
 
 func buildSourceMappings(tbl *catalog.TableDef, cols []string, colSegs [][]string) ([]insertTargetMapping, error) {
-	if len(cols) > len(tbl.Columns) {
-		return nil, fmt.Errorf(
-			"%w: pipeline outputs %d columns, table %q has %d",
-			record.ErrSchemaMismatch,
-			len(cols),
-			tbl.Name,
-			len(tbl.Columns),
-		)
-	}
 	byName := make([]insertTargetMapping, len(cols))
 	used := make(map[string]bool, len(cols))
 	allMatchByName := true
@@ -195,7 +186,7 @@ func buildSourceMappings(tbl *catalog.TableDef, cols []string, colSegs [][]strin
 			allMatchByName = false
 			break
 		}
-		key := fmt.Sprintf("%d:%s", colIdx, strings.Join(path, "."))
+		key := fmt.Sprintf("%d:%s", colIdx, strings.ToLower(strings.Join(path, "\x00")))
 		if used[key] {
 			allMatchByName = false
 			break
@@ -205,6 +196,15 @@ func buildSourceMappings(tbl *catalog.TableDef, cols []string, colSegs [][]strin
 	}
 	if allMatchByName {
 		return byName, nil
+	}
+	if len(cols) > len(tbl.Columns) {
+		return nil, fmt.Errorf(
+			"%w: pipeline outputs %d columns, table %q has %d",
+			record.ErrSchemaMismatch,
+			len(cols),
+			tbl.Name,
+			len(tbl.Columns),
+		)
 	}
 	positional := make([]insertTargetMapping, len(cols))
 	for i := range cols {
@@ -638,7 +638,17 @@ func handleInsertConflictWithPlan(
 		if err != nil {
 			return false, err
 		}
-		if fv.IsNull() || fv.Type() != record.TypeBool || !fv.Bool() {
+		if fv.IsNull() {
+			return true, nil
+		}
+		if fv.Type() != record.TypeBool {
+			return false, fmt.Errorf(
+				"%w: on conflict filter must be bool, got %s",
+				record.ErrTypeMismatch,
+				fv.Type(),
+			)
+		}
+		if !fv.Bool() {
 			return true, nil
 		}
 	}

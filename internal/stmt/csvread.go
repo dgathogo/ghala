@@ -1,4 +1,4 @@
-// CSV streaming and O(1)-memory type inference for `create table … from_csv/from_text`.
+// CSV streaming and O(columns + record size) type inference for `create table … from_csv/from_text`.
 package stmt
 
 import (
@@ -9,6 +9,10 @@ import (
 	"io"
 	"slices"
 	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"ghala.dev/internal/record"
 )
 
 // csvKind is an inferred column type.
@@ -27,14 +31,29 @@ type csvColumn struct {
 	Kind csvKind
 }
 
-// csvOptions configures parsing.
+// csvOptions configures parsing and optional column/field size bounds.
 type csvOptions struct {
-	Separator rune
-	NoHeader  bool
+	Separator     rune
+	NoHeader      bool
+	MaxColumns    int
+	MaxValueBytes uint32
 }
 
-// csvInferColumns scans a CSV document once in O(1) memory to determine column
-// names and lossless inferred types.
+func checkCSVFieldBounds(rec []string, maxValueBytes uint32) error {
+	if maxValueBytes == 0 {
+		return nil
+	}
+	limit := uint64(maxValueBytes)
+	for _, s := range rec {
+		if uint64(len(s)) > limit {
+			return record.ErrValueTooLarge
+		}
+	}
+	return nil
+}
+
+// csvInferColumns scans a CSV document once in O(columns + record size) memory
+// to determine column names and lossless inferred types.
 func csvInferColumns(ctx context.Context, r io.Reader, opts csvOptions) ([]csvColumn, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -57,6 +76,12 @@ func csvInferColumns(ctx context.Context, r io.Reader, opts csvOptions) ([]csvCo
 		if errors.Is(err, io.EOF) {
 			return nil, ErrNoRecords
 		}
+		return nil, err
+	}
+	if opts.MaxColumns > 0 && len(rec) > opts.MaxColumns {
+		return nil, fmt.Errorf("%w: csv has %d columns, max %d", ErrInvalidArgument, len(rec), opts.MaxColumns)
+	}
+	if err := checkCSVFieldBounds(rec, opts.MaxValueBytes); err != nil {
 		return nil, err
 	}
 
@@ -101,6 +126,9 @@ func csvInferColumns(ctx context.Context, r io.Reader, opts csvOptions) ([]csvCo
 			}
 			return nil, err
 		}
+		if err := checkCSVFieldBounds(rec, opts.MaxValueBytes); err != nil {
+			return nil, err
+		}
 		updateKinds(rec)
 	}
 
@@ -115,14 +143,15 @@ func csvInferColumns(ctx context.Context, r io.Reader, opts csvOptions) ([]csvCo
 	return cols, nil
 }
 
-// csvStreamRows streams converted rows from r in O(1) memory, invoking yield once
-// per data row. Callers must not retain the slice passed to yield across calls.
+// csvStreamRows streams converted rows from r in O(columns + record size) memory,
+// invoking yield once per data row. Callers must not retain the slice passed to
+// yield across calls.
 func csvStreamRows(
 	ctx context.Context,
 	r io.Reader,
 	cols []csvColumn,
 	opts csvOptions,
-	yield func([]any) error,
+	yield func([]record.Value) error,
 ) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -153,7 +182,7 @@ func csvStreamRows(
 		}
 	}
 
-	row := make([]any, len(cols))
+	row := make([]record.Value, len(cols))
 	for rowIdx := 0; ; rowIdx++ {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
@@ -168,7 +197,7 @@ func csvStreamRows(
 			return err
 		}
 		for ci := range cols {
-			v, cerr := convert(rec[ci], cols[ci].Kind)
+			v, cerr := convertToRecordValue(rec[ci], cols[ci].Kind, opts.MaxValueBytes)
 			if cerr != nil {
 				return fmt.Errorf("row %d column %q: %w", rowIdx, cols[ci].Name, cerr)
 			}
@@ -180,15 +209,15 @@ func csvStreamRows(
 	}
 }
 
-// csvInferAndStream performs a two-pass O(1)-memory CSV read via open: Pass 1
-// infers column names and types and invokes onColumns (if non-nil), and Pass 2
-// streams converted rows to yield.
+// csvInferAndStream performs a two-pass O(columns + record size) CSV read via open:
+// Pass 1 infers column names and types and invokes onColumns (if non-nil), and
+// Pass 2 streams converted record.Value rows to yield.
 func csvInferAndStream(
 	ctx context.Context,
 	open func() (io.ReadCloser, error),
 	opts csvOptions,
 	onColumns func([]csvColumn) error,
-	yield func([]any) error,
+	yield func([]record.Value) error,
 ) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -239,6 +268,18 @@ func autoNames(n int) []string {
 	return names
 }
 
+// parseStrictBool accepts only case-insensitive "true" or "false" so inference
+// stays commutative with integer parsing across row orderings.
+func parseStrictBool(s string) (bool, bool) {
+	if len(s) == 4 && strings.EqualFold(s, "true") {
+		return true, true
+	}
+	if len(s) == 5 && strings.EqualFold(s, "false") {
+		return false, true
+	}
+	return false, false
+}
+
 func inferKind(s string) csvKind {
 	if _, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return csvKindInt
@@ -246,7 +287,7 @@ func inferKind(s string) csvKind {
 	if _, err := strconv.ParseFloat(s, 64); err == nil {
 		return csvKindFloat
 	}
-	if _, err := strconv.ParseBool(s); err == nil {
+	if _, ok := parseStrictBool(s); ok {
 		return csvKindBool
 	}
 	return csvKindText
@@ -271,7 +312,7 @@ func widen(cur csvKind, s string) csvKind {
 		}
 		return csvKindText
 	case csvKindBool:
-		if _, err := strconv.ParseBool(s); err == nil {
+		if _, ok := parseStrictBool(s); ok {
 			return csvKindBool
 		}
 		return csvKindText
@@ -280,19 +321,37 @@ func widen(cur csvKind, s string) csvKind {
 	}
 }
 
-// convert decodes one field to the column type; an empty field is NULL.
-func convert(s string, kind csvKind) (any, error) {
+// convertToRecordValue decodes one field directly into record.Value; empty is NULL.
+func convertToRecordValue(s string, kind csvKind, maxValueBytes uint32) (record.Value, error) {
 	if s == "" {
-		return nil, nil
+		return record.NullValue(), nil
+	}
+	if maxValueBytes > 0 && uint64(len(s)) > uint64(maxValueBytes) {
+		return record.Value{}, record.ErrValueTooLarge
 	}
 	switch kind {
 	case csvKindInt:
-		return strconv.ParseInt(s, 10, 64)
+		v, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return record.Value{}, err
+		}
+		return record.IntValue(v), nil
 	case csvKindFloat:
-		return strconv.ParseFloat(s, 64)
+		v, err := strconv.ParseFloat(s, 64)
+		if err != nil {
+			return record.Value{}, err
+		}
+		return record.FloatValue(v), nil
 	case csvKindBool:
-		return strconv.ParseBool(s)
+		v, ok := parseStrictBool(s)
+		if !ok {
+			return record.Value{}, fmt.Errorf("%w: invalid bool %q", ErrInvalidArgument, s)
+		}
+		return record.BoolValue(v), nil
 	default:
-		return s, nil
+		if !utf8.ValidString(s) {
+			return record.Value{}, record.ErrInvalidUTF8
+		}
+		return record.TextValue(s), nil
 	}
 }
