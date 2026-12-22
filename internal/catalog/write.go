@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -53,6 +54,13 @@ type WriteCatalog struct {
 	flushSeqFn     func(context.Context) error
 	spSeq          uint64
 	savepoints     []writeSavepoint
+}
+
+func withoutCancelCtx(ctx context.Context) context.Context {
+	if ctx == nil {
+		return context.Background()
+	}
+	return context.WithoutCancel(ctx)
 }
 
 func checkWriteCtx(ctx context.Context) error {
@@ -200,16 +208,22 @@ func (w *WriteCatalog) withTxSavepoint(ctx context.Context, fn func() error) err
 	}
 
 	if err := fn(); err != nil {
-		_ = w.rw.RollbackTo(context.WithoutCancel(ctx), sp)
-		_ = w.rw.ReleaseSavepoint(sp)
-		restore()
-		return err
+		rbErr := w.rw.RollbackTo(withoutCancelCtx(ctx), sp)
+		var relErr error
+		if rbErr == nil {
+			relErr = w.rw.ReleaseSavepoint(sp)
+			restore()
+		}
+		return errors.Join(err, rbErr, relErr)
 	}
 	if err := w.rw.ReleaseSavepoint(sp); err != nil {
-		_ = w.rw.RollbackTo(context.WithoutCancel(ctx), sp)
-		_ = w.rw.ReleaseSavepoint(sp)
-		restore()
-		return err
+		rbErr := w.rw.RollbackTo(withoutCancelCtx(ctx), sp)
+		var relErr error
+		if rbErr == nil {
+			relErr = w.rw.ReleaseSavepoint(sp)
+			restore()
+		}
+		return errors.Join(err, rbErr, relErr)
 	}
 	return nil
 }
@@ -470,6 +484,31 @@ func (w *WriteCatalog) FlushSequences(ctx context.Context) error {
 	}
 	slices.Sort(dirtyKeys)
 
+	type flushedRollbackEntry struct {
+		lowerName  string
+		flushedVal int64
+		prevSeqKey int64
+	}
+	var rbEntries []flushedRollbackEntry
+	defer func() {
+		if len(rbEntries) == 0 {
+			return
+		}
+		// If an enclosing savepoint (e.g., another caller in a group-commit
+		// batch) rolls back these sys_schema writes without WriteCatalog.RollbackTo
+		// already rewinding w.seqs, mark only those unchanged flushed entries dirty.
+		w.rw.OnSavepointRollback(func() {
+			for _, rb := range rbEntries {
+				entry, ok := w.seqs[rb.lowerName]
+				if ok && !entry.dirty && entry.val == rb.flushedVal {
+					entry.dirty = true
+					entry.seqKey = rb.prevSeqKey
+					w.seqs[rb.lowerName] = entry
+				}
+			}
+		})
+	}()
+
 	var flushed []flushedSeq
 	if w.schemaChanged {
 		flushed = make([]flushedSeq, 0, len(dirtyKeys))
@@ -507,6 +546,11 @@ func (w *WriteCatalog) FlushSequences(ctx context.Context) error {
 		if err := bt.Put(ctx, w.rw, seqKey, payload); err != nil {
 			return err
 		}
+		rbEntries = append(rbEntries, flushedRollbackEntry{
+			lowerName:  lowerName,
+			flushedVal: entry.val,
+			prevSeqKey: entry.seqKey,
+		})
 		entry.seqKey = seqKey
 		entry.dirty = false
 		w.seqs[lowerName] = entry

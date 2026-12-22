@@ -10,7 +10,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"ghala.dev/internal/btree"
 	"ghala.dev/internal/page"
+	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
@@ -489,7 +491,29 @@ func wrapCatalogErr(ctx context.Context, err error) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return fmt.Errorf("%w: %w", ErrCorruptCatalog, err)
+	if errors.Is(err, ErrCorruptCatalog) {
+		return err
+	}
+	if isStructuralCorruptionErr(err) {
+		return fmt.Errorf("%w: %w", ErrCorruptCatalog, err)
+	}
+	return err
+}
+
+func isStructuralCorruptionErr(err error) bool {
+	return errors.Is(err, btree.ErrCorruptTree) ||
+		errors.Is(err, btree.ErrDepthExceeded) ||
+		errors.Is(err, page.ErrCorruptPage) ||
+		errors.Is(err, page.ErrCorruptSuperblock) ||
+		errors.Is(err, page.ErrCorruptWAL) ||
+		errors.Is(err, page.ErrInvalidPageKind) ||
+		errors.Is(err, page.ErrInvalidPageID) ||
+		errors.Is(err, page.ErrInvalidMagic) ||
+		errors.Is(err, pager.ErrInvalidPageID) ||
+		errors.Is(err, pager.ErrCorruptFreeList) ||
+		errors.Is(err, record.ErrCorruptRecord) ||
+		errors.Is(err, record.ErrCorruptToast) ||
+		errors.Is(err, record.ErrCorruptKey)
 }
 
 func oneColDefaultSchema(cat *Catalog, col ColumnDef) (*record.Schema, error) {

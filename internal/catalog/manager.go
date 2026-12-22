@@ -2,8 +2,6 @@ package catalog
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"strings"
 	"sync/atomic"
 
@@ -148,10 +146,7 @@ func ReadSequenceWatermark(ctx context.Context, r pager.PageReader, table string
 		}
 	}
 	if err := cur.Close(); err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return 0, false, err
-		}
-		return 0, false, fmt.Errorf("%w: %w", ErrCorruptCatalog, err)
+		return 0, false, wrapCatalogErr(ctx, err)
 	}
 	if !tableFound {
 		return 0, false, nil

@@ -396,8 +396,11 @@ func collectPipelineRefs(p *ir.Pipeline) []string {
 		for _, tr := range pl.Transforms {
 			switch x := tr.(type) {
 			case *ir.Join:
-				add(x.Table)
-				walk(x.Relation)
+				if x.Relation != nil {
+					walk(x.Relation)
+				} else {
+					add(x.Table)
+				}
 			case *ir.SetOp:
 				walk(x.Relation)
 			}

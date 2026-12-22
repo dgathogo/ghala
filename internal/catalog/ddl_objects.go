@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -22,6 +23,9 @@ func (w *WriteCatalog) CreateEnum(ctx context.Context, stmt *ir.CreateEnumStmt) 
 	}
 	if err := checkValidObjectName(stmt.Name); err != nil {
 		return nil, err
+	}
+	if isBuiltinPrimitiveTypeName(stmt.Name) {
+		return nil, fmt.Errorf("%w: enum name %q shadows a built-in type", ErrInvalidSchema, stmt.Name)
 	}
 	if _, exists := w.staged.Enum(stmt.Name); exists {
 		return nil, fmt.Errorf("%w: duplicate enum %q", ErrAlreadyExists, stmt.Name)
@@ -116,6 +120,9 @@ func (w *WriteCatalog) CreateType(ctx context.Context, stmt *ir.CreateTypeStmt) 
 	if err := checkValidObjectName(stmt.Name); err != nil {
 		return nil, err
 	}
+	if isBuiltinPrimitiveTypeName(stmt.Name) {
+		return nil, fmt.Errorf("%w: type name %q shadows a built-in type", ErrInvalidSchema, stmt.Name)
+	}
 	if _, exists := w.staged.Type(stmt.Name); exists {
 		return nil, fmt.Errorf("%w: duplicate type %q", ErrAlreadyExists, stmt.Name)
 	}
@@ -133,6 +140,9 @@ func (w *WriteCatalog) CreateType(ctx context.Context, stmt *ir.CreateTypeStmt) 
 		}
 		typ, typeName, enumID, ready, err := resolveTypeRef(w.staged, f.Type, f.TypeName)
 		if err != nil {
+			if errors.Is(err, ErrInvalidSchema) {
+				return nil, fmt.Errorf("type %q field %q: %w", stmt.Name, f.Name, err)
+			}
 			return nil, fmt.Errorf("%w: type %q field %q: %w", ErrInvalidSchema, stmt.Name, f.Name, err)
 		}
 		if !ready {

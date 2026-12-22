@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -601,14 +602,20 @@ func writeCatalogToSysSchema(ctx context.Context, rw pager.PageReadWriter, cat *
 	}
 	committed, err := writeCatalogRowsToSysSchema(ctx, rw, cat, rows)
 	if err != nil {
-		_ = rw.RollbackTo(context.WithoutCancel(ctx), sp)
-		_ = rw.ReleaseSavepoint(sp)
-		return nil, err
+		rbErr := rw.RollbackTo(withoutCancelCtx(ctx), sp)
+		var relErr error
+		if rbErr == nil {
+			relErr = rw.ReleaseSavepoint(sp)
+		}
+		return nil, errors.Join(err, rbErr, relErr)
 	}
 	if err := rw.ReleaseSavepoint(sp); err != nil {
-		_ = rw.RollbackTo(context.WithoutCancel(ctx), sp)
-		_ = rw.ReleaseSavepoint(sp)
-		return nil, err
+		rbErr := rw.RollbackTo(withoutCancelCtx(ctx), sp)
+		var relErr error
+		if rbErr == nil {
+			relErr = rw.ReleaseSavepoint(sp)
+		}
+		return nil, errors.Join(err, rbErr, relErr)
 	}
 	return committed, nil
 }

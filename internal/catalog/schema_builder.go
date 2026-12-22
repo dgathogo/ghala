@@ -55,7 +55,20 @@ func BuilderFromCatalog(cat *Catalog, newEpoch uint64) *Builder {
 	return b
 }
 
-const maxIdentBytes = 128
+const (
+	maxIdentBytes              = 128
+	maxCompositeExpandedFields = 4096
+)
+
+func isBuiltinPrimitiveTypeName(name string) bool {
+	switch strings.ToLower(name) {
+	case "bool", "int", "float", "text", "blob", "date", "time", "timestamp", "uuid", "json",
+		"array", "range", "func", "relation", "transform":
+		return true
+	default:
+		return false
+	}
+}
 
 func checkValidObjectName(name string) error {
 	if name == "" {
@@ -247,6 +260,9 @@ func (b *Builder) buildEnums(cat *Catalog) error {
 		if err := checkValidObjectName(e.Name); err != nil {
 			return err
 		}
+		if isBuiltinPrimitiveTypeName(e.Name) {
+			return fmt.Errorf("%w: enum name %q shadows a built-in type", ErrInvalidSchema, e.Name)
+		}
 		key := strings.ToLower(e.Name)
 		if _, dup := cat.enums[key]; dup {
 			return fmt.Errorf("%w: duplicate enum %q", ErrAlreadyExists, e.Name)
@@ -304,6 +320,9 @@ func (b *Builder) buildComposites(cat *Catalog) error {
 		if err := checkValidObjectName(d.Name); err != nil {
 			return err
 		}
+		if isBuiltinPrimitiveTypeName(d.Name) {
+			return fmt.Errorf("%w: type name %q shadows a built-in type", ErrInvalidSchema, d.Name)
+		}
 		key := strings.ToLower(d.Name)
 		if _, isEnum := cat.enums[key]; isEnum {
 			return fmt.Errorf("%w: type %q collides with enum", ErrAlreadyExists, d.Name)
@@ -319,6 +338,7 @@ func (b *Builder) buildComposites(cat *Catalog) error {
 	}
 
 	// Resolve in topological passes so nested composites resolve regardless of input order.
+	heights := make(map[string]int, len(pending))
 	for len(pending) > 0 {
 		progressed := false
 		var nextPending []CompositeDef
@@ -331,7 +351,23 @@ func (b *Builder) buildComposites(cat *Catalog) error {
 				nextPending = append(nextPending, d)
 				continue
 			}
+			maxSub := 0
+			for _, f := range resolved.Fields {
+				if f.Type == ir.TypeComposite && f.TypeName != "" {
+					if h := heights[strings.ToLower(f.TypeName)]; h > maxSub {
+						maxSub = h
+					}
+				}
+			}
+			h := maxSub + 1
+			if h > record.MaxStructDepth {
+				return fmt.Errorf(
+					"%w: composite type %q exceeds max nesting depth %d",
+					ErrInvalidSchema, resolved.Name, record.MaxStructDepth,
+				)
+			}
 			key := strings.ToLower(resolved.Name)
+			heights[key] = h
 			cat.types[key] = resolved
 			cat.typeOrder = append(cat.typeOrder, key)
 			progressed = true
@@ -414,10 +450,22 @@ func resolveTypeRef(
 ) (resolvedType ir.Type, resolvedName string, enumID int, ready bool, err error) {
 	if typeName != "" {
 		if et, ok := cat.Enum(typeName); ok {
+			if typ != ir.TypeUnknown && typ != ir.TypeEnum {
+				return ir.TypeUnknown, "", 0, false, fmt.Errorf(
+					"%w: type %q is an enum, not %s",
+					ErrInvalidSchema, typeName, typ,
+				)
+			}
 			e := cat.enums[strings.ToLower(typeName)]
 			return ir.TypeEnum, e.Name, et.ID, true, nil
 		}
 		if comp, ok := cat.Type(typeName); ok {
+			if typ != ir.TypeUnknown && typ != ir.TypeComposite {
+				return ir.TypeUnknown, "", 0, false, fmt.Errorf(
+					"%w: type %q is a composite, not %s",
+					ErrInvalidSchema, typeName, typ,
+				)
+			}
 			return ir.TypeComposite, comp.Name, 0, true, nil
 		}
 		if typ == ir.TypeUnknown || typ == ir.TypeEnum || typ == ir.TypeComposite {
@@ -692,7 +740,15 @@ func (c *Catalog) BuildSingleColSpec(
 	var structSchema *record.Schema
 	if recType == record.TypeStruct {
 		var err error
-		structSchema, err = buildStructSchema(c, typeName, make(map[string]bool))
+		budget := maxCompositeExpandedFields
+		structSchema, _, err = buildStructSchema(
+			c,
+			typeName,
+			1,
+			&budget,
+			make(map[string]bool),
+			make(map[string]structMemoEntry),
+		)
 		if err != nil {
 			return record.ColumnSpec{}, err
 		}
@@ -711,34 +767,66 @@ func (c *Catalog) BuildSingleColSpec(
 	return spec, nil
 }
 
-func buildStructSchema(cat *Catalog, typeName string, visited map[string]bool) (*record.Schema, error) {
+type structMemoEntry struct {
+	schema   *record.Schema
+	expanded int
+}
+
+func buildStructSchema(
+	cat *Catalog,
+	typeName string,
+	depth int,
+	budget *int,
+	visited map[string]bool,
+	memo map[string]structMemoEntry,
+) (*record.Schema, int, error) {
+	if depth > record.MaxStructDepth {
+		return nil, 0, fmt.Errorf(
+			"%w: composite type %q exceeds max nesting depth %d",
+			ErrInvalidSchema, typeName, record.MaxStructDepth,
+		)
+	}
 	key := strings.ToLower(typeName)
 	if visited[key] {
-		return nil, ErrTypeCycle
+		return nil, 0, ErrTypeCycle
+	}
+	if cached, ok := memo[key]; ok {
+		*budget -= cached.expanded
+		if *budget < 0 {
+			return nil, 0, fmt.Errorf("%w: composite type %q exceeds expansion limit", ErrInvalidSchema, typeName)
+		}
+		return cached.schema, cached.expanded, nil
 	}
 	if cat == nil {
-		return nil, fmt.Errorf("%w: unknown composite type %q", ErrInvalidSchema, typeName)
+		return nil, 0, fmt.Errorf("%w: unknown composite type %q", ErrInvalidSchema, typeName)
 	}
 	comp, ok := cat.Type(typeName)
 	if !ok {
-		return nil, fmt.Errorf("%w: unknown composite type %q", ErrInvalidSchema, typeName)
+		return nil, 0, fmt.Errorf("%w: unknown composite type %q", ErrInvalidSchema, typeName)
+	}
+	*budget -= len(comp.Fields)
+	if *budget < 0 {
+		return nil, 0, fmt.Errorf("%w: composite type %q exceeds expansion limit", ErrInvalidSchema, typeName)
 	}
 	visited[key] = true
 	defer delete(visited, key)
 
+	totalExpanded := len(comp.Fields)
 	specs := make([]record.ColumnSpec, len(comp.Fields))
 	for i, f := range comp.Fields {
 		recType, ok := prqlTypeToRecordType(f.Type)
 		if !ok {
-			return nil, fmt.Errorf("unsupported struct field type %s", f.Type)
+			return nil, 0, fmt.Errorf("unsupported struct field type %s", f.Type)
 		}
 		var subSchema *record.Schema
 		if recType == record.TypeStruct {
+			var subExp int
 			var err error
-			subSchema, err = buildStructSchema(cat, f.TypeName, visited)
+			subSchema, subExp, err = buildStructSchema(cat, f.TypeName, depth+1, budget, visited, memo)
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
+			totalExpanded = min(totalExpanded+subExp, maxCompositeExpandedFields+1)
 		}
 		specs[i] = record.ColumnSpec{
 			Name:         f.Name,
@@ -748,7 +836,12 @@ func buildStructSchema(cat *Catalog, typeName string, visited map[string]bool) (
 			EnumID:       f.EnumID,
 		}
 	}
-	return record.NewSchema(specs)
+	rs, err := record.NewSchema(specs)
+	if err != nil {
+		return nil, 0, err
+	}
+	memo[key] = structMemoEntry{schema: rs, expanded: totalExpanded}
+	return rs, totalExpanded, nil
 }
 
 func prqlTypeToRecordType(t ir.Type) (record.Type, bool) {

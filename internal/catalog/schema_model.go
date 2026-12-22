@@ -594,27 +594,54 @@ func (c *Catalog) UniqueConstraints(table string) ([][]string, bool) {
 	return out, true
 }
 
+type compositeMemoEntry struct {
+	cols     []ir.Column
+	expanded int
+}
+
 // Composite implements prql.SchemaProvider.Composite, recursively populating nested Fields.
 func (c *Catalog) Composite(name string) ([]ir.Column, bool) {
 	if c == nil {
 		return nil, false
 	}
-	visited := make(map[string]bool)
-	return c.compositeRecursive(name, visited)
+	budget := maxCompositeExpandedFields
+	cols, _, ok := c.compositeRecursive(name, 1, &budget, make(map[string]bool), make(map[string]compositeMemoEntry))
+	return cols, ok
 }
 
-func (c *Catalog) compositeRecursive(name string, visited map[string]bool) ([]ir.Column, bool) {
+func (c *Catalog) compositeRecursive(
+	name string,
+	depth int,
+	budget *int,
+	visited map[string]bool,
+	done map[string]compositeMemoEntry,
+) ([]ir.Column, int, bool) {
+	if depth > record.MaxStructDepth {
+		return nil, 0, false
+	}
 	key := strings.ToLower(name)
 	if visited[key] {
-		return nil, false
+		return nil, 0, false
+	}
+	if cached, ok := done[key]; ok {
+		*budget -= cached.expanded
+		if *budget < 0 {
+			return nil, 0, false
+		}
+		return cached.cols, cached.expanded, true
 	}
 	comp, ok := c.types[key]
 	if !ok {
-		return nil, false
+		return nil, 0, false
+	}
+	*budget -= len(comp.Fields)
+	if *budget < 0 {
+		return nil, 0, false
 	}
 	visited[key] = true
 	defer delete(visited, key)
 
+	totalExpanded := len(comp.Fields)
 	cols := make([]ir.Column, len(comp.Fields))
 	for i, f := range comp.Fields {
 		col := ir.Column{
@@ -631,13 +658,20 @@ func (c *Catalog) compositeRecursive(name string, visited map[string]bool) ([]ir
 			}
 		}
 		if col.Type == ir.TypeComposite && col.TypeName != "" {
-			if subFields, ok := c.compositeRecursive(col.TypeName, visited); ok {
+			subFields, subExp, subOK := c.compositeRecursive(col.TypeName, depth+1, budget, visited, done)
+			if !subOK {
+				if *budget < 0 {
+					return nil, 0, false
+				}
+			} else {
 				col.Fields = subFields
+				totalExpanded = min(totalExpanded+subExp, maxCompositeExpandedFields+1)
 			}
 		}
 		cols[i] = col
 	}
-	return cols, true
+	done[key] = compositeMemoEntry{cols: cols, expanded: totalExpanded}
+	return cols, totalExpanded, true
 }
 
 func clonePRQLColumn(c ir.Column) ir.Column {
