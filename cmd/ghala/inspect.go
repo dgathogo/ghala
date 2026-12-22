@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -30,7 +31,10 @@ Flags:
   --format <fmt>     output format: text, json, jsonl`)
 }
 
-func runInspect(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+func runInspect(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if len(args) == 0 {
 		return errors.New("usage: ghala inspect <header|wal|page|freelist> --db <path> [flags]")
 	}
@@ -70,6 +74,7 @@ func runInspect(args []string, stdin io.Reader, stdout, stderr io.Writer) error 
 	if err := validateAllowedFormat(cf.format, cf.allowedFormats); err != nil {
 		return err
 	}
+	cf.dbPath = strings.TrimSpace(cf.dbPath)
 	if cf.dbPath == "" {
 		return errors.New("missing required --db flag")
 	}
@@ -102,6 +107,9 @@ func runInspect(args []string, stdin io.Reader, stdout, stderr io.Writer) error 
 	case "header":
 		rep, ierr := ghala.InspectHeader(cf.dbPath, opts...)
 		if ierr != nil {
+			if rep.FileSizeBytes > 0 || rep.Superblock.Magic != "" {
+				_ = printInspectHeader(rep, cf.format, stdout)
+			}
 			return wrapInspectErr(cf.dbPath, ierr)
 		}
 		return printInspectHeader(rep, cf.format, stdout)
@@ -161,8 +169,26 @@ func printInspectHeader(rep ghala.HeaderInspectReport, format string, w io.Write
 		sb.Magic, sb.MagicValid, sb.PrefixCRCValid, rep.FileSizeBytes, rep.FromVacuumTemp,
 		sb.FormatMajor, sb.PageSize, sb.ReservedBytesPerPage, sb.Encrypted, sb.Decrypted, sb.DBSalt, sb.ActiveSlot,
 	)
-	if err != nil || sb.ActiveMeta == nil {
+	if err != nil {
 		return err
+	}
+	if sb.Error != "" {
+		if _, err := fmt.Fprintf(w, "error=%s\n", sb.Error); err != nil {
+			return err
+		}
+	}
+	for i, slot := range sb.Slots {
+		if sb.ActiveSlot == 0 && sb.ActiveMeta != nil && sb.ActiveMeta.MetaSeq == 1 && i == 1 {
+			continue
+		}
+		if !slot.Valid && slot.Error != "" {
+			if _, err := fmt.Fprintf(w, "slot=%d valid=false error=%s\n", i, slot.Error); err != nil {
+				return err
+			}
+		}
+	}
+	if sb.ActiveMeta == nil {
+		return nil
 	}
 	m := sb.ActiveMeta
 	_, err = fmt.Fprintf(

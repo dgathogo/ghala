@@ -22,7 +22,7 @@ type importCSVConfig struct {
 	createTable   bool
 }
 
-func runImportCSV(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+func runImportCSV(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (retErr error) {
 	fs, cf := newFlagSet("import-csv", nil, false, stderr)
 	var tableName string
 	var noHeader bool
@@ -43,7 +43,8 @@ func runImportCSV(ctx context.Context, args []string, stdin io.Reader, stdout, s
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(tableName) == "" {
+	tableName = strings.TrimSpace(tableName)
+	if tableName == "" {
 		return errors.New("missing required --table flag")
 	}
 	if csvCfg.commitEvery < 0 {
@@ -95,10 +96,13 @@ func runImportCSV(ctx context.Context, args []string, stdin io.Reader, stdout, s
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }()
+	defer closeDB(db, &retErr)
 
 	inserted, err := importCSVRows(ctx, db, quotedTable, quotedCols, firstData, cr, csvCfg)
 	if err != nil {
+		if inserted > 0 {
+			return fmt.Errorf("%w (committed %d rows before error)", err, inserted)
+		}
 		return err
 	}
 	_, err = fmt.Fprintf(stdout, "imported %d rows into %s\n", inserted, tableName)
@@ -208,49 +212,78 @@ func importCSVRows(
 		return stagedInserted, nil
 	}
 
-	var inserted int64
-	created := createDDL == ""
-	chunk := make([][]string, 0, cfg.commitEvery)
-	commitChunk := func() error {
-		if len(chunk) == 0 && created {
-			return nil
+	var (
+		inserted  int64
+		created   = createDDL == ""
+		eof       = false
+		usedFirst = false
+	)
+	batch := make([][]string, 0, batchRows)
+	for !eof {
+		if err := ctx.Err(); err != nil {
+			return inserted, err
 		}
-		var n int64
+		var chunkRows int64
+		var chunkInserted int64
+		needCreate := !created
 		err := db.Update(ctx, func(tx *ghala.WriteTx) error {
-			if !created {
+			if needCreate {
 				if _, derr := tx.Exec(ctx, createDDL); derr != nil {
 					return derr
 				}
 			}
-			for start := 0; start < len(chunk); start += batchRows {
-				end := min(start+batchRows, len(chunk))
-				wrote, berr := flushCSVBatch(ctx, tx, quotedTable, quotedCols, chunk[start:end], cfg)
+			for chunkRows < int64(cfg.commitEvery) {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				var rec []string
+				if firstData != nil && !usedFirst {
+					rec = firstData
+					usedFirst = true
+				} else {
+					var rerr error
+					rec, rerr = cr.Read()
+					if rerr != nil {
+						if errors.Is(rerr, io.EOF) {
+							eof = true
+							break
+						}
+						return rerr
+					}
+				}
+				if len(rec) != len(quotedCols) {
+					return fmt.Errorf("CSV row width %d does not match header count %d", len(rec), len(quotedCols))
+				}
+				batch = append(batch, rec)
+				chunkRows++
+				if len(batch) >= batchRows {
+					n, berr := flushCSVBatch(ctx, tx, quotedTable, quotedCols, batch, cfg)
+					if berr != nil {
+						return berr
+					}
+					chunkInserted += n
+					clear(batch)
+					batch = batch[:0]
+				}
+			}
+			if len(batch) > 0 {
+				n, berr := flushCSVBatch(ctx, tx, quotedTable, quotedCols, batch, cfg)
 				if berr != nil {
 					return berr
 				}
-				n += wrote
+				chunkInserted += n
+				clear(batch)
+				batch = batch[:0]
 			}
 			return nil
 		})
+		clear(batch)
+		batch = batch[:0]
 		if err != nil {
-			return err
+			return inserted, err
 		}
 		created = true
-		inserted += n
-		chunk = chunk[:0]
-		return nil
-	}
-	if err := readCSVRecords(ctx, cr, firstData, len(quotedCols), func(rec []string) error {
-		chunk = append(chunk, rec)
-		if len(chunk) >= cfg.commitEvery {
-			return commitChunk()
-		}
-		return nil
-	}); err != nil {
-		return inserted, err
-	}
-	if err := commitChunk(); err != nil {
-		return inserted, err
+		inserted += chunkInserted
 	}
 	return inserted, nil
 }

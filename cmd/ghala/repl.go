@@ -378,7 +378,7 @@ func handleDotCommand(
 		if verr != nil {
 			return false, verr
 		}
-		return false, printVerifyReport(rep, state.mode, stdout)
+		return false, printVerifyReport(rep, true, state.mode, stdout)
 	default:
 		return false, fmt.Errorf("unknown command %q (type .help)", fields[0])
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"ghala.dev"
 )
@@ -19,6 +21,7 @@ import (
 const (
 	diagRequestTimeout   = 10 * time.Second
 	maxDiagResponseBytes = 16 * 1024 * 1024
+	maxDiagErrorBytes    = 512
 )
 
 type diagClient struct {
@@ -31,6 +34,9 @@ func newDiagClient(sockPath string) *diagClient {
 		sockPath: sockPath,
 		http: &http.Client{
 			Timeout: diagRequestTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return errors.New("diagnostic server attempted redirect (blocked)")
+			},
 			Transport: &http.Transport{
 				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 					return (&net.Dialer{}).DialContext(ctx, "unix", sockPath)
@@ -38,6 +44,23 @@ func newDiagClient(sockPath string) *diagClient {
 			},
 		},
 	}
+}
+
+func (c *diagClient) Close() {
+	if c != nil && c.http != nil {
+		c.http.CloseIdleConnections()
+	}
+}
+
+func sanitizeDiagError(msg string) string {
+	if len(msg) > maxDiagErrorBytes {
+		cut := maxDiagErrorBytes
+		for cut > 0 && !utf8.RuneStart(msg[cut]) {
+			cut--
+		}
+		msg = msg[:cut] + "..."
+	}
+	return sanitizeTableCell(msg)
 }
 
 func (c *diagClient) doJSON(ctx context.Context, method, path string, reqBody, dst any) error {
@@ -84,7 +107,7 @@ func (c *diagClient) doJSON(ctx context.Context, method, path string, reqBody, d
 			Error string `json:"error"`
 		}
 		if json.Unmarshal(raw, &errPayload) == nil && errPayload.Error != "" {
-			return fmt.Errorf("diag %s (%d): %s", path, resp.StatusCode, errPayload.Error)
+			return fmt.Errorf("diag %s (%d): %s", path, resp.StatusCode, sanitizeDiagError(errPayload.Error))
 		}
 		return fmt.Errorf("diag %s returned HTTP %d", path, resp.StatusCode)
 	}

@@ -43,7 +43,7 @@ func readInputOrArg(rest []string, stdin io.Reader) (string, error) {
 	return text, nil
 }
 
-func runExec(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+func runExec(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (retErr error) {
 	fs, cf := newFlagSet("exec", recordFormats, false, stderr)
 	opts, rest, err := parseCommonFlags(fs, cf, args, false, stdin, stdinIfNoArgs)
 	if err != nil {
@@ -57,7 +57,7 @@ func runExec(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }()
+	defer closeDB(db, &retErr)
 
 	res, err := db.Exec(ctx, script)
 	if err != nil {
@@ -74,7 +74,7 @@ func runExec(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	return err
 }
 
-func runQuery(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+func runQuery(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (retErr error) {
 	fs, cf := newFlagSet("query", queryFormats, false, stderr)
 	opts, rest, err := parseCommonFlags(fs, cf, args, false, stdin, stdinIfNoArgs)
 	if err != nil {
@@ -88,7 +88,7 @@ func runQuery(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }()
+	defer closeDB(db, &retErr)
 
 	rows, err := db.Query(ctx, queryText)
 	if err != nil {
@@ -144,7 +144,7 @@ func writeExplainReport(rep *ghala.ExplainReport, format string, w io.Writer) er
 	return writeJSONValue(w, rep, format == "json")
 }
 
-func runExplain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+func runExplain(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (retErr error) {
 	fs, cf := newFlagSet("explain", []string{"text", "json", "jsonl"}, true, stderr)
 	fs.StringVar(&cf.socketPath, "socket", "", "Unix domain socket path for live process diagnostics")
 	var analyze bool
@@ -159,7 +159,9 @@ func runExplain(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	}
 
 	if cf.socketPath != "" {
-		rep, err := newDiagClient(cf.socketPath).Explain(ctx, queryText, analyze)
+		client := newDiagClient(cf.socketPath)
+		defer client.Close()
+		rep, err := client.Explain(ctx, queryText, analyze)
 		if err != nil {
 			return err
 		}
@@ -170,7 +172,7 @@ func runExplain(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }()
+	defer closeDB(db, &retErr)
 
 	rep, err := db.Explain(ctx, queryText, ghala.WithExplainAnalyze(analyze))
 	if err != nil {
@@ -179,7 +181,7 @@ func runExplain(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	return writeExplainReport(rep, cf.format, stdout)
 }
 
-func runSchema(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+func runSchema(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (retErr error) {
 	fs, cf := newFlagSet("schema", nil, true, stderr)
 	opts, rest, err := parseCommonFlags(fs, cf, args, true, stdin, stdinNever)
 	if err != nil {
@@ -192,12 +194,12 @@ func runSchema(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }()
+	defer closeDB(db, &retErr)
 
 	return db.DumpSchema(ctx, stdout)
 }
 
-func runStats(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+func runStats(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (retErr error) {
 	fs, cf := newFlagSet("stats", recordFormats, true, stderr)
 	fs.StringVar(&cf.socketPath, "socket", "", "Unix domain socket path for live process diagnostics")
 	tables := false
@@ -214,6 +216,7 @@ func runStats(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 
 	if cf.socketPath != "" {
 		client := newDiagClient(cf.socketPath)
+		defer client.Close()
 		st, err := client.Stats(ctx)
 		if err != nil {
 			return err
@@ -232,7 +235,7 @@ func runStats(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }()
+	defer closeDB(db, &retErr)
 
 	var tableStats []ghala.StorageObjectStats
 	if tables {
@@ -407,18 +410,21 @@ func runVerify(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	}
 	rep, err := ghala.VerifyFile(ctx, cf.dbPath, opts...)
 	if err != nil {
+		if rep.TotalPages > 0 {
+			_ = printVerifyReport(rep, false, cf.format, stdout)
+		}
 		return err
 	}
-	return printVerifyReport(rep, cf.format, stdout)
+	return printVerifyReport(rep, true, cf.format, stdout)
 }
 
-func printVerifyReport(rep ghala.VerifyReport, format string, w io.Writer) error {
+func printVerifyReport(rep ghala.VerifyReport, verified bool, format string, w io.Writer) error {
 	if format == "json" || format == "jsonl" {
 		payload := struct {
 			Verified bool `json:"verified"`
 			verifyReportJSON
 		}{
-			true,
+			verified,
 			verifyReportJSON{
 				TotalPages:          rep.TotalPages,
 				FreePages:           rep.FreePages,
@@ -434,9 +440,14 @@ func printVerifyReport(rep ghala.VerifyReport, format string, w io.Writer) error
 		}
 		return writeJSONValue(w, payload, format == "json")
 	}
+	prefix := "verified"
+	if !verified {
+		prefix = "verify_failed"
+	}
 	_, err := fmt.Fprintf(
 		w,
-		"verified: total_pages=%d free_pages=%d tables=%d indexes=%d text_indexes=%d\n",
+		"%s: total_pages=%d free_pages=%d tables=%d indexes=%d text_indexes=%d\n",
+		prefix,
 		rep.TotalPages,
 		rep.FreePages,
 		rep.VerifiedTables,
@@ -446,7 +457,7 @@ func printVerifyReport(rep ghala.VerifyReport, format string, w io.Writer) error
 	return err
 }
 
-func runBackup(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+func runBackup(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (retErr error) {
 	fs, cf := newFlagSet("backup", nil, false, stderr)
 	opts, rest, err := parseCommonFlags(fs, cf, args, true, stdin, stdinNever)
 	if err != nil {
@@ -459,7 +470,7 @@ func runBackup(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }()
+	defer closeDB(db, &retErr)
 
 	if err := db.Backup(ctx, rest[0]); err != nil {
 		return err
@@ -468,7 +479,7 @@ func runBackup(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	return err
 }
 
-func runVacuum(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+func runVacuum(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (retErr error) {
 	fs, cf := newFlagSet("vacuum", nil, false, stderr)
 	opts, rest, err := parseCommonFlags(fs, cf, args, true, stdin, stdinNever)
 	if err != nil {
@@ -481,7 +492,7 @@ func runVacuum(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }()
+	defer closeDB(db, &retErr)
 
 	if err := db.Vacuum(ctx); err != nil {
 		return err
@@ -490,7 +501,7 @@ func runVacuum(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	return err
 }
 
-func runDump(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+func runDump(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (retErr error) {
 	fs, cf := newFlagSet("dump", nil, true, stderr)
 	opts, rest, err := parseCommonFlags(fs, cf, args, true, stdin, stdinNever)
 	if err != nil {
@@ -503,17 +514,20 @@ func runDump(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }()
+	defer closeDB(db, &retErr)
 
 	return db.Dump(ctx, stdout)
 }
 
 func openCLIInputFile(path string) (*os.File, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("input file path cannot be empty")
+	}
 	cleaned := filepath.Clean(path)
 	return os.Open(cleaned) // #nosec G703 -- CLI opens explicit user-supplied input file path
 }
 
-func runRestore(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+func runRestore(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (retErr error) {
 	fs, cf := newFlagSet("restore", nil, false, stderr)
 	opts, rest, err := parseCommonFlags(fs, cf, args, false, stdin, stdinIfMissingOrDash)
 	if err != nil {
@@ -538,7 +552,7 @@ func runRestore(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	if err != nil {
 		return err
 	}
-	defer func() { _ = db.Close() }()
+	defer closeDB(db, &retErr)
 
 	if err := db.Restore(ctx, r); err != nil {
 		return err

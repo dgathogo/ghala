@@ -175,7 +175,7 @@ func dispatchSubcommand(
 	case "stats":
 		return runStats(ctx, args, stdin, stdout, stderr)
 	case "inspect":
-		return runInspect(args, stdin, stdout, stderr)
+		return runInspect(ctx, args, stdin, stdout, stderr)
 	case "doctor":
 		return runDoctor(ctx, args, stdin, stdout, stderr)
 	case "verify":
@@ -311,8 +311,10 @@ func parseCommonFlags(
 		if err := validateSocketOnlyFlags(cf, setFlags); err != nil {
 			return nil, nil, err
 		}
+		cf.socketPath = strings.TrimSpace(cf.socketPath)
 		return nil, fs.Args(), nil
 	}
+	cf.dbPath = strings.TrimSpace(cf.dbPath)
 	if cf.dbPath == "" {
 		if fs.Lookup("socket") != nil {
 			return nil, nil, errors.New("missing required --db or --socket flag")

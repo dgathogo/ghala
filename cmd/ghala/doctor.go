@@ -98,17 +98,26 @@ func runDoctor(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		setFlags[f.Name] = true
 	})
 
-	if setFlags["db"] && strings.TrimSpace(df.common.dbPath) == "" {
+	df.common.dbPath = strings.TrimSpace(df.common.dbPath)
+	df.common.socketPath = strings.TrimSpace(df.common.socketPath)
+	if setFlags["db"] && df.common.dbPath == "" {
 		return errors.New("--db requires a non-empty file path")
 	}
-	if setFlags["socket"] && strings.TrimSpace(df.common.socketPath) == "" {
+	if setFlags["socket"] && df.common.socketPath == "" {
 		return errors.New("--socket requires a non-empty socket path")
 	}
-	if strings.TrimSpace(df.common.dbPath) == "" && strings.TrimSpace(df.common.socketPath) == "" {
+	df.outPath = strings.TrimSpace(df.outPath)
+	if setFlags["out"] && df.outPath == "" {
+		return errors.New("--out requires a non-empty file path")
+	}
+	if df.common.dbPath == "" && df.common.socketPath == "" {
 		return errors.New("missing required --db or --socket flag")
 	}
 	if df.common.dbPath == ":memory:" {
 		return errors.New("doctor requires a persistent database path or --socket")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	var inspectOpts []ghala.InspectOption
@@ -127,7 +136,10 @@ func runDoctor(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		openOpts = append(openOpts, ghala.WithEncryption(key))
 	}
 
-	bundle := buildDoctorBundle(ctx, df, inspectOpts, openOpts)
+	bundle, berr := buildDoctorBundle(ctx, df, inspectOpts, openOpts)
+	if berr != nil {
+		return berr
+	}
 
 	rawJSON, err := marshalJSONValue(&bundle, df.common.format == "json")
 	if err != nil {
@@ -136,13 +148,41 @@ func runDoctor(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	rawJSON = append(rawJSON, '\n')
 
 	if df.outPath != "" {
-		if err := os.WriteFile(df.outPath, rawJSON, 0o600); err != nil {
-			return err
-		}
-		return os.Chmod(df.outPath, 0o600)
+		return writeFileAtomic0600(df.outPath, rawJSON)
 	}
 	_, err = stdout.Write(rawJSON)
 	return err
+}
+
+func writeFileAtomic0600(dst string, data []byte) error {
+	dir := filepath.Dir(dst)
+	tmp, err := os.CreateTemp(dir, ".ghala-doctor-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func buildDoctorBundle(
@@ -150,7 +190,10 @@ func buildDoctorBundle(
 	df doctorFlags,
 	inspectOpts []ghala.InspectOption,
 	openOpts []ghala.Option,
-) doctorBundle {
+) (doctorBundle, error) {
+	if err := ctx.Err(); err != nil {
+		return doctorBundle{}, err
+	}
 	redacted := !df.noRedact
 	scrubber := newDoctorPathScrubber(df.common.dbPath, df.common.socketPath)
 	scrub := func(s string) string {
@@ -172,18 +215,22 @@ func buildDoctorBundle(
 		SocketPath:     df.common.socketPath,
 	}
 
-	if strings.TrimSpace(df.common.dbPath) != "" {
-		collectDoctorDBProbes(ctx, &bundle, df, inspectOpts, openOpts, scrub)
+	if df.common.dbPath != "" {
+		if err := collectDoctorDBProbes(ctx, &bundle, df, inspectOpts, openOpts, scrub); err != nil {
+			return doctorBundle{}, err
+		}
 	}
-	if strings.TrimSpace(df.common.socketPath) != "" {
-		collectDoctorSocketProbes(ctx, &bundle, df, redacted, scrub)
+	if df.common.socketPath != "" {
+		if err := collectDoctorSocketProbes(ctx, &bundle, df, redacted, scrub); err != nil {
+			return doctorBundle{}, err
+		}
 	}
 
 	if redacted {
 		redactDoctorBundle(&bundle, scrub)
 	}
 	bundle.Healthy = computeDoctorHealth(&bundle)
-	return bundle
+	return bundle, nil
 }
 
 func collectDoctorDBProbes(
@@ -193,7 +240,10 @@ func collectDoctorDBProbes(
 	inspectOpts []ghala.InspectOption,
 	openOpts []ghala.Option,
 	scrub func(string) string,
-) {
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	dbPath := df.common.dbPath
 
 	hdr, err := ghala.InspectHeader(dbPath, inspectOpts...)
@@ -203,12 +253,18 @@ func collectDoctorDBProbes(
 	if err == nil || hdr.FileSizeBytes > 0 || hdr.Superblock.Magic != "" {
 		bundle.Header = &hdr
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	wal, err := ghala.InspectWAL(dbPath, inspectOpts...)
 	if err != nil {
 		bundle.Errors = append(bundle.Errors, "wal: "+scrub(err.Error()))
 	} else {
 		bundle.WAL = &wal
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	fl, err := ghala.InspectFreelist(dbPath, inspectOpts...)
@@ -217,11 +273,17 @@ func collectDoctorDBProbes(
 	} else {
 		bundle.Freelist = &fl
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	if df.skipVerify {
 		bundle.Verify = &doctorVerifySection{Skipped: true}
 	} else {
 		vrep, verr := ghala.VerifyFile(ctx, dbPath, openOpts...)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		sec := &doctorVerifySection{Verified: verr == nil}
 		if verr != nil {
 			msg := scrub(verr.Error())
@@ -247,8 +309,11 @@ func collectDoctorDBProbes(
 
 	roDB, err := ghala.OpenWithContext(ctx, dbPath, openOpts...)
 	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
 		bundle.Errors = append(bundle.Errors, "read_only_open: "+scrub(err.Error()))
-		return
+		return nil
 	}
 	defer func() { _ = roDB.Close() }()
 
@@ -257,6 +322,9 @@ func collectDoctorDBProbes(
 	if df.includeStorage {
 		ts, serr := roDB.StorageStats(ctx, ghala.WithIncludeToast(df.includeToast))
 		if serr != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
+			}
 			bundle.Errors = append(bundle.Errors, "storage: "+scrub(serr.Error()))
 		} else {
 			tableStats = ts
@@ -265,6 +333,7 @@ func collectDoctorDBProbes(
 	}
 	stJSON := buildStatsJSON(roDB.Stats(), tableStats, showTables)
 	bundle.ReadOnlyStats = &stJSON
+	return nil
 }
 
 func collectDoctorSocketProbes(
@@ -273,12 +342,19 @@ func collectDoctorSocketProbes(
 	df doctorFlags,
 	redacted bool,
 	scrub func(string) string,
-) {
+) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	client := newDiagClient(df.common.socketPath)
+	defer client.Close()
 	live := &doctorLiveSection{}
 
 	st, err := client.Stats(ctx)
 	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
 		msg := "live stats: " + scrub(err.Error())
 		live.Errors = append(live.Errors, msg)
 		bundle.Errors = append(bundle.Errors, msg)
@@ -289,6 +365,9 @@ func collectDoctorSocketProbes(
 
 	readers, err := client.Readers(ctx)
 	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
 		msg := "live readers: " + scrub(err.Error())
 		live.Errors = append(live.Errors, msg)
 		bundle.Errors = append(bundle.Errors, msg)
@@ -313,6 +392,9 @@ func collectDoctorSocketProbes(
 
 	slow, err := client.SlowQueries(ctx)
 	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
 		msg := "live slow_queries: " + scrub(err.Error())
 		live.Errors = append(live.Errors, msg)
 		bundle.Errors = append(bundle.Errors, msg)
@@ -338,6 +420,9 @@ func collectDoctorSocketProbes(
 	if df.includeStorage {
 		storage, err := client.Storage(ctx, df.includeToast)
 		if err != nil {
+			if cerr := ctx.Err(); cerr != nil {
+				return cerr
+			}
 			msg := "live storage: " + scrub(err.Error())
 			live.Errors = append(live.Errors, msg)
 			bundle.Errors = append(bundle.Errors, msg)
@@ -348,6 +433,7 @@ func collectDoctorSocketProbes(
 	}
 
 	bundle.Live = live
+	return nil
 }
 
 func redactDoctorBundle(bundle *doctorBundle, scrub func(string) string) {
@@ -419,7 +505,6 @@ func newDoctorPathScrubber(dbPath, socketPath string) *strings.Replacer {
 		if abs, err := filepath.Abs(p); err == nil {
 			variants = append(variants, abs, abs+"-wal", abs+".vacuum-tmp", filepath.Dir(abs))
 		}
-		variants = append(variants, filepath.Dir(p), filepath.Base(p))
 		for _, v := range variants {
 			if len(v) <= 1 || v == "." || v == ".." {
 				continue
@@ -453,9 +538,21 @@ func redactStackPaths(stack string) string {
 	lines := strings.Split(stack, "\n")
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "/") || (len(trimmed) >= 2 && trimmed[1] == ':') {
+		isWin := len(trimmed) >= 3 &&
+			((trimmed[0] >= 'a' && trimmed[0] <= 'z') || (trimmed[0] >= 'A' && trimmed[0] <= 'Z')) &&
+			trimmed[1] == ':' &&
+			(trimmed[2] == '\\' || trimmed[2] == '/')
+		if strings.HasPrefix(trimmed, "/") || isWin {
 			indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
-			lines[i] = indent + "<redacted>/" + filepath.Base(trimmed)
+			base := trimmed
+			if isWin {
+				if idx := strings.LastIndexAny(trimmed, `\/`); idx >= 0 {
+					base = trimmed[idx+1:]
+				}
+			} else {
+				base = filepath.Base(trimmed)
+			}
+			lines[i] = indent + "<redacted>/" + base
 		}
 	}
 	return strings.Join(lines, "\n")
