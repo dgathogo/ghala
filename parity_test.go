@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"ghala.dev"
+	"ghala.dev/inspect"
 	"ghala.dev/internal/db"
 	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
@@ -17,6 +18,7 @@ func TestDTOFieldParity(t *testing.T) {
 		name     string
 		internal reflect.Type
 		public   reflect.Type
+		wantPkg  string
 		allow    map[string]bool
 	}{
 		{
@@ -55,22 +57,28 @@ func TestDTOFieldParity(t *testing.T) {
 			public:   reflect.TypeFor[ghala.TraceHooks](),
 		},
 		{
-			name:     "HeaderInspectReport",
+			name:     "HeaderReport",
 			internal: reflect.TypeFor[pager.HeaderInspectReport](),
-			public:   reflect.TypeFor[ghala.HeaderInspectReport](),
+			public:   reflect.TypeFor[inspect.HeaderReport](),
+			wantPkg:  "ghala.dev/inspect",
 		},
 		{
-			name:     "SuperblockInspect",
+			name:     "Superblock",
 			internal: reflect.TypeFor[page.SuperblockInspect](),
-			public:   reflect.TypeFor[ghala.SuperblockInspect](),
+			public:   reflect.TypeFor[inspect.Superblock](),
+			wantPkg:  "ghala.dev/inspect",
 			allow:    map[string]bool{"RawPrefix": true},
 		},
 	}
 
 	for _, pair := range pairs {
 		t.Run(pair.name, func(t *testing.T) {
-			if pair.public.PkgPath() != "ghala.dev" {
-				t.Fatalf("%s public PkgPath = %q, want ghala.dev", pair.name, pair.public.PkgPath())
+			wantPkg := pair.wantPkg
+			if wantPkg == "" {
+				wantPkg = "ghala.dev"
+			}
+			if pair.public.PkgPath() != wantPkg {
+				t.Fatalf("%s public PkgPath = %q, want %s", pair.name, pair.public.PkgPath(), wantPkg)
 			}
 			for f := range pair.internal.Fields() {
 				if !f.IsExported() || pair.allow[f.Name] {
@@ -78,8 +86,8 @@ func TestDTOFieldParity(t *testing.T) {
 				}
 				if _, ok := pair.public.FieldByName(f.Name); !ok {
 					t.Fatalf(
-						"%s.%s missing from public ghala.%s",
-						pair.internal.Name(), f.Name, pair.public.Name(),
+						"%s.%s missing from public %s.%s",
+						pair.internal.Name(), f.Name, wantPkg, pair.public.Name(),
 					)
 				}
 			}
@@ -89,8 +97,8 @@ func TestDTOFieldParity(t *testing.T) {
 				}
 				if _, ok := pair.internal.FieldByName(f.Name); !ok {
 					t.Fatalf(
-						"ghala.%s.%s has no corresponding field on %s",
-						pair.public.Name(), f.Name, pair.internal.Name(),
+						"%s.%s.%s has no corresponding field on %s",
+						wantPkg, pair.public.Name(), f.Name, pair.internal.Name(),
 					)
 				}
 			}

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"ghala.dev"
+	"ghala.dev/inspect"
 )
 
 func printInspectUsage(w io.Writer) {
@@ -90,9 +91,9 @@ func runInspect(ctx context.Context, args []string, stdin io.Reader, stdout, std
 		}
 	})
 
-	opts := []ghala.InspectOption{ghala.WithInspectRawBase(rawBase)}
+	opts := []inspect.Option{inspect.WithRawBase(rawBase)}
 	if baseOnly {
-		opts = append(opts, ghala.WithInspectBaseOnly(true))
+		opts = append(opts, inspect.WithBaseOnly(true))
 	}
 	key, hasKey, err := resolveRawEncryptionKey(cf, setFlags, stdin, false)
 	if err != nil {
@@ -100,12 +101,12 @@ func runInspect(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	}
 	if hasKey {
 		defer clear(key)
-		opts = append(opts, ghala.WithInspectKey(key))
+		opts = append(opts, inspect.WithKey(key))
 	}
 
 	switch sub {
 	case "header":
-		rep, ierr := ghala.InspectHeader(cf.dbPath, opts...)
+		rep, ierr := inspect.Header(cf.dbPath, opts...)
 		if ierr != nil {
 			if rep.FileSizeBytes > 0 || rep.Superblock.Magic != "" {
 				_ = printInspectHeader(rep, cf.format, stdout)
@@ -114,7 +115,7 @@ func runInspect(ctx context.Context, args []string, stdin io.Reader, stdout, std
 		}
 		return printInspectHeader(rep, cf.format, stdout)
 	case "wal":
-		rep, ierr := ghala.InspectWAL(cf.dbPath, opts...)
+		rep, ierr := inspect.WAL(cf.dbPath, opts...)
 		if ierr != nil {
 			return wrapInspectErr(cf.dbPath, ierr)
 		}
@@ -126,13 +127,13 @@ func runInspect(ctx context.Context, args []string, stdin io.Reader, stdout, std
 		if pageID > math.MaxUint32 {
 			return fmt.Errorf("page id %d out of uint32 range", pageID)
 		}
-		rep, ierr := ghala.InspectPage(cf.dbPath, uint32(pageID), opts...)
+		rep, ierr := inspect.Page(cf.dbPath, uint32(pageID), opts...)
 		if ierr != nil {
 			return wrapInspectErr(cf.dbPath, ierr)
 		}
 		return printInspectPage(rep, cf.format, stdout)
 	case "freelist":
-		rep, ierr := ghala.InspectFreelist(cf.dbPath, opts...)
+		rep, ierr := inspect.Freelist(cf.dbPath, opts...)
 		if ierr != nil {
 			return wrapInspectErr(cf.dbPath, ierr)
 		}
@@ -157,7 +158,7 @@ func writeInspectJSON(v any, format string, w io.Writer) error {
 	return writeJSONValue(w, v, format == "json")
 }
 
-func printInspectHeader(rep ghala.HeaderInspectReport, format string, w io.Writer) error {
+func printInspectHeader(rep inspect.HeaderReport, format string, w io.Writer) error {
 	if format == "json" || format == "jsonl" {
 		return writeInspectJSON(rep, format, w)
 	}
@@ -201,7 +202,7 @@ func printInspectHeader(rep ghala.HeaderInspectReport, format string, w io.Write
 	return err
 }
 
-func printInspectWAL(rep ghala.WALInspectReport, format string, w io.Writer) error {
+func printInspectWAL(rep inspect.WALReport, format string, w io.Writer) error {
 	if format == "json" || format == "jsonl" {
 		return writeInspectJSON(rep, format, w)
 	}
@@ -229,7 +230,7 @@ func printInspectWAL(rep ghala.WALInspectReport, format string, w io.Writer) err
 	return nil
 }
 
-func printInspectPage(rep ghala.PageInspectReport, format string, w io.Writer) error {
+func printInspectPage(rep inspect.PageReport, format string, w io.Writer) error {
 	if format == "json" || format == "jsonl" {
 		return writeInspectJSON(rep, format, w)
 	}
@@ -279,7 +280,7 @@ func printInspectPage(rep ghala.PageInspectReport, format string, w io.Writer) e
 	return nil
 }
 
-func printInspectFreelist(rep ghala.FreelistInspectReport, format string, w io.Writer) error {
+func printInspectFreelist(rep inspect.FreelistReport, format string, w io.Writer) error {
 	if format == "json" || format == "jsonl" {
 		return writeInspectJSON(rep, format, w)
 	}

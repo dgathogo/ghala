@@ -3,15 +3,12 @@ package ghala
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"ghala.dev/internal/db"
-	"ghala.dev/internal/pager"
 	"ghala.dev/internal/vfs"
 )
 
@@ -168,68 +165,6 @@ func TestDBExplain_AllowAnalyzeGuard(t *testing.T) {
 	}
 	if _, err := d.Explain(ctx, `from t`, WithExplainAllowAnalyze(false)); err != nil {
 		t.Fatalf("non-analyze explain with AllowAnalyze(false): %v", err)
-	}
-}
-
-func TestInspectHeaderActiveSlotAndFreelistTrunks(t *testing.T) {
-	ctx := t.Context()
-	missing := filepath.Join(t.TempDir(), "does-not-exist.db")
-	rep, err := InspectHeader(missing)
-	if err == nil {
-		t.Fatal("expected error for missing DB")
-	}
-	if rep.Superblock.ActiveSlot != -1 {
-		t.Fatalf("pre-decode ActiveSlot = %d, want -1", rep.Superblock.ActiveSlot)
-	}
-
-	// buildInspectOptions clears superseded EncryptionKey.
-	var capturedFirst []byte
-	cfg := buildInspectOptions([]InspectOption{
-		inspectOptionFunc(func(o *pager.InspectOptions) {
-			capturedFirst = []byte("12345678901234567890123456789012")
-			o.EncryptionKey = capturedFirst
-		}),
-		WithInspectKey([]byte("abcdefghijklmnopqrstuvwxyz012345")),
-	})
-	defer clear(cfg.EncryptionKey)
-	for i, b := range capturedFirst {
-		if b != 0 {
-			t.Fatalf("superseded EncryptionKey byte %d not cleared: %x", i, b)
-		}
-	}
-
-	// Create and free enough pages to populate a freelist trunk.
-	path := filepath.Join(t.TempDir(), "free.db")
-	d, err := Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.Exec(ctx, `create table big { id = int primary_key, payload = text };`); err != nil {
-		t.Fatal(err)
-	}
-	payload := strings.Repeat("p", 3500)
-	for i := range 30 {
-		q := fmt.Sprintf(`insert big [ { id = %d, payload = '%s' } ];`, i, payload)
-		if _, err := d.Exec(ctx, q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := d.Exec(ctx, `from big | delete`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.Checkpoint(ctx, CheckpointRestart); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	fl, err := InspectFreelist(path)
-	if err != nil {
-		t.Fatalf("InspectFreelist: %v", err)
-	}
-	if len(fl.Trunks) == 0 {
-		t.Fatalf("expected at least one freelist trunk after deleting rows, got %+v", fl)
 	}
 }
 

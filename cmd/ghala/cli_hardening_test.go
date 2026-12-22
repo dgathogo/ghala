@@ -147,7 +147,7 @@ func TestInspect_PartialHeaderCancelAndOpenCLIInputFileEmpty(t *testing.T) {
 
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "bad.ghala")
-	// Write a full 8 KiB file with invalid magic so InspectHeader returns partial FileSizeBytes > 0 alongside err.
+	// Write a full 8 KiB file with invalid magic so inspect.Header returns partial FileSizeBytes > 0 alongside err.
 	if err := os.WriteFile(dbPath, bytes.Repeat([]byte{0xFF}, 8192), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestInspect_PartialHeaderCancelAndOpenCLIInputFileEmpty(t *testing.T) {
 		t.Fatal("expected error for invalid magic header")
 	}
 	if !strings.Contains(out.String(), "file_size_bytes=8192") {
-		t.Fatalf("expected partial InspectHeader output before error, stdout=%q", out.String())
+		t.Fatalf("expected partial inspect.Header output before error, stdout=%q", out.String())
 	}
 
 	// Verify report printed with verified=false reports verify_failed / "verified":false.

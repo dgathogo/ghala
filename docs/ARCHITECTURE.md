@@ -7,8 +7,9 @@
 Dependencies are unidirectional: a lower layer never imports a higher one (enforced by `depguard` in `.golangci.yml`):
 
 ```
-cmd/ghala ──► ghala (root)
+cmd/ghala ──► ghala (root), inspect
 diag      ──► ghala (root)
+inspect   ──► internal/{db,pager,page,vfs}
 ghala (root) ──► internal/{driver,db,record,pager,page,vfs}
 internal/driver ──► internal/{db,vfs}
 internal/db ──► internal/{stmt,exec,plan,eval,catalog,prql,prql/ir,prql/token,btree,fts,ftsindex,jsonb,valcmp,record,pager,page,vfs}
@@ -46,8 +47,9 @@ Leaf packages (stdlib only): internal/vfs, internal/page, internal/jsonb, intern
 | `ghala` *(root)* | Public `*ghala.DB` API, `Open`, `OpenReaderAt`, `OpenSQL`, `(*DB).SQLDB`, `Option`s, `(*Rows).ScanStruct`, `VerifyFile`, and sentinel errors |
 | `internal/jsonb` | Stdlib-only leaf package for binary JSONB codecs |
 | `internal/fts`, `internal/ftsindex` | Text tokenizers, BM25F scoring, and paged full-text index primitives |
+| `inspect` | Read-only offline forensic inspection (`Header`, `WAL`, `Page`, `Freelist`) for database and WAL files |
 | `diag` | Strictly read-only HTTP-over-Unix-socket diagnostics handler and server (`NewHandler`, `StartUnix`, `ListenUnix`) importing only `$gostd` and root `ghala.dev` |
-| `cmd/ghala` | Zero-internal-import CLI and interactive REPL importing only `$gostd` and root `ghala.dev` |
+| `cmd/ghala` | CLI and interactive REPL importing only `$gostd`, root `ghala.dev`, and `ghala.dev/inspect` |
 
 ## Front-end boundary
 
@@ -80,7 +82,7 @@ Leaf packages (stdlib only): internal/vfs, internal/page, internal/jsonb, intern
 
 ## Package boundaries (enforced by `depguard` in `.golangci.yml`)
 
-- Every internal and top-level package uses strict unidirectional `depguard` allow-lists (`token-layering`, `syntax-layering`, `ir-layering`, `sema-layering`, `vfs-stdlib-only`, `simvfs-stdlib-plus-vfs`, `page-stdlib-only`, `pager-layering`, `record-layering`, `btree-layering`, `catalog-layering`, `valcmp-layering`, `jsonb-layering`, `fts-layering`, `ftsindex-layering`, `plan-layering`, `eval-layering`, `exec-layering`, `stmt-layering`, `db-layering`, `driver-layering`, `ghala-layering`, `diag-layering`, `cmd-ghala-public-only`).
+- Every internal and top-level package uses strict unidirectional `depguard` allow-lists (`token-layering`, `syntax-layering`, `ir-layering`, `sema-layering`, `vfs-stdlib-only`, `simvfs-stdlib-plus-vfs`, `page-stdlib-only`, `pager-layering`, `record-layering`, `btree-layering`, `catalog-layering`, `valcmp-layering`, `jsonb-layering`, `fts-layering`, `ftsindex-layering`, `plan-layering`, `eval-layering`, `exec-layering`, `stmt-layering`, `db-layering`, `driver-layering`, `ghala-layering`, `inspect-layering`, `diag-layering`, `cmd-ghala-public-only`).
 - `internal/driver` imports only `$gostd`, `ghala.dev/internal/vfs`, and `ghala.dev/internal/db` (never root `ghala.dev`).
 - All JSON encoding/decoding uses `encoding/json/v2` / `encoding/json/jsontext` (`json-v2-only`).
 

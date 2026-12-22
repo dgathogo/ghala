@@ -330,6 +330,7 @@ linters:
             - "!**/internal/**"
             - "!**/cmd/**"
             - "!**/diag/**"
+            - "!**/inspect/**"
             - "!**/benchmarks/**"
           allow:
             - $gostd
@@ -339,6 +340,16 @@ linters:
             - ghala.dev/internal/record
             - ghala.dev/internal/db
             - ghala.dev/internal/driver
+        inspect-layering:
+          list-mode: strict
+          files:
+            - "**/inspect/**"
+          allow:
+            - $gostd
+            - ghala.dev/internal/vfs
+            - ghala.dev/internal/page
+            - ghala.dev/internal/pager
+            - ghala.dev/internal/db
         diag-layering:
           list-mode: strict
           files:
@@ -353,6 +364,7 @@ linters:
           allow:
             - $gostd
             - ghala.dev
+            - ghala.dev/inspect
         json-v2-only:
           list-mode: lax
           files:

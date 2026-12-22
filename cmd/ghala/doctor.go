@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"ghala.dev"
+	"ghala.dev/inspect"
 )
 
 type doctorVerifySection struct {
@@ -34,24 +35,24 @@ type doctorLiveSection struct {
 }
 
 type doctorBundle struct {
-	GhalaVersion   string                       `json:"ghala_version"`
-	GeneratedAtUTC string                       `json:"generated_at_utc"`
-	GoVersion      string                       `json:"go_version"`
-	GOOS           string                       `json:"goos"`
-	GOARCH         string                       `json:"goarch"`
-	NumCPU         int                          `json:"num_cpu"`
-	Redacted       bool                         `json:"redacted"`
-	Healthy        bool                         `json:"healthy"`
-	DBPath         string                       `json:"db_path,omitempty"`
-	SocketPath     string                       `json:"socket_path,omitempty"`
-	DBSaltRedacted bool                         `json:"db_salt_redacted,omitempty"`
-	Header         *ghala.HeaderInspectReport   `json:"header,omitempty"`
-	WAL            *ghala.WALInspectReport      `json:"wal,omitempty"`
-	Freelist       *ghala.FreelistInspectReport `json:"freelist,omitempty"`
-	Verify         *doctorVerifySection         `json:"verify,omitempty"`
-	ReadOnlyStats  *statsJSON                   `json:"read_only_stats,omitempty"`
-	Live           *doctorLiveSection           `json:"live,omitempty"`
-	Errors         []string                     `json:"errors,omitempty"`
+	GhalaVersion   string                  `json:"ghala_version"`
+	GeneratedAtUTC string                  `json:"generated_at_utc"`
+	GoVersion      string                  `json:"go_version"`
+	GOOS           string                  `json:"goos"`
+	GOARCH         string                  `json:"goarch"`
+	NumCPU         int                     `json:"num_cpu"`
+	Redacted       bool                    `json:"redacted"`
+	Healthy        bool                    `json:"healthy"`
+	DBPath         string                  `json:"db_path,omitempty"`
+	SocketPath     string                  `json:"socket_path,omitempty"`
+	DBSaltRedacted bool                    `json:"db_salt_redacted,omitempty"`
+	Header         *inspect.HeaderReport   `json:"header,omitempty"`
+	WAL            *inspect.WALReport      `json:"wal,omitempty"`
+	Freelist       *inspect.FreelistReport `json:"freelist,omitempty"`
+	Verify         *doctorVerifySection    `json:"verify,omitempty"`
+	ReadOnlyStats  *statsJSON              `json:"read_only_stats,omitempty"`
+	Live           *doctorLiveSection      `json:"live,omitempty"`
+	Errors         []string                `json:"errors,omitempty"`
 }
 
 type doctorFlags struct {
@@ -120,7 +121,7 @@ func runDoctor(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 		return err
 	}
 
-	var inspectOpts []ghala.InspectOption
+	var inspectOpts []inspect.Option
 	openOpts := []ghala.Option{
 		ghala.WithReadOnly(true),
 		ghala.WithAutoCheckpoint(0),
@@ -132,7 +133,7 @@ func runDoctor(ctx context.Context, args []string, stdin io.Reader, stdout, stde
 	}
 	if hasKey {
 		defer clear(key)
-		inspectOpts = append(inspectOpts, ghala.WithInspectKey(key))
+		inspectOpts = append(inspectOpts, inspect.WithKey(key))
 		openOpts = append(openOpts, ghala.WithEncryption(key))
 	}
 
@@ -188,7 +189,7 @@ func writeFileAtomic0600(dst string, data []byte) error {
 func buildDoctorBundle(
 	ctx context.Context,
 	df doctorFlags,
-	inspectOpts []ghala.InspectOption,
+	inspectOpts []inspect.Option,
 	openOpts []ghala.Option,
 ) (doctorBundle, error) {
 	if err := ctx.Err(); err != nil {
@@ -237,7 +238,7 @@ func collectDoctorDBProbes(
 	ctx context.Context,
 	bundle *doctorBundle,
 	df doctorFlags,
-	inspectOpts []ghala.InspectOption,
+	inspectOpts []inspect.Option,
 	openOpts []ghala.Option,
 	scrub func(string) string,
 ) error {
@@ -246,7 +247,7 @@ func collectDoctorDBProbes(
 	}
 	dbPath := df.common.dbPath
 
-	hdr, err := ghala.InspectHeader(dbPath, inspectOpts...)
+	hdr, err := inspect.Header(dbPath, inspectOpts...)
 	if err != nil {
 		bundle.Errors = append(bundle.Errors, "header: "+scrub(err.Error()))
 	}
@@ -257,7 +258,7 @@ func collectDoctorDBProbes(
 		return err
 	}
 
-	wal, err := ghala.InspectWAL(dbPath, inspectOpts...)
+	wal, err := inspect.WAL(dbPath, inspectOpts...)
 	if err != nil {
 		bundle.Errors = append(bundle.Errors, "wal: "+scrub(err.Error()))
 	} else {
@@ -267,7 +268,7 @@ func collectDoctorDBProbes(
 		return err
 	}
 
-	fl, err := ghala.InspectFreelist(dbPath, inspectOpts...)
+	fl, err := inspect.Freelist(dbPath, inspectOpts...)
 	if err != nil {
 		bundle.Errors = append(bundle.Errors, "freelist: "+scrub(err.Error()))
 	} else {
