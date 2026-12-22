@@ -147,16 +147,14 @@ func TestOptimizeQuery_NilAndUnsupported(t *testing.T) {
 		t.Fatalf("cyclic pipeline err = %v, want ErrCyclicPlan", err)
 	}
 
-	// Unsupported group body / non-base-table search transforms.
-	unsupportedQueries := []string{
-		`from users | group { org_id } (take 1)`,
-		`from users | aggregate { n = count } | search "hello"`,
+	// Unsupported group body returns ErrUnsupported; invalid search placement returns ErrInvalidPlan.
+	pTake := compilePipeline(t, cat, `from users | group { org_id } (take 1)`)
+	if _, err := plan.OptimizeQuery(pTake, plan.OptimizeOptions{Catalog: cat}); !errors.Is(err, plan.ErrUnsupported) {
+		t.Errorf("group take: err = %v, want ErrUnsupported", err)
 	}
-	for _, q := range unsupportedQueries {
-		p := compilePipeline(t, cat, q)
-		if _, err := plan.OptimizeQuery(p, plan.OptimizeOptions{Catalog: cat}); !errors.Is(err, plan.ErrUnsupported) {
-			t.Errorf("%q: err = %v, want ErrUnsupported", q, err)
-		}
+	pSearch := compilePipeline(t, cat, `from users | aggregate { n = count } | search "hello"`)
+	if _, err := plan.OptimizeQuery(pSearch, plan.OptimizeOptions{Catalog: cat}); !errors.Is(err, plan.ErrInvalidPlan) {
+		t.Errorf("search after aggregate: err = %v, want ErrInvalidPlan", err)
 	}
 }
 

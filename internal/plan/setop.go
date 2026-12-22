@@ -69,6 +69,14 @@ func reconcileSetOpColumn(lCol, rCol ir.Column, hasR bool) (ir.Column, error) {
 		return ir.Column{}, fmt.Errorf("%w: setop enum column %q mismatch (%d vs %d)",
 			ErrInvalidPlan, lCol.Name, lCol.EnumID, rCol.EnumID)
 	}
+	if lt == ir.TypeEnum && lCol.EnumID == 0 && rCol.EnumID != 0 {
+		out := cloneColumn(lCol)
+		out.EnumID = rCol.EnumID
+		if out.TypeName == "" && rCol.TypeName != "" {
+			out.TypeName = rCol.TypeName
+		}
+		return out, nil
+	}
 	if (lt == ir.TypeComposite || lt == ir.TypeTuple) && (len(lCol.Fields) > 0 || len(rCol.Fields) > 0) {
 		if len(lCol.Fields) != len(rCol.Fields) {
 			return ir.Column{}, fmt.Errorf("%w: setop struct column %q field count %d != %d",
@@ -203,8 +211,22 @@ func branchMatchesSetOpSchema(branchCols, outCols []ir.Column, colMap []int) boo
 		if colMap[i] != i {
 			return false
 		}
-		if branchCols[i].Type != c.Type || !strings.EqualFold(branchCols[i].Name, c.Name) ||
-			branchCols[i].EnumID != c.EnumID {
+		if !columnSchemasMatch(branchCols[i], c) {
+			return false
+		}
+	}
+	return true
+}
+
+func columnSchemasMatch(a, b ir.Column) bool {
+	if a.Type != b.Type || !strings.EqualFold(a.Name, b.Name) || a.EnumID != b.EnumID || a.FieldID != b.FieldID {
+		return false
+	}
+	if len(a.Fields) != len(b.Fields) {
+		return false
+	}
+	for i := range a.Fields {
+		if !columnSchemasMatch(a.Fields[i], b.Fields[i]) {
 			return false
 		}
 	}
@@ -422,6 +444,50 @@ func isSafeWidenedIntComparison(conj ir.Expr, targetOutCol int) bool {
 	}
 }
 
+func findFieldByID(fields []ir.Column, fieldID int) (ir.Column, bool) {
+	if fieldID <= 0 {
+		return ir.Column{}, false
+	}
+	found := false
+	var match ir.Column
+	for i := range fields {
+		if fields[i].FieldID == fieldID {
+			if found {
+				return ir.Column{}, false
+			}
+			match = fields[i]
+			found = true
+		}
+	}
+	return match, found
+}
+
+func hasWidenedField(outCol, branchCol ir.Column, path []int) bool {
+	if len(path) == 0 {
+		if outCol.Type == ir.TypeFloat && branchCol.Type == ir.TypeInt {
+			return true
+		}
+		if (outCol.Type == ir.TypeComposite || outCol.Type == ir.TypeTuple) &&
+			(branchCol.Type == ir.TypeComposite || branchCol.Type == ir.TypeTuple) {
+			if len(outCol.Fields) != len(branchCol.Fields) {
+				return true
+			}
+			for i := range outCol.Fields {
+				if hasWidenedField(outCol.Fields[i], branchCol.Fields[i], nil) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	of, okOut := findFieldByID(outCol.Fields, path[0])
+	bf, okBr := findFieldByID(branchCol.Fields, path[0])
+	if !okOut || !okBr {
+		return true
+	}
+	return hasWidenedField(of, bf, path[1:])
+}
+
 func rewriteFilterForSetOpBranch(
 	c ir.Expr,
 	outCols []ir.Column,
@@ -445,9 +511,8 @@ func rewriteFilterForSetOpBranch(
 		}
 		bIdx := colMap[ref.Index]
 		if bIdx >= 0 && bIdx < len(branchCols) &&
-			outCols[ref.Index].Type == ir.TypeFloat &&
-			branchCols[bIdx].Type == ir.TypeInt {
-			if !isSafeWidenedIntComparison(c, ref.Index) {
+			hasWidenedField(outCols[ref.Index], branchCols[bIdx], ref.Path) {
+			if len(ref.Path) > 0 || !isSafeWidenedIntComparison(c, ref.Index) {
 				widenedBlocked = true
 				return false
 			}

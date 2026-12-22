@@ -947,6 +947,9 @@ func exprTypeIdentity(
 	case *ir.Unary:
 		return ex.Type, "", 0, nil
 	case *ir.Binary:
+		if ex.Op == token.TokenCoalesce {
+			return reconcileTwoExprIdentities(ex.Left, ex.Right, ex.Type, schema)
+		}
 		if ex.Op == token.TokenSlash || ex.Op == token.TokenPow {
 			return ir.TypeFloat, "", 0, nil
 		}
@@ -957,6 +960,10 @@ func exprTypeIdentity(
 		switch ex.Func {
 		case "std.min", "std.max":
 			if len(ex.Args) == 1 {
+				return exprTypeIdentity(ex.Args[0].Value, schema)
+			}
+		case "std.first", "std.last", "std.lag", "std.lead":
+			if len(ex.Args) >= 1 {
 				return exprTypeIdentity(ex.Args[0].Value, schema)
 			}
 		case "std.concat_array":
@@ -976,10 +983,122 @@ func exprTypeIdentity(
 	case *ir.RowRef:
 		return ex.Type, "", 0, nil
 	case *ir.Case:
+		var acc typeIdentity
+		have := false
+		for _, br := range ex.Branches {
+			t, tn, eid, flds := exprTypeIdentity(br.Value, schema)
+			if t == ir.TypeNull {
+				continue
+			}
+			if t == ir.TypeUnknown {
+				return ir.TypeUnknown, "", 0, nil
+			}
+			cand := typeIdentity{typ: t, typeName: tn, enumID: eid, fields: flds}
+			if !have {
+				acc = cand
+				have = true
+				continue
+			}
+			acc = mergeTypeIdentity(acc, cand)
+			if acc.typ == ir.TypeUnknown {
+				return ir.TypeUnknown, "", 0, nil
+			}
+		}
+		if have {
+			return acc.typ, acc.typeName, acc.enumID, acc.fields
+		}
 		return ex.Type, "", 0, nil
 	default:
 		return ir.TypeUnknown, "", 0, nil
 	}
+}
+
+type typeIdentity struct {
+	typ      ir.Type
+	typeName string
+	enumID   int
+	fields   []ir.Column
+}
+
+func reconcileTwoExprIdentities(
+	a, b ir.Expr,
+	fallback ir.Type,
+	schema []ir.Column,
+) (ir.Type, string, int, []ir.Column) {
+	at, aName, aEnum, aFields := exprTypeIdentity(a, schema)
+	bt, bName, bEnum, bFields := exprTypeIdentity(b, schema)
+	aNull := at == ir.TypeNull
+	bNull := bt == ir.TypeNull
+	switch {
+	case aNull && bNull:
+		return fallback, "", 0, nil
+	case at == ir.TypeUnknown || bt == ir.TypeUnknown:
+		return ir.TypeUnknown, "", 0, nil
+	case aNull:
+		return bt, bName, bEnum, bFields
+	case bNull:
+		return at, aName, aEnum, aFields
+	default:
+		m := mergeTypeIdentity(
+			typeIdentity{typ: at, typeName: aName, enumID: aEnum, fields: aFields},
+			typeIdentity{typ: bt, typeName: bName, enumID: bEnum, fields: bFields},
+		)
+		return m.typ, m.typeName, m.enumID, m.fields
+	}
+}
+
+func mergeTypeIdentity(a, b typeIdentity) typeIdentity {
+	if a.typ == b.typ {
+		if a.typ == ir.TypeEnum {
+			if a.enumID != 0 && b.enumID != 0 && a.enumID != b.enumID {
+				return typeIdentity{typ: ir.TypeUnknown}
+			}
+			enumID := a.enumID
+			if enumID == 0 {
+				enumID = b.enumID
+			}
+			typeName := a.typeName
+			if typeName == "" {
+				typeName = b.typeName
+			}
+			return typeIdentity{typ: ir.TypeEnum, typeName: typeName, enumID: enumID}
+		}
+		if a.typ == ir.TypeComposite || a.typ == ir.TypeTuple {
+			if len(a.fields) == 0 || len(a.fields) != len(b.fields) {
+				return typeIdentity{typ: a.typ}
+			}
+			merged := make([]ir.Column, len(a.fields))
+			for i := range a.fields {
+				af, bf := a.fields[i], b.fields[i]
+				if af.FieldID != bf.FieldID || !strings.EqualFold(af.Name, bf.Name) {
+					return typeIdentity{typ: a.typ}
+				}
+				mf := mergeTypeIdentity(
+					typeIdentity{typ: af.Type, typeName: af.TypeName, enumID: af.EnumID, fields: af.Fields},
+					typeIdentity{typ: bf.Type, typeName: bf.TypeName, enumID: bf.EnumID, fields: bf.Fields},
+				)
+				if mf.typ == ir.TypeUnknown {
+					return typeIdentity{typ: a.typ}
+				}
+				col := cloneColumn(af)
+				col.Type = mf.typ
+				col.TypeName = mf.typeName
+				col.EnumID = mf.enumID
+				col.Fields = mf.fields
+				merged[i] = col
+			}
+			typeName := a.typeName
+			if typeName != b.typeName {
+				typeName = ""
+			}
+			return typeIdentity{typ: a.typ, typeName: typeName, fields: merged}
+		}
+		return a
+	}
+	if (a.typ == ir.TypeInt && b.typ == ir.TypeFloat) || (a.typ == ir.TypeFloat && b.typ == ir.TypeInt) {
+		return typeIdentity{typ: ir.TypeFloat}
+	}
+	return typeIdentity{typ: ir.TypeUnknown}
 }
 
 func columnForExpr(e ir.Expr, name string, segs []string, schema []ir.Column) ir.Column {

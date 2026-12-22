@@ -2,6 +2,7 @@ package plan_test
 
 import (
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -514,5 +515,109 @@ func TestPlanSetOp_FilterPushdown(t *testing.T) {
 	}
 	if _, ok := physWF.Root.(*plan.PhysicalSetOp); !ok {
 		t.Fatalf("expected safe widened comparison to push below SetOp, got:\n%s", physWF.Explain())
+	}
+}
+
+func TestSetOp_WidenedIntComparisonBoundaries(t *testing.T) {
+	cat := buildTestCatalog(t)
+	makeWiden := func(pred ir.Expr) *ir.Pipeline {
+		return &ir.Pipeline{
+			Relation: &ir.Relation{
+				Columns: []ir.Column{{Name: "x", Type: ir.TypeInt}, {Name: "y", Type: ir.TypeInt}},
+				Rows: [][]ir.Expr{{
+					&ir.Literal{Value: int64(10), Type: ir.TypeInt},
+					&ir.Literal{Value: int64(5), Type: ir.TypeInt},
+				}},
+			},
+			Columns: []ir.Column{{Name: "x", Type: ir.TypeInt}, {Name: "y", Type: ir.TypeInt}},
+			Transforms: []ir.Transform{
+				&ir.SetOp{
+					Kind: "append",
+					Relation: &ir.Pipeline{
+						Relation: &ir.Relation{
+							Columns: []ir.Column{{Name: "x", Type: ir.TypeFloat}, {Name: "y", Type: ir.TypeInt}},
+							Rows: [][]ir.Expr{{
+								&ir.Literal{Value: 10.5, Type: ir.TypeFloat},
+								&ir.Literal{Value: int64(5), Type: ir.TypeInt},
+							}},
+						},
+						Columns: []ir.Column{{Name: "x", Type: ir.TypeFloat}, {Name: "y", Type: ir.TypeInt}},
+					},
+				},
+				&ir.Filter{Predicate: pred},
+			},
+		}
+	}
+	xRef := func() *ir.ColumnRef { return &ir.ColumnRef{Index: 0, Name: "x", Type: ir.TypeFloat} }
+	yRef := func() *ir.ColumnRef { return &ir.ColumnRef{Index: 1, Name: "y", Type: ir.TypeInt} }
+	fLit := func(v float64) *ir.Literal { return &ir.Literal{Value: v, Type: ir.TypeFloat} }
+
+	for _, tc := range []struct {
+		name     string
+		pred     ir.Expr
+		wantPush bool
+	}{
+		{"eq_2pow53_stay", &ir.Binary{Op: token.TokenEq, Left: xRef(), Right: fLit(1 << 53), Type: ir.TypeBool}, false},
+		{
+			"eq_neg2pow53_stay",
+			&ir.Binary{Op: token.TokenEq, Left: xRef(), Right: fLit(-(1 << 53)), Type: ir.TypeBool},
+			false,
+		},
+		{"eq_nan_stay", &ir.Binary{Op: token.TokenEq, Left: xRef(), Right: fLit(math.NaN()), Type: ir.TypeBool}, false},
+		{
+			"eq_pos_inf_stay",
+			&ir.Binary{Op: token.TokenEq, Left: xRef(), Right: fLit(math.Inf(1)), Type: ir.TypeBool},
+			false,
+		},
+		{
+			"arith_stay",
+			&ir.Binary{
+				Op: token.TokenGt,
+				Left: &ir.Binary{
+					Op:    token.TokenPlus,
+					Left:  xRef(),
+					Right: &ir.Literal{Value: int64(1), Type: ir.TypeInt},
+					Type:  ir.TypeFloat,
+				},
+				Right: fLit(5),
+				Type:  ir.TypeBool,
+			},
+			false,
+		},
+		{"col_vs_col_stay", &ir.Binary{Op: token.TokenEq, Left: xRef(), Right: yRef(), Type: ir.TypeBool}, false},
+		{
+			"param_stay",
+			&ir.Binary{Op: token.TokenEq, Left: xRef(), Right: &ir.Param{Index: 0, Type: ir.TypeFloat}, Type: ir.TypeBool},
+			false,
+		},
+		{
+			"int_lit_push",
+			&ir.Binary{Op: token.TokenGt, Left: xRef(), Right: &ir.Literal{Value: int64(5), Type: ir.TypeInt}, Type: ir.TypeBool},
+			true,
+		},
+		{"flipped_lit_push", &ir.Binary{Op: token.TokenLt, Left: fLit(5.5), Right: xRef(), Type: ir.TypeBool}, true},
+		{"is_null_push", &ir.IsNull{Expr: xRef(), Not: true}, true},
+		{
+			"std_eq_push",
+			&ir.Call{Func: "std.eq", Args: []ir.CallArg{{Value: xRef()}, {Value: fLit(10.0)}}, Type: ir.TypeBool},
+			true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			phys, err := plan.OptimizeQuery(
+				makeWiden(tc.pred),
+				plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}},
+			)
+			if err != nil {
+				t.Fatalf("OptimizeQuery(%s): %v", tc.name, err)
+			}
+			_, topFilter := phys.Root.(*plan.PhysicalFilter)
+			if tc.wantPush && topFilter {
+				t.Fatalf("%s expected push below SetOp, got:\n%s", tc.name, phys.Explain())
+			}
+			if !tc.wantPush && !topFilter {
+				t.Fatalf("%s expected PhysicalFilter above SetOp, got:\n%s", tc.name, phys.Explain())
+			}
+		})
 	}
 }

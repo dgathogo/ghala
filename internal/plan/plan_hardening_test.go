@@ -161,3 +161,68 @@ func TestPlan_ViewExpansionBudget(t *testing.T) {
 		t.Fatalf("diamond view DAG err = %v, want ErrCyclicPlan (total view expansions)", err)
 	}
 }
+
+func TestPlan_PipelineBlocksRowKey_CycleReturnsCyclicErr(t *testing.T) {
+	cat := buildJoinTestCatalog(t)
+	cyclic := &ir.Pipeline{Source: "users"}
+	cyclic.Subquery = cyclic
+	if _, err := plan.OptimizeQuery(cyclic, plan.OptimizeOptions{
+		Catalog:       cat,
+		IncludeRowKey: true,
+	}); !errors.Is(err, plan.ErrCyclicPlan) {
+		t.Fatalf("cyclic pipeline with IncludeRowKey err = %v, want ErrCyclicPlan", err)
+	}
+}
+
+func TestPlan_SearchRejectsFalliblePreFilter(t *testing.T) {
+	cat := buildFTSTestCatalog(t)
+	qBad := `from articles | filter (1 / articles.id == 0) | search "hello"`
+	if _, err := plan.OptimizeQuery(
+		compilePipeline(t, cat, qBad),
+		plan.OptimizeOptions{Catalog: cat},
+	); !errors.Is(err, plan.ErrInvalidPlan) {
+		t.Fatalf("fallible pre-search filter err = %v, want ErrInvalidPlan", err)
+	}
+	// Bound parameters and non-overflowing negative literals remain allowed before search.
+	for _, qOK := range []string{
+		`from articles | filter (articles.id == $1) | search "hello"`,
+		`from articles | filter (articles.id == -1) | search "hello"`,
+	} {
+		if _, err := plan.OptimizeQuery(
+			compilePipeline(t, cat, qOK),
+			plan.OptimizeOptions{Catalog: cat},
+		); err != nil {
+			t.Fatalf("valid pre-search filter %q failed: %v", qOK, err)
+		}
+	}
+}
+
+func TestPlan_JoinOnFallibleSingleSideNotPushed(t *testing.T) {
+	cat := buildJoinTestCatalog(t)
+	q := `from users | join logs (users.id == logs.user_id && (1 / logs.user_id == 0))`
+	phys, err := plan.OptimizeQuery(
+		compilePipeline(t, cat, q),
+		plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}},
+	)
+	if err != nil {
+		t.Fatalf("OptimizeQuery: %v", err)
+	}
+	if !strings.Contains(phys.Explain(), "residual=1 /") {
+		t.Fatalf("expected fallible single-side join ON conjunct to stay in residual, got:\n%s", phys.Explain())
+	}
+}
+
+func TestPlan_ThreeWayIdentityOrderJoinPreservesPlan(t *testing.T) {
+	cat := buildJoinTestCatalog(t)
+	q := `from users | join logs (users.id == logs.user_id) | join logs2 = logs (users.id == logs2.user_id)`
+	phys, err := plan.OptimizeQuery(
+		compilePipeline(t, cat, q),
+		plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}},
+	)
+	if err != nil {
+		t.Fatalf("OptimizeQuery: %v", err)
+	}
+	if !strings.Contains(phys.Explain(), "Join(") && !strings.Contains(phys.Explain(), "HashJoin(") {
+		t.Fatalf("expected join plan, got:\n%s", phys.Explain())
+	}
+}

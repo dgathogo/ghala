@@ -304,18 +304,25 @@ func pushFilterIntoAggregate(pred ir.Expr, agg *LogicalAggregate) LogicalNode {
 	}
 }
 
+const maxAggFilterRewriteNodes = 512
+
 func rewriteFilterForAggregate(c ir.Expr, agg *LogicalAggregate) (ir.Expr, bool) {
 	if c == nil || len(agg.GroupKeys) == 0 {
 		return nil, false
 	}
 	numKeys := len(agg.GroupKeys)
+	budget := maxAggFilterRewriteNodes
 
 	// Step 1: expand output ColumnRefs through PostExprs into (GroupKeys ++ Aggs) space.
-	var expandPost func(ir.Expr) (ir.Expr, bool)
-	expandPost = func(e ir.Expr) (ir.Expr, bool) {
+	var expandPost func(ir.Expr, int) (ir.Expr, bool)
+	expandPost = func(e ir.Expr, depth int) (ir.Expr, bool) {
 		if e == nil {
 			return nil, true
 		}
+		if depth > maxExprWalkDepth || budget <= 0 {
+			return nil, false
+		}
+		budget--
 		switch ex := e.(type) {
 		case *ir.ColumnRef:
 			if ex.Index < 0 || ex.Index >= len(agg.OutputCols) {
@@ -349,7 +356,7 @@ func rewriteFilterForAggregate(c ir.Expr, agg *LogicalAggregate) (ir.Expr, bool)
 		default:
 			okAll := true
 			out, _ := mapExprChildren(e, func(ch ir.Expr) (ir.Expr, error) {
-				r, ok := expandPost(ch)
+				r, ok := expandPost(ch, depth+1)
 				if !ok {
 					okAll = false
 					return ch, nil
@@ -363,7 +370,7 @@ func rewriteFilterForAggregate(c ir.Expr, agg *LogicalAggregate) (ir.Expr, bool)
 		}
 	}
 
-	mid, ok := expandPost(c)
+	mid, ok := expandPost(c, 0)
 	if !ok {
 		return nil, false
 	}
@@ -371,7 +378,13 @@ func rewriteFilterForAggregate(c ir.Expr, agg *LogicalAggregate) (ir.Expr, bool)
 	// Step 2: ensure mid references at least one group key and zero aggregate slots.
 	usesGroupKey := false
 	valid := true
+	walkBudget := maxAggFilterRewriteNodes
 	ir.WalkExpr(mid, func(node ir.Expr) bool {
+		if walkBudget <= 0 {
+			valid = false
+			return false
+		}
+		walkBudget--
 		switch ex := node.(type) {
 		case *ir.ColumnRef:
 			if ex.Index < 0 || ex.Index >= numKeys {
@@ -390,11 +403,15 @@ func rewriteFilterForAggregate(c ir.Expr, agg *LogicalAggregate) (ir.Expr, bool)
 	}
 
 	// Step 3: expand group key ColumnRefs into agg.Child schema space.
-	var expandKeys func(ir.Expr) (ir.Expr, bool)
-	expandKeys = func(e ir.Expr) (ir.Expr, bool) {
+	var expandKeys func(ir.Expr, int) (ir.Expr, bool)
+	expandKeys = func(e ir.Expr, depth int) (ir.Expr, bool) {
 		if e == nil {
 			return nil, true
 		}
+		if depth > maxExprWalkDepth || budget <= 0 {
+			return nil, false
+		}
+		budget--
 		switch ex := e.(type) {
 		case *ir.ColumnRef:
 			if ex.Index < 0 || ex.Index >= numKeys {
@@ -423,7 +440,7 @@ func rewriteFilterForAggregate(c ir.Expr, agg *LogicalAggregate) (ir.Expr, bool)
 		default:
 			okAll := true
 			out, _ := mapExprChildren(e, func(ch ir.Expr) (ir.Expr, error) {
-				r, ok := expandKeys(ch)
+				r, ok := expandKeys(ch, depth+1)
 				if !ok {
 					okAll = false
 					return ch, nil
@@ -437,7 +454,7 @@ func rewriteFilterForAggregate(c ir.Expr, agg *LogicalAggregate) (ir.Expr, bool)
 		}
 	}
 
-	return expandKeys(mid)
+	return expandKeys(mid, 0)
 }
 
 func planAggregateNode(n *LogicalAggregate, pctx physCtx) (PhysicalNode, error) {

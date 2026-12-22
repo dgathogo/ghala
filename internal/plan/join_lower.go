@@ -270,6 +270,13 @@ func tryPlanIndexNestedLoopJoin(
 	equiByRightCol := make(map[int][]int)
 	for i, kp := range equi {
 		if ref, ok := kp.RightExpr.(*ir.ColumnRef); ok && len(ref.Path) == 0 {
+			if ref.Index >= 0 && ref.Index < len(rightScan.Columns) &&
+				rightScan.Columns[ref.Index].Type == ir.TypeEnum {
+				refEnumID := rightScan.Columns[ref.Index].EnumID
+				if kp.LeftEnumID == 0 || kp.LeftEnumID != refEnumID {
+					continue
+				}
+			}
 			equiByRightCol[ref.Index] = append(equiByRightCol[ref.Index], i)
 		}
 	}

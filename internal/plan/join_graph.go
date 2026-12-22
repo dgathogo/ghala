@@ -445,13 +445,13 @@ func pushFilterIntoJoin(conjuncts []ir.Expr, j *LogicalJoin) LogicalNode {
 	for _, c := range splitConjuncts(j.On) {
 		ul, ur := exprSideUse(c, leftLen)
 		switch {
-		case ul && !ur:
+		case ul && !ur && isPureErrorFreeExpr(c):
 			if side == ir.JoinInner || side == ir.JoinRight || side == ir.JoinSemi {
 				leftPush = append(leftPush, c)
 			} else {
 				onKeep = append(onKeep, c)
 			}
-		case !ul && ur:
+		case !ul && ur && isPureErrorFreeExpr(c):
 			if side == ir.JoinInner || side == ir.JoinLeft || side == ir.JoinSemi || side == ir.JoinAnti {
 				rightPush = append(rightPush, remapExprCols(c, rightRemap))
 			} else {
@@ -715,13 +715,21 @@ func flattenInnerJoin(
 	if !flattenInnerJoin(j.Right, rCols, origOff+lLen, leaves, preds) {
 		return false
 	}
-	// Shift j.On by origOff to global [0..totalCols) space.
-	shiftMap := make([]int, len(j.Schema()))
-	for i := range shiftMap {
-		shiftMap[i] = origOff + i
-	}
-	for _, c := range splitConjuncts(j.On) {
-		*preds = append(*preds, innerJoinGlobalPred{expr: remapExprCols(c, shiftMap)})
+	if j.On != nil {
+		if origOff == 0 {
+			for _, c := range splitConjuncts(j.On) {
+				*preds = append(*preds, innerJoinGlobalPred{expr: c})
+			}
+		} else {
+			// Shift j.On by origOff to global [0..totalCols) space.
+			shiftMap := make([]int, len(j.Schema()))
+			for i := range shiftMap {
+				shiftMap[i] = origOff + i
+			}
+			for _, c := range splitConjuncts(j.On) {
+				*preds = append(*preds, innerJoinGlobalPred{expr: remapExprCols(c, shiftMap)})
+			}
+		}
 	}
 	return true
 }
@@ -843,10 +851,24 @@ func buildOrderedInnerJoin(
 		}
 	}
 	if isIdentityOrder {
-		cp := *orig
-		cp.Left = reorderInnerJoins(orig.Left, stats)
-		cp.Right = reorderInnerJoins(orig.Right, stats)
-		return &cp
+		for i := range leaves {
+			leaves[i].node = reorderInnerJoins(leaves[i].node, stats)
+		}
+		var splice func(n LogicalNode, idx *int) LogicalNode
+		splice = func(n LogicalNode, idx *int) LogicalNode {
+			j, ok := n.(*LogicalJoin)
+			if !ok || j.Side != ir.JoinInner {
+				lf := leaves[*idx].node
+				*idx++
+				return lf
+			}
+			cp := *j
+			cp.Left = splice(j.Left, idx)
+			cp.Right = splice(j.Right, idx)
+			return &cp
+		}
+		idx := 0
+		return splice(orig, &idx)
 	}
 	for i := range leaves {
 		leaves[i].node = reorderInnerJoins(leaves[i].node, stats)

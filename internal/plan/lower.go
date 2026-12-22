@@ -100,7 +100,14 @@ func baseOpts(opts OptimizeOptions) OptimizeOptions {
 }
 
 func pipelineBlocksRowKey(p *ir.Pipeline) bool {
+	visited := make(map[*ir.Pipeline]bool)
+	depth := 0
 	for cur := p; cur != nil; cur = cur.Subquery {
+		if visited[cur] || depth > maxSubqueryDepth {
+			return true
+		}
+		visited[cur] = true
+		depth++
 		if cur.Relation != nil {
 			return true
 		}

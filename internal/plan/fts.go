@@ -113,6 +113,51 @@ func textIndexNameOrEmpty(idx *catalog.TextIndexDef) string {
 	return idx.Name
 }
 
+func isSafePreSearchFilter(e ir.Expr) bool {
+	if e == nil {
+		return true
+	}
+	switch ex := e.(type) {
+	case *ir.Literal, *ir.BlobLit, *ir.EnumRef, *ir.ColumnRef, *ir.RowRef, *ir.Param:
+		return true
+	case *ir.IsNull:
+		return isSafePreSearchFilter(ex.Expr)
+	case *ir.Unary:
+		switch ex.Op {
+		case token.TokenNot:
+			return isSafePreSearchFilter(ex.Expr)
+		case token.TokenPlus, token.TokenMinus:
+			lit, ok := ex.Expr.(*ir.Literal)
+			if !ok {
+				return false
+			}
+			if lit.Type == ir.TypeFloat {
+				_, ok := lit.Value.(float64)
+				return ok
+			}
+			if lit.Type == ir.TypeInt {
+				v, ok := lit.Value.(int64)
+				return ok && (ex.Op == token.TokenPlus || v != math.MinInt64)
+			}
+			return false
+		default:
+			return false
+		}
+	case *ir.Binary:
+		switch ex.Op {
+		case token.TokenAnd, token.TokenOr,
+			token.TokenEq, token.TokenNeq,
+			token.TokenLt, token.TokenLte,
+			token.TokenGt, token.TokenGte:
+			return isSafePreSearchFilter(ex.Left) && isSafePreSearchFilter(ex.Right)
+		default:
+			return false
+		}
+	default:
+		return false
+	}
+}
+
 func lowerSearchTransform(input LogicalNode, s *ir.SearchTransform) (LogicalNode, error) {
 	if s == nil {
 		return nil, fmt.Errorf("%w: nil search transform", ErrInvalidPlan)
@@ -125,13 +170,19 @@ func lowerSearchTransform(input LogicalNode, s *ir.SearchTransform) (LogicalNode
 		if !isFilter {
 			break
 		}
+		if !isSafePreSearchFilter(f.Predicate) {
+			return nil, fmt.Errorf(
+				"%w: filter before search must be pure and error-free",
+				ErrInvalidPlan,
+			)
+		}
 		pulledFilters = append(pulledFilters, f.Predicate)
 		cur = f.Input
 	}
 
 	scan, ok := cur.(*LogicalScan)
 	if !ok || scan.Table == nil {
-		return nil, fmt.Errorf("%w: search requires a base table scan", ErrUnsupported)
+		return nil, fmt.Errorf("%w: search requires a base table scan", ErrInvalidPlan)
 	}
 
 	tidx, allowedFields, err := resolveSearchTextIndex(scan.Table, s)
@@ -198,7 +249,7 @@ func lowerSearchTransform(input LogicalNode, s *ir.SearchTransform) (LogicalNode
 				if used[replacedIdx] {
 					return nil, fmt.Errorf(
 						"%w: filter before search cannot reference overwritten score column %q",
-						ErrUnsupported,
+						ErrInvalidPlan,
 						s.Score,
 					)
 				}
@@ -217,7 +268,7 @@ func lowerSearchTransform(input LogicalNode, s *ir.SearchTransform) (LogicalNode
 					used := make([]bool, len(scan.Columns))
 					collectExprColRefs(pulledFilters[i], used)
 					if used[userLen] {
-						return nil, fmt.Errorf("%w: filter before search cannot reference row key", ErrUnsupported)
+						return nil, fmt.Errorf("%w: filter before search cannot reference row key", ErrInvalidPlan)
 					}
 				}
 			} else {
