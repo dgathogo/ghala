@@ -204,55 +204,81 @@ func CollectStorageStats(
 	return out, nil
 }
 
+const maxToastRowScratchBytes = 64 * 1024
+
+func forEachTableToast(
+	ctx context.Context,
+	r pager.PageReader,
+	tbl *catalog.TableDef,
+	maxValBytes uint32,
+	fn func(colIdx int, ovfIDs []page.ID) error,
+) (retErr error) {
+	recSchema := tbl.RecordSchema()
+	if !schemaHasVariableColumns(recSchema) {
+		return nil
+	}
+	cur, err := (btree.Table{Root: tbl.RootPageID, MaxValueBytes: maxValBytes}).OpenCursor(ctx, r)
+	if err != nil {
+		return NormalizeError(err)
+	}
+	defer func() {
+		if cerr := cur.Close(); cerr != nil && retErr == nil {
+			retErr = NormalizeError(cerr)
+		}
+	}()
+
+	var rowScratch []byte
+	ok, err := cur.First(ctx)
+	if err != nil {
+		return NormalizeError(err)
+	}
+	for ok {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rowBytes, err := cur.ValueInto(ctx, rowScratch[:0])
+		if err != nil {
+			return NormalizeError(err)
+		}
+		if cap(rowBytes) <= maxToastRowScratchBytes {
+			rowScratch = rowBytes
+		}
+		toasts, err := record.InspectToastPointers(rowBytes, recSchema)
+		if err != nil {
+			return NormalizeError(err)
+		}
+		for _, tc := range toasts {
+			ovfIDs, err := record.VerifyToast(ctx, r, tc.Pointer, maxValBytes)
+			if err != nil {
+				return NormalizeError(err)
+			}
+			if err := fn(tc.ColIdx, ovfIDs); err != nil {
+				return err
+			}
+		}
+		ok, err = cur.Next(ctx)
+		if err != nil {
+			return NormalizeError(err)
+		}
+	}
+	return nil
+}
+
 func countTableColumnToastPages(
 	ctx context.Context,
 	r pager.PageReader,
 	tbl *catalog.TableDef,
 	maxValBytes uint32,
 ) (int, error) {
-	recSchema := tbl.RecordSchema()
-	if !schemaHasVariableColumns(recSchema) {
-		return 0, nil
-	}
-	cur, err := (btree.Table{Root: tbl.RootPageID, MaxValueBytes: maxValBytes}).OpenCursor(ctx, r)
-	if err != nil {
-		return 0, NormalizeError(err)
-	}
-	defer func() { _ = cur.Close() }()
-
 	seen := make(map[page.ID]struct{})
-	ok, err := cur.First(ctx)
+	err := forEachTableToast(ctx, r, tbl, maxValBytes, func(_ int, ovfIDs []page.ID) error {
+		for _, oid := range ovfIDs {
+			seen[oid] = struct{}{}
+		}
+		return nil
+	})
 	if err != nil {
-		return 0, NormalizeError(err)
-	}
-	for ok {
-		if err := ctx.Err(); err != nil {
-			return 0, err
-		}
-		rowBytes, err := cur.Value(ctx)
-		if err != nil {
-			return 0, NormalizeError(err)
-		}
-		toasts, err := record.InspectToastPointers(rowBytes, recSchema)
-		if err != nil {
-			return 0, NormalizeError(err)
-		}
-		for _, tc := range toasts {
-			ovfIDs, err := record.VerifyToast(ctx, r, tc.Pointer, maxValBytes)
-			if err != nil {
-				return 0, NormalizeError(err)
-			}
-			for _, oid := range ovfIDs {
-				seen[oid] = struct{}{}
-			}
-		}
-		ok, err = cur.Next(ctx)
-		if err != nil {
-			return 0, NormalizeError(err)
-		}
-	}
-	if err := cur.Close(); err != nil {
-		return 0, NormalizeError(err)
+		return 0, err
 	}
 	return len(seen), nil
 }

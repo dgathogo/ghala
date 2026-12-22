@@ -136,6 +136,21 @@ func (a *pageAccountant) markAll(ids []page.ID, label string) error {
 	return nil
 }
 
+func (a *pageAccountant) markAllLazy(ids []page.ID, labelFn func() string) error {
+	for _, id := range ids {
+		if id == page.SuperblockPageID || uint32(id) >= a.totalPages {
+			return a.mark(id, labelFn())
+		}
+		word := uint32(id) >> 6
+		bit := uint64(1) << (uint32(id) & 63)
+		if a.visited[word]&bit != 0 {
+			return a.mark(id, labelFn())
+		}
+		a.visited[word] |= bit
+	}
+	return nil
+}
+
 func (a *pageAccountant) assertComplete() error {
 	for id := uint32(1); id < a.totalPages; id++ {
 		if a.visited[id>>6]&(uint64(1)<<(id&63)) == 0 {
@@ -285,47 +300,13 @@ func verifyTableColumnToasts(
 	maxValBytes uint32,
 	report *VerifyReport,
 ) error {
-	cur, err := (btree.Table{Root: tbl.RootPageID, MaxValueBytes: maxValBytes}).OpenCursor(ctx, tx)
-	if err != nil {
-		return NormalizeError(err)
-	}
-	defer func() { _ = cur.Close() }()
-
-	recSchema := tbl.RecordSchema()
-	ok, err := cur.First(ctx)
-	if err != nil {
-		return NormalizeError(err)
-	}
-	for ok {
-		if err := ctx.Err(); err != nil {
+	return forEachTableToast(ctx, tx, tbl, maxValBytes, func(colIdx int, ovfIDs []page.ID) error {
+		if err := acc.markAllLazy(ovfIDs, func() string {
+			return fmt.Sprintf("toast %s col %d", tbl.Name, colIdx)
+		}); err != nil {
 			return err
 		}
-		rowBytes, err := cur.Value(ctx)
-		if err != nil {
-			return NormalizeError(err)
-		}
-		toasts, err := record.InspectToastPointers(rowBytes, recSchema)
-		if err != nil {
-			return NormalizeError(err)
-		}
-		for _, tc := range toasts {
-			ovfIDs, err := record.VerifyToast(ctx, tx, tc.Pointer, maxValBytes)
-			if err != nil {
-				return NormalizeError(err)
-			}
-			label := fmt.Sprintf("toast %s col %d", tbl.Name, tc.ColIdx)
-			if err := acc.markAll(ovfIDs, label); err != nil {
-				return err
-			}
-			report.ToastPages += len(ovfIDs)
-		}
-		ok, err = cur.Next(ctx)
-		if err != nil {
-			return NormalizeError(err)
-		}
-	}
-	if err := cur.Close(); err != nil {
-		return NormalizeError(err)
-	}
-	return nil
+		report.ToastPages += len(ovfIDs)
+		return nil
+	})
 }

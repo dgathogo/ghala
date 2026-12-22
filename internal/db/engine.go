@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -15,6 +16,7 @@ import (
 	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/ftsindex"
+	"ghala.dev/internal/page"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/record"
@@ -165,6 +167,24 @@ func (o Options) Validate() error {
 	}
 	if len(o.EncryptionKey) != 0 && len(o.EncryptionKey) != 32 {
 		return fmt.Errorf("%w: encryption key must be 32 bytes", ErrInvalidKey)
+	}
+	if o.ReservedBytes != 0 {
+		if len(o.EncryptionKey) == 0 {
+			return fmt.Errorf(
+				"%w: ReservedBytes %d requires encryption key",
+				ErrInvalidArgument,
+				o.ReservedBytes,
+			)
+		}
+		if o.ReservedBytes < page.MinEncryptedReserve || o.ReservedBytes > page.MaxEncryptedReserve {
+			return fmt.Errorf(
+				"%w: ReservedBytes %d must be between %d and %d",
+				ErrInvalidArgument,
+				o.ReservedBytes,
+				page.MinEncryptedReserve,
+				page.MaxEncryptedReserve,
+			)
+		}
 	}
 	if o.SlowQueryThreshold < 0 {
 		return fmt.Errorf("%w: negative SlowQueryThreshold %s", ErrInvalidArgument, o.SlowQueryThreshold)
@@ -347,6 +367,7 @@ func OpenReaderAt(ctx context.Context, r io.ReaderAt, size int64, opts Options) 
 	p, err := pager.OpenReaderAt(r, size, pager.Options{
 		ReadOnly:          true,
 		EncryptionKey:     normOpts.EncryptionKey,
+		ReservedBytes:     normOpts.ReservedBytes,
 		CacheSizeBytes:    normOpts.CacheSizeBytes,
 		Logger:            normOpts.Logger,
 		Now:               normOpts.Now,
@@ -510,9 +531,13 @@ func (e *Engine) Close() error {
 
 	err := e.pager.Close()
 	if err != nil {
-		e.writeMu.Lock()
-		e.closing = false
-		e.writeMu.Unlock()
+		if errors.Is(err, pager.ErrTxActive) {
+			e.writeMu.Lock()
+			e.closing = false
+			e.writeMu.Unlock()
+			return NormalizeError(err)
+		}
+		e.closed.Store(true)
 		return NormalizeError(err)
 	}
 	e.closed.Store(true)
@@ -689,7 +714,13 @@ func (e *Engine) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, 
 	}
 	var cat *catalog.Catalog
 	if opts.Tx == nil {
-		cat = e.catMgr.Latest()
+		rtx, err := e.BeginRead(ctx)
+		if err != nil {
+			return VerifyReport{}, err
+		}
+		defer func() { _ = rtx.Close() }()
+		opts.Tx = rtx.tx
+		cat = rtx.cat
 	}
 	return VerifyDatabase(ctx, e.pager, cat, opts)
 }
@@ -793,6 +824,33 @@ func (e *Engine) newMemoryAccount() *eval.MemoryAccount {
 	return eval.NewMemoryAccount(e.workMemBytes, nil)
 }
 
+type lazyVirtualTableProvider struct {
+	eng          *Engine
+	reader       pager.PageReader
+	wcat         *catalog.WriteCatalog
+	selfReaderID uint64
+}
+
+var _ exec.VirtualTableProvider = (*lazyVirtualTableProvider)(nil)
+
+func (p *lazyVirtualTableProvider) OpenVirtual(
+	ctx context.Context,
+	cat *catalog.Catalog,
+	name string,
+	cols []uint16,
+) (exec.VirtualCursor, error) {
+	vt := NewProvider(ProviderConfig{
+		ReadSequence:        sequenceWatermarkReader(p.reader, p.wcat),
+		ReadAllSequences:    allSequenceWatermarksReader(p.reader, p.wcat),
+		LiveMetricsReader:   p.eng.liveTelemetryMetrics,
+		StorageStatsReader:  p.eng.newStorageStatsReader(p.reader),
+		ActiveReadersReader: p.eng.ActiveReaders,
+		SelfReaderID:        p.selfReaderID,
+		SlowQueryReader:     p.eng.SlowQueries,
+	})
+	return vt.OpenVirtual(ctx, cat, name, cols)
+}
+
 func (e *Engine) newExecContext(
 	txReader pager.PageReader,
 	cat *catalog.Catalog,
@@ -805,15 +863,12 @@ func (e *Engine) newExecContext(
 		ftsCache = e.ftsCache
 		selfReaderID = rtx.ID()
 	}
-	vt := NewProvider(ProviderConfig{
-		ReadSequence:        sequenceWatermarkReader(txReader, wcat),
-		ReadAllSequences:    allSequenceWatermarksReader(txReader, wcat),
-		LiveMetricsReader:   e.liveTelemetryMetrics,
-		StorageStatsReader:  e.newStorageStatsReader(txReader),
-		ActiveReadersReader: e.ActiveReaders,
-		SelfReaderID:        selfReaderID,
-		SlowQueryReader:     e.SlowQueries,
-	})
+	vt := &lazyVirtualTableProvider{
+		eng:          e,
+		reader:       txReader,
+		wcat:         wcat,
+		selfReaderID: selfReaderID,
+	}
 	return &exec.ExecContext{
 		PageReader:    txReader,
 		Catalog:       cat,
@@ -832,14 +887,11 @@ func (e *Engine) newStmtContext(
 	wcat *catalog.WriteCatalog,
 	params eval.Params,
 ) *stmt.StmtContext {
-	vt := NewProvider(ProviderConfig{
-		ReadSequence:        sequenceWatermarkReader(rw, wcat),
-		ReadAllSequences:    allSequenceWatermarksReader(rw, wcat),
-		LiveMetricsReader:   e.liveTelemetryMetrics,
-		StorageStatsReader:  e.newStorageStatsReader(rw),
-		ActiveReadersReader: e.ActiveReaders,
-		SlowQueryReader:     e.SlowQueries,
-	})
+	vt := &lazyVirtualTableProvider{
+		eng:    e,
+		reader: rw,
+		wcat:   wcat,
+	}
 	return &stmt.StmtContext{
 		RW:            rw,
 		WCat:          wcat,

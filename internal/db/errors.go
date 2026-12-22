@@ -309,6 +309,7 @@ var errorMappingTable = []errMappingRule{
 		canonical: ErrUnimplemented,
 		targets: []error{
 			prql.ErrUnimplemented,
+			plan.ErrUnsupported,
 			stmt.ErrUnimplemented,
 			eval.ErrUnimplemented,
 		},
@@ -344,7 +345,6 @@ var errorMappingTable = []errMappingRule{
 			catalog.ErrTypeCycle,
 			catalog.ErrDependency,
 			catalog.ErrSequenceOverflow,
-			plan.ErrUnsupported,
 			plan.ErrInvalidPlan,
 			plan.ErrCyclicPlan,
 			eval.ErrInvalidArgument,
@@ -494,8 +494,10 @@ func NormalizeQueryError(err error, source string) error {
 	if semErr, ok := errors.AsType[*SemanticError](err); ok && semErr != nil {
 		return err
 	}
-	if syn := tryParseSyntaxError(err, source); syn != nil {
-		return syn
+	if !hasCanonicalSentinel(norm) {
+		if syn := tryParseSyntaxError(err, source); syn != nil {
+			return syn
+		}
 	}
 	if synErr, ok := errors.AsType[*SyntaxError](norm); ok && synErr != nil {
 		if synErr.Source == "" && source != "" {
@@ -523,31 +525,28 @@ func NormalizeQueryError(err error, source string) error {
 	return norm
 }
 
-var lexerErrorMessages = []string{
-	"unterminated string literal",
-	"unterminated quoted identifier",
-	"invalid date literal",
-	"invalid escape sequence",
-	"input exceeds maximum source size",
-	"identifier exceeds maximum length of 128 bytes",
-	"empty quoted identifier",
-	"invalid hex blob literal",
-	"s-string SQL literals are not supported",
-	"invalid UTF-8 in statement stream",
-	"unclosed '",
-	"unexpected closing '",
-	"mismatched '",
+var lexerSyntaxSentinels = []error{
+	prql.ErrUnterminatedString,
+	prql.ErrUnterminatedQuotedIdent,
+	prql.ErrInvalidDate,
+	prql.ErrInvalidEscape,
+	prql.ErrInputTooLarge,
+	prql.ErrIdentTooLong,
+	prql.ErrEmptyIdent,
+	prql.ErrInvalidBlob,
+	prql.ErrUnsupportedSyntax,
+	prql.ErrInvalidUTF8,
 }
 
 func tryParseSyntaxError(err error, source string) *SyntaxError {
 	msg := err.Error()
 	const prefix = "syntax error at line "
-	if _, rest, ok := strings.Cut(msg, prefix); ok {
+	if rest, ok := strings.CutPrefix(msg, prefix); ok {
 		if linePart, afterCol, ok := strings.Cut(rest, ", column "); ok {
 			lineNum, lerr := strconv.Atoi(linePart)
-			if colPart, errMsg, ok := strings.Cut(afterCol, ": "); lerr == nil && ok {
+			if colPart, errMsg, ok := strings.Cut(afterCol, ": "); lerr == nil && ok && lineNum > 0 {
 				colNum, cerr := strconv.Atoi(colPart)
-				if cerr == nil {
+				if cerr == nil && colNum > 0 {
 					return &SyntaxError{
 						Line:    lineNum,
 						Column:  colNum,
@@ -559,8 +558,8 @@ func tryParseSyntaxError(err error, source string) *SyntaxError {
 			}
 		}
 	}
-	for _, lexMsg := range lexerErrorMessages {
-		if strings.Contains(msg, lexMsg) {
+	for _, target := range lexerSyntaxSentinels {
+		if errors.Is(err, target) {
 			return &SyntaxError{
 				Line:    1,
 				Column:  1,
@@ -568,6 +567,17 @@ func tryParseSyntaxError(err error, source string) *SyntaxError {
 				Source:  source,
 				Err:     &canonicalError{sentinel: ErrInvalidArgument, cause: err},
 			}
+		}
+	}
+	if strings.HasPrefix(msg, "prql: unclosed '") ||
+		strings.HasPrefix(msg, "prql: unexpected closing '") ||
+		strings.HasPrefix(msg, "prql: mismatched '") {
+		return &SyntaxError{
+			Line:    1,
+			Column:  1,
+			Message: msg,
+			Source:  source,
+			Err:     &canonicalError{sentinel: ErrInvalidArgument, cause: err},
 		}
 	}
 	return nil
@@ -594,7 +604,6 @@ var semanticSentinels = []error{
 	prql.ErrDuplicateName,
 	prql.ErrInvalidArgument,
 	prql.ErrInvalidLiteral,
-	plan.ErrUnsupported,
 	plan.ErrInvalidPlan,
 	plan.ErrCyclicPlan,
 	plan.ErrNotFound,
