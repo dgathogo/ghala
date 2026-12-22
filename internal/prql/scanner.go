@@ -999,6 +999,9 @@ func (s *StatementScanner) scanBacktickIdentBody(pos int) (int, error) {
 			if pos == start {
 				return 0, syntax.ErrEmptyIdent
 			}
+			if pos-start > syntax.MaxIdentBytes {
+				return 0, syntax.ErrIdentTooLong
+			}
 			return pos + size, nil
 		}
 		pos += size
