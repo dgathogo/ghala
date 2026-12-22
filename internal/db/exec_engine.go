@@ -147,7 +147,7 @@ func (e *Engine) executeCompiledPipeline(
 		}
 		if cp.IsAnalyze() {
 			var cerr error
-			_, pagesRead, cerr = materializeAndCloseOperatorWithStats(ctx, op, collectTrace, false)
+			_, pagesRead, cerr = materializeAndCloseOperatorWithStats(ctx, op, ectx.Mem, collectTrace, false)
 			if cerr != nil {
 				if onClose != nil {
 					_ = onClose()
@@ -188,7 +188,7 @@ func (e *Engine) executeCompiledPipeline(
 		if collectTrace {
 			tMat = e.now()
 		}
-		matChunks, pagesRead, merr := materializeAndCloseOperatorWithStats(ctx, op, collectTrace, true)
+		matChunks, pagesRead, merr := materializeAndCloseOperatorWithStats(ctx, op, ectx.Mem, collectTrace, true)
 		if onClose != nil {
 			if cerr := onClose(); cerr != nil && merr == nil {
 				merr = cerr
@@ -257,7 +257,7 @@ func (e *Engine) execLoweredInWriteTx(
 		}
 		rows, err := e.executePipelineStmt(
 			ctx, query, s.Pipeline, filterNamedArgs(spec, stmtPA, allowUnusedNamed),
-			rw, wcat.Current(), wcat, nil, materialize || !needRows, false,
+			rw, wcat.Current(), wcat, nil, materialize, false,
 		)
 		if err != nil {
 			return nil, ExecResult{}, err
@@ -360,7 +360,11 @@ func (e *Engine) wrapDMLResult(
 	colNames, prqlCols := columnNamesFromAssignments(assigns, len(colTypes))
 	collectTrace := e.collectQueryStats()
 	if materialize {
-		matChunks, pagesRead, merr := materializeAndCloseOperatorWithStats(ctx, op, collectTrace, true)
+		var mem *eval.MemoryAccount
+		if sctx != nil {
+			mem = sctx.Mem
+		}
+		matChunks, pagesRead, merr := materializeAndCloseOperatorWithStats(ctx, op, mem, collectTrace, true)
 		if merr != nil {
 			return nil, ExecResult{}, NormalizeError(merr)
 		}

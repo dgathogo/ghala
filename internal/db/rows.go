@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -39,11 +41,13 @@ type Rows struct {
 	matIdx    int
 	isMat     bool
 
-	hasRow bool
-	err    error
-	closed atomic.Bool
-	eof    bool
-	trace  *rowsTraceState
+	hasRow    bool
+	err       error
+	closed    atomic.Bool
+	closeOnce sync.Once
+	closeErr  error
+	eof       bool
+	trace     *rowsTraceState
 
 	colMeta    []colMeta
 	schemaKey  string
@@ -158,6 +162,7 @@ func closeChunks(chunks []*eval.Chunk) {
 func materializeAndCloseOperatorWithStats(
 	ctx context.Context,
 	op exec.Operator,
+	mem *eval.MemoryAccount,
 	collectStats, keepChunks bool,
 ) ([]*eval.Chunk, int64, error) {
 	if op == nil {
@@ -194,7 +199,7 @@ func materializeAndCloseOperatorWithStats(
 				chunkSchema[i] = col.ColumnType()
 			}
 		}
-		dst, err := eval.NewChunk(chunkSchema, n, nil)
+		dst, err := eval.NewChunk(chunkSchema, n, mem)
 		if err != nil {
 			closeChunks(chunks)
 			return nil, 0, err
@@ -282,6 +287,14 @@ func (r *Rows) ensureRowBuf() error {
 }
 
 // ScanDriverRow copies the current row into dst as database/sql/driver.Value elements.
+func wrapScanColumnErr(colIdx int, err error) error {
+	norm := NormalizeError(err)
+	if isHighPrioritySentinel(norm) {
+		return fmt.Errorf("column %d: %w", colIdx, norm)
+	}
+	return fmt.Errorf("%w: column %d: %w", ErrInvalidArgument, colIdx, norm)
+}
+
 func (r *Rows) ScanDriverRow(dst []driver.Value) error {
 	ch, phys, ok := r.CurrentChunkRow()
 	if !ok {
@@ -295,10 +308,11 @@ func (r *Rows) ScanDriverRow(dst []driver.Value) error {
 			len(dst),
 		)
 	}
-	for i, col := range ch.Cols {
-		v, err := vectorRowToDriverValue(col, phys)
+	dst = dst[:len(ch.Cols)]
+	for i := range dst {
+		v, err := vectorRowToDriverValue(ch.Cols[i], phys)
 		if err != nil {
-			return fmt.Errorf("%w: column %d: %w", ErrInvalidArgument, i, err)
+			return wrapScanColumnErr(i, err)
 		}
 		dst[i] = v
 	}
@@ -330,90 +344,59 @@ func vectorRowToDriverValue(vec *eval.Vector, phys int) (driver.Value, error) {
 		return slices.Clone(vec.BytesAt(phys)), nil
 	case record.TypeEnum:
 		return int64(int16(vec.Ints()[phys])), nil
-	case record.TypeJSON, record.TypeStruct:
-		return recordValueToDriverValue(vec.GetValue(phys))
-	default:
-		return nil, nil
-	}
-}
-
-func recordValueToDriverValue(val record.Value) (driver.Value, error) {
-	if val.IsNull() {
-		return nil, nil
-	}
-	switch val.Type() {
-	case record.TypeBool:
-		return val.Bool(), nil
-	case record.TypeInt:
-		return val.Int64(), nil
-	case record.TypeFloat:
-		return val.Float64(), nil
-	case record.TypeText:
-		return val.Text(), nil
-	case record.TypeBlob:
-		return slices.Clone(val.Bytes()), nil
 	case record.TypeJSON:
-		b, err := jsonb.ToJSON(val.Bytes())
-		if err != nil {
-			return nil, err
-		}
-		return b, nil
-	case record.TypeDate:
-		return time.Unix(int64(val.DateDays())*record.SecondsPerDay, 0).UTC(), nil
-	case record.TypeTime:
-		return formatTimeNanos(val.TimeNanos()), nil
-	case record.TypeTimestamp:
-		sec, nsec := val.Timestamp()
-		return time.Unix(sec, int64(nsec)).UTC(), nil
-	case record.TypeUUID:
-		u := val.UUID()
-		return slices.Clone(u[:]), nil
-	case record.TypeEnum:
-		return int64(val.Enum()), nil
+		return jsonb.ToJSON(vec.BytesAt(phys))
 	case record.TypeStruct:
-		anyVal, err := recordValueToStructJSONAny(val)
+		anyVal, err := vectorToStructJSONAny(vec, phys)
 		if err != nil {
 			return nil, err
 		}
 		return json.Marshal(anyVal)
 	default:
-		return nil, nil
+		return nil, fmt.Errorf("%w: unsupported column type %d", ErrCorrupt, vec.Type())
 	}
 }
 
-func recordValueToStructJSONAny(val record.Value) (any, error) {
-	if val.IsNull() {
+func vectorToStructJSONAny(vec *eval.Vector, phys int) (any, error) {
+	if vec.IsNull(phys) {
 		return nil, nil
 	}
-	switch val.Type() {
+	switch vec.Type() {
 	case record.TypeBool:
-		return val.Bool(), nil
+		return vec.Bools()[phys], nil
 	case record.TypeInt:
-		return val.Int64(), nil
+		return vec.Ints()[phys], nil
 	case record.TypeFloat:
-		return val.Float64(), nil
+		return vec.Floats()[phys], nil
 	case record.TypeText:
-		return val.Text(), nil
+		return string(vec.BytesAt(phys)), nil
 	case record.TypeBlob:
-		return slices.Clone(val.Bytes()), nil
+		return slices.Clone(vec.BytesAt(phys)), nil
 	case record.TypeJSON:
-		return jsonb.ToJSONString(val.Bytes())
+		b, err := jsonb.ToJSON(vec.BytesAt(phys))
+		if err != nil {
+			return nil, err
+		}
+		return jsontext.Value(b), nil
 	case record.TypeDate:
-		return time.Unix(int64(val.DateDays())*record.SecondsPerDay, 0).UTC().Format(time.DateOnly), nil
+		return time.Unix(int64(int32(vec.Ints()[phys]))*record.SecondsPerDay, 0).UTC().Format(time.DateOnly), nil
 	case record.TypeTime:
-		return formatTimeNanos(val.TimeNanos()), nil
+		return formatTimeNanos(vec.Ints()[phys]), nil
 	case record.TypeTimestamp:
-		sec, nsec := val.Timestamp()
-		return time.Unix(sec, int64(nsec)).UTC().Format(time.RFC3339Nano), nil
+		return time.Unix(vec.Ints()[phys], int64(vec.Nanos()[phys])).UTC().Format(time.RFC3339Nano), nil
 	case record.TypeUUID:
-		return formatUUID(val.UUID()), nil
+		u, err := extractUUIDVec(vec, phys)
+		if err != nil {
+			return nil, err
+		}
+		return formatUUID(u), nil
 	case record.TypeEnum:
-		return int64(val.Enum()), nil
+		return int64(int16(vec.Ints()[phys])), nil
 	case record.TypeStruct:
-		fields := val.StructFields()
-		out := make([]any, len(fields))
-		for i, f := range fields {
-			v, err := recordValueToStructJSONAny(f)
+		numFields := vec.NumChildren()
+		out := make([]any, numFields)
+		for i := range numFields {
+			v, err := vectorToStructJSONAny(vec.Child(i), phys)
 			if err != nil {
 				return nil, err
 			}
@@ -421,7 +404,7 @@ func recordValueToStructJSONAny(val record.Value) (any, error) {
 		}
 		return out, nil
 	default:
-		return nil, nil
+		return nil, fmt.Errorf("%w: unsupported column type %d", ErrCorrupt, vec.Type())
 	}
 }
 
@@ -586,7 +569,7 @@ func (r *Rows) Scan(dest ...any) error {
 	}
 	for i, d := range dest {
 		if err := scanVectorInto(ch.Cols[i], phys, d); err != nil {
-			return fmt.Errorf("%w: column %d: %w", ErrInvalidArgument, i, err)
+			return wrapScanColumnErr(i, err)
 		}
 	}
 	return nil
@@ -893,7 +876,7 @@ func vectorValueToAny(vec *eval.Vector, phys int) (any, error) {
 		}
 		return out, nil
 	default:
-		return nil, nil
+		return nil, fmt.Errorf("%w: unsupported column type %d", ErrCorrupt, vec.Type())
 	}
 }
 
@@ -923,77 +906,86 @@ func (r *Rows) Err() error {
 
 // Close releases operator resources and any ephemeral transaction.
 func (r *Rows) Close() error {
-	if r == nil || !r.closed.CompareAndSwap(false, true) {
+	if r == nil {
 		return nil
 	}
-	r.hasRow = false
-	r.rowBufValid = false
-	r.curChunk = nil
-	closeChunks(r.matChunks)
-	r.matChunks = nil
+	first := false
+	r.closeOnce.Do(func() {
+		first = true
+		r.closed.Store(true)
+		r.hasRow = false
+		r.rowBufValid = false
+		r.curChunk = nil
+		closeChunks(r.matChunks)
+		r.matChunks = nil
 
-	var opErr, closeErr error
-	tr := r.trace
-	if r.op != nil {
-		if tr != nil {
-			tr.pagesRead += sumOperatorPagesRead(r.op)
-			t0 := tr.nowFn()
-			opErr = r.op.Close()
-			tr.activeDur += tr.nowFn().Sub(t0)
-			tr.hasActiveDur = true
-		} else {
-			opErr = r.op.Close()
+		var opErr, closeErr error
+		tr := r.trace
+		if r.op != nil {
+			if tr != nil {
+				tr.pagesRead += sumOperatorPagesRead(r.op)
+				t0 := tr.nowFn()
+				opErr = r.op.Close()
+				tr.activeDur += tr.nowFn().Sub(t0)
+				tr.hasActiveDur = true
+			} else {
+				opErr = r.op.Close()
+			}
+			r.op = nil
 		}
-		r.op = nil
-	}
-	if tr != nil && tr.mem != nil {
-		tr.peakMem = max(tr.peakMem, tr.mem.Peak())
-	}
-	if r.onClose != nil {
-		closeErr = r.onClose()
-		r.onClose = nil
-	}
-	normErr := NormalizeError(errors.Join(opErr, closeErr))
-	if tr != nil && tr.doneOnce.CompareAndSwap(false, true) {
-		hasDoneHook := tr.hooks != nil && tr.hooks.OnQueryDone != nil
-		if hasDoneHook || tr.slowLog != nil {
-			now := tr.nowFn()
-			totalDur := max(now.Sub(tr.openStart), 0)
-			doneErr := r.err
-			if doneErr == nil {
-				doneErr = normErr
-			}
-			if hasDoneHook {
-				tr.hooks.OnQueryDone(tr.ctx, QueryDoneInfo{
-					Query:                 tr.query,
-					OpenDuration:          tr.openDur,
-					ExecActiveDuration:    tr.activeDur,
-					TotalLifetimeDuration: totalDur,
-					Rows:                  tr.rowsCount,
-					PagesRead:             tr.pagesRead,
-					PeakWorkMemBytes:      tr.peakMem,
-					PlanCacheHit:          tr.cacheHit,
-					Err:                   doneErr,
-				})
-			}
-			if tr.slowLog != nil {
-				tr.slowLog.maybeRecord(
-					now,
-					tr.activeDur,
-					totalDur,
-					tr.stmtKind,
-					tr.cacheHit,
-					tr.rowsCount,
-					tr.pagesRead,
-					tr.peakMem,
-					doneErr,
-					tr.query,
-					tr.rawQuery,
-				)
-			}
-		} else if tr.execSink != nil {
-			tr.execSink.absorbRowsTrace(tr)
+		if tr != nil && tr.mem != nil {
+			tr.peakMem = max(tr.peakMem, tr.mem.Peak())
 		}
+		if r.onClose != nil {
+			closeErr = r.onClose()
+			r.onClose = nil
+		}
+		normErr := NormalizeError(errors.Join(opErr, closeErr))
+		if tr != nil && tr.doneOnce.CompareAndSwap(false, true) {
+			hasDoneHook := tr.hooks != nil && tr.hooks.OnQueryDone != nil
+			if hasDoneHook || tr.slowLog != nil {
+				now := tr.nowFn()
+				totalDur := max(now.Sub(tr.openStart), 0)
+				doneErr := r.err
+				if doneErr == nil {
+					doneErr = normErr
+				}
+				if hasDoneHook {
+					tr.hooks.OnQueryDone(tr.ctx, QueryDoneInfo{
+						Query:                 tr.query,
+						OpenDuration:          tr.openDur,
+						ExecActiveDuration:    tr.activeDur,
+						TotalLifetimeDuration: totalDur,
+						Rows:                  tr.rowsCount,
+						PagesRead:             tr.pagesRead,
+						PeakWorkMemBytes:      tr.peakMem,
+						PlanCacheHit:          tr.cacheHit,
+						Err:                   doneErr,
+					})
+				}
+				if tr.slowLog != nil {
+					tr.slowLog.maybeRecord(
+						now,
+						tr.activeDur,
+						totalDur,
+						tr.stmtKind,
+						tr.cacheHit,
+						tr.rowsCount,
+						tr.pagesRead,
+						tr.peakMem,
+						doneErr,
+						tr.query,
+						tr.rawQuery,
+					)
+				}
+			} else if tr.execSink != nil {
+				tr.execSink.absorbRowsTrace(tr)
+			}
+		}
+		r.closeErr = normErr
+	})
+	if !first {
+		return nil
 	}
-	return normErr
+	return r.closeErr
 }

@@ -107,12 +107,14 @@ type fieldSpec struct {
 	elem       *fieldSpec          // for setterPtr
 	elemType   reflect.Type        // for setterPtr / setterStruct
 	structCols []structFieldTarget // for setterStruct (ordered by struct field index)
+	ptrGroups  []ptrGroup          // for setterStruct embedded pointer prefixes
 }
 
 type structFieldTarget struct {
-	fieldIdx int
-	path     []int
-	spec     fieldSpec
+	fieldIdx  int
+	path      []int
+	hasPtrSeg bool
+	spec      fieldSpec
 }
 
 type ptrPrefixSpec struct {
@@ -199,8 +201,10 @@ func writePRQLSchemaKey(b *strings.Builder, cols []ir.Column) {
 			b.WriteByte('(')
 			for j, s := range c.Segments {
 				if j > 0 {
-					b.WriteByte('.')
+					b.WriteByte(',')
 				}
+				b.WriteString(strconv.Itoa(len(s)))
+				b.WriteByte(':')
 				b.WriteString(s)
 			}
 			b.WriteByte(')')
@@ -298,12 +302,23 @@ var (
 	scannerType  = reflect.TypeFor[sql.Scanner]()
 )
 
+const maxStructDepth = 32
+
 func indexStructType(t reflect.Type) *structNode {
+	return indexStructTypeWithActive(t, make(map[reflect.Type]bool), 0)
+}
+
+func indexStructTypeWithActive(t reflect.Type, active map[reflect.Type]bool, depth int) *structNode {
+	if depth >= maxStructDepth || active[t] {
+		return nil
+	}
+	active[t] = true
+	defer delete(active, t)
 	node := &structNode{
 		fieldsByExact: make(map[string]structEntry),
 		fieldsByFold:  make(map[string]structEntry),
 	}
-	collectStructEntries(t, nil, nil, 0, node)
+	collectStructEntries(t, nil, nil, depth, active, node)
 	return node
 }
 
@@ -312,6 +327,7 @@ func collectStructEntries(
 	prefix []int,
 	ptrPrefixes []ptrPrefixSpec,
 	depth int,
+	active map[reflect.Type]bool,
 	node *structNode,
 ) {
 	for i := range t.NumField() {
@@ -342,13 +358,18 @@ func collectStructEntries(
 		path[len(prefix)] = i
 
 		if f.Anonymous && !tagged && isCompositeStruct {
+			if depth+1 >= maxStructDepth || active[elemType] {
+				continue
+			}
 			nextPtrs := ptrPrefixes
 			if isPtr {
 				nextPtrs = make([]ptrPrefixSpec, len(ptrPrefixes)+1)
 				copy(nextPtrs, ptrPrefixes)
 				nextPtrs[len(ptrPrefixes)] = ptrPrefixSpec{path: path, elemType: elemType}
 			}
-			collectStructEntries(elemType, path, nextPtrs, depth+1, node)
+			active[elemType] = true
+			collectStructEntries(elemType, path, nextPtrs, depth+1, active, node)
+			delete(active, elemType)
 			continue
 		}
 
@@ -359,7 +380,7 @@ func collectStructEntries(
 
 		var nested *structNode
 		if isCompositeStruct {
-			nested = indexStructType(elemType)
+			nested = indexStructTypeWithActive(elemType, active, depth+1)
 		}
 
 		entry := structEntry{
@@ -549,8 +570,24 @@ func resolveColumnEntry(root *structNode, cm colMeta) (structEntry, []ptrPrefixS
 }
 
 func buildFieldSpec(t reflect.Type, subCols []colMeta, nested *structNode) (fieldSpec, error) {
+	return buildFieldSpecDepth(t, subCols, nested, 0)
+}
+
+func buildFieldSpecDepth(
+	t reflect.Type,
+	subCols []colMeta,
+	nested *structNode,
+	depth int,
+) (fieldSpec, error) {
+	if depth > maxStructDepth {
+		return fieldSpec{}, fmt.Errorf(
+			"%w: struct field nesting exceeds maximum depth %d",
+			ErrInvalidArgument,
+			maxStructDepth,
+		)
+	}
 	if t.Kind() == reflect.Pointer {
-		elemSpec, err := buildFieldSpec(t.Elem(), subCols, nested)
+		elemSpec, err := buildFieldSpecDepth(t.Elem(), subCols, nested, depth+1)
 		if err != nil {
 			return fieldSpec{}, err
 		}
@@ -600,25 +637,45 @@ func buildFieldSpec(t reflect.Type, subCols []colMeta, nested *structNode) (fiel
 			nested = indexStructType(t)
 		}
 		var targets []structFieldTarget
+		var ptrGroups []ptrGroup
+		ptrGroupByKey := make(map[string]int)
 		for idx, sub := range subCols {
 			e, ok := nested.lookup(sub.name)
 			if !ok {
 				continue
 			}
-			subSpec, err := buildFieldSpec(e.typ, sub.fields, e.nested)
+			subSpec, err := buildFieldSpecDepth(e.typ, sub.fields, e.nested, depth+1)
 			if err != nil {
 				return fieldSpec{}, err
 			}
+			for _, pfx := range e.ptrPrefixes {
+				pk := pathKey(pfx.path)
+				gid, exists := ptrGroupByKey[pk]
+				if !exists {
+					gid = len(ptrGroups)
+					ptrGroupByKey[pk] = gid
+					ptrGroups = append(ptrGroups, ptrGroup{
+						prefixPath: pfx.path,
+						elemType:   pfx.elemType,
+					})
+				}
+				ptrGroups[gid].colIndices = append(ptrGroups[gid].colIndices, idx)
+			}
 			targets = append(targets, structFieldTarget{
-				fieldIdx: idx,
-				path:     e.path,
-				spec:     subSpec,
+				fieldIdx:  idx,
+				path:      e.path,
+				hasPtrSeg: len(e.ptrPrefixes) > 0,
+				spec:      subSpec,
 			})
 		}
+		sort.Slice(ptrGroups, func(i, j int) bool {
+			return len(ptrGroups[i].prefixPath) < len(ptrGroups[j].prefixPath)
+		})
 		return fieldSpec{
 			kind:       setterStruct,
 			elemType:   t,
 			structCols: targets,
+			ptrGroups:  ptrGroups,
 		}, nil
 	default:
 		return fieldSpec{}, fmt.Errorf("unsupported struct field type %s", t)
@@ -665,7 +722,7 @@ func (p *structPlan) applyChunk(root reflect.Value, ch *eval.Chunk, physRow int)
 			fv = walkFieldPath(root, b.path)
 		}
 		if err := applyFieldSpecVec(fv, vec, physRow, &b.spec); err != nil {
-			return fmt.Errorf("%w: column %d: %w", ErrInvalidArgument, b.colIdx, err)
+			return wrapScanColumnErr(b.colIdx, err)
 		}
 	}
 	return nil
@@ -692,19 +749,6 @@ func walkExistingField(v reflect.Value, path []int) (reflect.Value, bool) {
 		v = v.Field(idx)
 	}
 	return v, true
-}
-
-func walkAllocFieldPath(v reflect.Value, path []int) reflect.Value {
-	for _, idx := range path {
-		if v.Kind() == reflect.Pointer {
-			if v.IsNil() {
-				v.Set(reflect.New(v.Type().Elem()))
-			}
-			v = v.Elem()
-		}
-		v = v.Field(idx)
-	}
-	return v
 }
 
 func applyFieldSpecVec(fv reflect.Value, vec *eval.Vector, phys int, spec *fieldSpec) error {
@@ -811,6 +855,10 @@ func applyFieldSpecVec(fv reflect.Value, vec *eval.Vector, phys int, spec *field
 		if err != nil {
 			return err
 		}
+		if v == nil {
+			fv.SetZero()
+			return nil
+		}
 		fv.Set(reflect.ValueOf(v))
 		return nil
 	case setterScanner:
@@ -830,12 +878,42 @@ func applyFieldSpecVec(fv reflect.Value, vec *eval.Vector, phys int, spec *field
 			return fmt.Errorf("cannot scan %s into struct %s", vec.Type(), fv.Type())
 		}
 		numFields := vec.NumChildren()
+		for i := range spec.ptrGroups {
+			pg := &spec.ptrGroups[i]
+			pv, ok := walkExistingField(fv, pg.prefixPath)
+			if !ok {
+				continue
+			}
+			allNull := true
+			for _, ci := range pg.colIndices {
+				if ci < numFields && !vec.Child(ci).IsNull(phys) {
+					allNull = false
+					break
+				}
+			}
+			if allNull {
+				if !pv.IsNil() {
+					pv.SetZero()
+				}
+			} else if pv.IsNil() {
+				pv.Set(reflect.New(pg.elemType))
+			}
+		}
 		for i := range spec.structCols {
 			t := &spec.structCols[i]
 			if t.fieldIdx >= numFields {
 				continue
 			}
-			subVal := walkAllocFieldPath(fv, t.path)
+			var subVal reflect.Value
+			if t.hasPtrSeg {
+				var ok bool
+				subVal, ok = walkExistingField(fv, t.path)
+				if !ok {
+					continue
+				}
+			} else {
+				subVal = walkFieldPath(fv, t.path)
+			}
 			if err := applyFieldSpecVec(subVal, vec.Child(t.fieldIdx), phys, &t.spec); err != nil {
 				return err
 			}

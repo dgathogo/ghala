@@ -939,7 +939,7 @@ func (tx *WriteTx) Exec(ctx context.Context, query string, args ...any) (resOut 
 			qs.setCacheHit(true)
 			if cp != nil {
 				rows, err := tx.engine.executeCompiledPipeline(
-					ctx, cp, spec, pa, tx.tx, tx.wcat.Current(), tx.wcat, nil, true,
+					ctx, cp, spec, pa, tx.tx, tx.wcat.Current(), tx.wcat, nil, false,
 				)
 				if err != nil {
 					return ExecResult{}, err

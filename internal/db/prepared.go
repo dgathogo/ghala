@@ -539,6 +539,9 @@ func (ps *PreparedStmt) execReadTx(
 	if rtx == nil || rtx.closed {
 		return nil, ErrTxState
 	}
+	if rtx.engine == nil || rtx.engine != ps.eng {
+		return nil, fmt.Errorf("%w: transaction belongs to a different engine", ErrInvalidArgument)
+	}
 	delegated := false
 	stmtKind := preparedStmtKind(wantRows)
 	qStart, qTrack := rtx.engine.startQueryLogTimer(ctx)
@@ -629,6 +632,9 @@ func (ps *PreparedStmt) execWriteTx(
 	if err := wtx.checkActive(); err != nil {
 		return nil, ExecResult{}, err
 	}
+	if wtx.engine == nil || wtx.engine != ps.eng {
+		return nil, ExecResult{}, fmt.Errorf("%w: transaction belongs to a different engine", ErrInvalidArgument)
+	}
 	delegated := false
 	stmtKind := preparedStmtKind(wantRows)
 	qStart, qTrack := wtx.engine.startQueryLogTimer(ctx)
@@ -667,7 +673,7 @@ func (ps *PreparedStmt) execWriteTx(
 	if cp != nil {
 		ctx, qt = wtx.engine.beginQueryTrace(ctx, ps.query, stmtKind, false, cacheHit, true)
 		rows, err := execPreparedPipeline(
-			ctx, wtx.engine, cp, spec, pa, wtx.tx, wtx.wcat.Current(), wtx.wcat, nil, true, wantRows, &tracedRows,
+			ctx, wtx.engine, cp, spec, pa, wtx.tx, wtx.wcat.Current(), wtx.wcat, nil, wantRows, wantRows, &tracedRows,
 		)
 		if err != nil {
 			return nil, ExecResult{}, err
