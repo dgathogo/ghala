@@ -146,7 +146,9 @@ func TestDetoastValueBudgetedAndStmtPaths(t *testing.T) {
 		if rel, err := applyResolvedAssignmentToRow(
 			st, wcat.Current(), tbl, rowCopy, 2, []string{"label"}, litExpr, nil, nil, &eval.EvalContext{Mem: tight},
 		); !errors.Is(err, eval.ErrMemoryLimitExceeded) {
-			rel()
+			if rel != nil {
+				rel()
+			}
 			t.Fatalf("applyResolvedAssignmentToRow tight err = %v, want ErrMemoryLimitExceeded", err)
 		}
 		if tight.Used() != 0 {

@@ -177,7 +177,9 @@ func executeUpdateWithPlan(
 					releaseRowMem()
 					return nil, ExecResult{}, err
 				}
-				assignReleases = append(assignReleases, rel)
+				if rel != nil {
+					assignReleases = append(assignReleases, rel)
+				}
 			} else {
 				rel, err := applyAssignmentToRow(
 					st, cat, tbl, newVals, a.Segments, a.Name, a.Value, nil, ectx,
@@ -186,7 +188,9 @@ func executeUpdateWithPlan(
 					releaseRowMem()
 					return nil, ExecResult{}, err
 				}
-				assignReleases = append(assignReleases, rel)
+				if rel != nil {
+					assignReleases = append(assignReleases, rel)
+				}
 			}
 		}
 

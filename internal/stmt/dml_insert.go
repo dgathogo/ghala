@@ -325,19 +325,28 @@ func insertOneRowWithPlan(
 	res *ExecResult,
 ) error {
 	cat := st.sctx.WCat.Current()
-	plainVals := make([]record.Value, len(tbl.Columns))
-	assignedCol := make([]bool, len(tbl.Columns))
-	for i := range plainVals {
+	nCols := len(tbl.Columns)
+	if cap(st.plainValsScratch) < nCols {
+		st.plainValsScratch = make([]record.Value, nCols)
+	}
+	plainVals := st.plainValsScratch[:nCols]
+	if cap(st.assignedScratch) < nCols {
+		st.assignedScratch = make([]bool, nCols)
+	}
+	assignedCol := st.assignedScratch[:nCols]
+	for i := range nCols {
 		plainVals[i] = record.NullValue()
+		assignedCol[i] = false
 	}
 
-	ectx := &eval.EvalContext{
+	st.evalCtx = eval.EvalContext{
 		Params: st.sctx.Params,
 		Now:    st.now,
 		HasNow: true,
 		Schema: tablePRQL,
 		Mem:    st.mem,
 	}
+	ectx := &st.evalCtx
 
 	var assignReleases []func()
 	defer func() {
@@ -365,7 +374,9 @@ func insertOneRowWithPlan(
 			if err != nil {
 				return err
 			}
-			assignReleases = append(assignReleases, rel)
+			if rel != nil {
+				assignReleases = append(assignReleases, rel)
+			}
 		} else {
 			assignedCol[m.colIdx] = true
 			rel, err := applyResolvedAssignmentToRow(
@@ -374,7 +385,9 @@ func insertOneRowWithPlan(
 			if err != nil {
 				return err
 			}
-			assignReleases = append(assignReleases, rel)
+			if rel != nil {
+				assignReleases = append(assignReleases, rel)
+			}
 		}
 	}
 
@@ -540,9 +553,24 @@ func handleInsertConflictWithPlan(
 	retBuilder *returningBuilder,
 	res *ExecResult,
 ) (bool, error) {
-	var conflicts []detectedConflict
+	var (
+		conflicts   []detectedConflict
+		pkRowBytes  []byte
+		pkRowLoaded bool
+	)
 	if tbl.ClusteredPK {
-		if found, err := tblBT.Has(st.ctx, st.sctx.RW, proposedRK); err != nil {
+		if !conflict.clause.DoNothing {
+			rowBytes, found, err := tblBT.GetInto(st.ctx, st.sctx.RW, proposedRK, st.rowScratch[:0])
+			if err != nil {
+				return false, err
+			}
+			st.rowScratch = retainScratch(st.rowScratch, rowBytes)
+			if found {
+				conflicts = append(conflicts, detectedConflict{isPK: true, rowKey: proposedRK})
+				pkRowBytes = rowBytes
+				pkRowLoaded = true
+			}
+		} else if found, err := tblBT.Has(st.ctx, st.sctx.RW, proposedRK); err != nil {
 			return false, err
 		} else if found {
 			conflicts = append(conflicts, detectedConflict{isPK: true, rowKey: proposedRK})
@@ -614,25 +642,40 @@ func handleInsertConflictWithPlan(
 		}
 	}
 
-	oldRowBytes, found, err := tblBT.GetInto(st.ctx, st.sctx.RW, targetRK, st.rowScratch[:0])
+	var oldRowBytes []byte
+	if pkRowLoaded && targetRK == proposedRK {
+		oldRowBytes = pkRowBytes
+	} else {
+		var found bool
+		var gerr error
+		oldRowBytes, found, gerr = tblBT.GetInto(st.ctx, st.sctx.RW, targetRK, st.rowScratch[:0])
+		if gerr != nil {
+			return false, gerr
+		}
+		st.rowScratch = retainScratch(st.rowScratch, oldRowBytes)
+		if !found {
+			return false, fmt.Errorf("%w: conflicting rowKey %d vanished", btree.ErrCorruptTree, targetRK)
+		}
+	}
+	oldRawVals, err := record.DecodeRow(oldRowBytes, tbl.RecordSchema(), st.oldValsScratch[:0])
 	if err != nil {
 		return false, err
 	}
-	st.rowScratch = retainScratch(st.rowScratch, oldRowBytes)
-	if !found {
-		return false, fmt.Errorf("%w: conflicting rowKey %d vanished", btree.ErrCorruptTree, targetRK)
-	}
-	oldRawVals, err := record.DecodeRow(oldRowBytes, tbl.RecordSchema(), nil)
-	if err != nil {
-		return false, err
+	if cap(oldRawVals) <= maxStmtScratchSliceCap {
+		st.oldValsScratch = oldRawVals
 	}
 
-	refExprs := make([]ir.Expr, 0, len(conflict.clause.Assignments)+1)
-	if conflict.clause.Filter != nil {
-		refExprs = append(refExprs, conflict.clause.Filter)
-	}
-	for _, a := range conflict.clause.Assignments {
-		refExprs = append(refExprs, a.Value)
+	var refExprs []ir.Expr
+	if ci != nil {
+		refExprs = ci.conflictRefExprs
+	} else {
+		refExprs = make([]ir.Expr, 0, len(conflict.clause.Assignments)+1)
+		if conflict.clause.Filter != nil {
+			refExprs = append(refExprs, conflict.clause.Filter)
+		}
+		for _, a := range conflict.clause.Assignments {
+			refExprs = append(refExprs, a.Value)
+		}
 	}
 	evalExisting, releaseExisting, err := detoastSliceIfReferenced(
 		st.ctx, st.sctx.RW, st.mem, tbl.RecordSchema(), oldRawVals, refExprs, st.maxValueBytes,
@@ -704,7 +747,9 @@ func handleInsertConflictWithPlan(
 			if err != nil {
 				return false, err
 			}
-			assignReleases = append(assignReleases, rel)
+			if rel != nil {
+				assignReleases = append(assignReleases, rel)
+			}
 		} else {
 			rel, err := applyAssignmentToRow(
 				st, cat, tbl, newVals, a.Segments, a.Name, a.Value, nil, ectx,
@@ -712,7 +757,9 @@ func handleInsertConflictWithPlan(
 			if err != nil {
 				return false, err
 			}
-			assignReleases = append(assignReleases, rel)
+			if rel != nil {
+				assignReleases = append(assignReleases, rel)
+			}
 		}
 	}
 

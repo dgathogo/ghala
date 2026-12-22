@@ -25,6 +25,7 @@ type compiledInsert struct {
 	conflictFilterEval      *eval.ExprEvaluator
 	conflictTargets         []insertTargetMapping
 	conflictAssignEvals     []*eval.ExprEvaluator
+	conflictRefExprs        []ir.Expr
 	conflictAffectedIndexes []bool
 }
 
@@ -314,6 +315,16 @@ func compileInsertDML(cat *catalog.Catalog, s *ir.InsertStmt) (*compiledInsert, 
 				ci.conflictAssignEvals[i] = ev
 			}
 			ci.conflictAffectedIndexes = computeAffectedIndexes(tbl, ci.conflictTargets)
+		}
+		if ci.conflict.clause.Filter != nil || nAssign > 0 {
+			refExprs := make([]ir.Expr, 0, nAssign+1)
+			if ci.conflict.clause.Filter != nil {
+				refExprs = append(refExprs, ci.conflict.clause.Filter)
+			}
+			for _, a := range ci.conflict.clause.Assignments {
+				refExprs = append(refExprs, a.Value)
+			}
+			ci.conflictRefExprs = refExprs
 		}
 	}
 	return ci, nil

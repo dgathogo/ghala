@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -63,7 +64,14 @@ type StmtContext struct {
 	SkipStmtSavepoint bool
 }
 
-const maxStmtScratchCap = 64 << 10
+const (
+	maxStmtScratchCap      = 64 << 10
+	maxStmtScratchSliceCap = 256
+)
+
+var execStatePool = sync.Pool{
+	New: func() any { return &execState{} },
+}
 
 func retainScratch(cur, next []byte) []byte {
 	if cap(next) <= maxStmtScratchCap {
@@ -73,19 +81,86 @@ func retainScratch(cur, next []byte) []byte {
 }
 
 type execState struct {
-	ctx           context.Context
-	sctx          *StmtContext
-	mem           *eval.MemoryAccount
-	now           time.Time
-	maxValueBytes uint32
-	checkCache    map[string]cachedTableChecks
-	fts           *ftsStmtBuffer
-	rowScratch    []byte
-	encScratch    []byte
-	keyScratch    []byte
-	oldKeyScratch []byte
-	incScratch    []byte
-	oldIncScratch []byte
+	ctx              context.Context
+	sctx             *StmtContext
+	mem              *eval.MemoryAccount
+	now              time.Time
+	maxValueBytes    uint32
+	checkCache       map[string]cachedTableChecks
+	fts              *ftsStmtBuffer
+	evalCtx          eval.EvalContext
+	rowScratch       []byte
+	encScratch       []byte
+	keyScratch       []byte
+	oldKeyScratch    []byte
+	incScratch       []byte
+	oldIncScratch    []byte
+	plainValsScratch []record.Value
+	oldValsScratch   []record.Value
+	assignedScratch  []bool
+}
+
+func acquireExecState() *execState {
+	return execStatePool.Get().(*execState)
+}
+
+func releaseExecState(st *execState) {
+	st.ctx = nil
+	st.sctx = nil
+	st.mem = nil
+	st.now = time.Time{}
+	st.maxValueBytes = 0
+	st.checkCache = nil
+	st.fts = nil
+	st.evalCtx = eval.EvalContext{}
+	if cap(st.rowScratch) > maxStmtScratchCap {
+		st.rowScratch = nil
+	} else {
+		st.rowScratch = st.rowScratch[:0]
+	}
+	if cap(st.encScratch) > maxStmtScratchCap {
+		st.encScratch = nil
+	} else {
+		st.encScratch = st.encScratch[:0]
+	}
+	if cap(st.keyScratch) > maxStmtScratchCap {
+		st.keyScratch = nil
+	} else {
+		st.keyScratch = st.keyScratch[:0]
+	}
+	if cap(st.oldKeyScratch) > maxStmtScratchCap {
+		st.oldKeyScratch = nil
+	} else {
+		st.oldKeyScratch = st.oldKeyScratch[:0]
+	}
+	if cap(st.incScratch) > maxStmtScratchCap {
+		st.incScratch = nil
+	} else {
+		st.incScratch = st.incScratch[:0]
+	}
+	if cap(st.oldIncScratch) > maxStmtScratchCap {
+		st.oldIncScratch = nil
+	} else {
+		st.oldIncScratch = st.oldIncScratch[:0]
+	}
+	if cap(st.plainValsScratch) > maxStmtScratchSliceCap {
+		st.plainValsScratch = nil
+	} else {
+		clear(st.plainValsScratch[:cap(st.plainValsScratch)])
+		st.plainValsScratch = st.plainValsScratch[:0]
+	}
+	if cap(st.oldValsScratch) > maxStmtScratchSliceCap {
+		st.oldValsScratch = nil
+	} else {
+		clear(st.oldValsScratch[:cap(st.oldValsScratch)])
+		st.oldValsScratch = st.oldValsScratch[:0]
+	}
+	if cap(st.assignedScratch) > maxStmtScratchSliceCap {
+		st.assignedScratch = nil
+	} else {
+		st.assignedScratch = st.assignedScratch[:0]
+	}
+	execStatePool.Put(st)
 }
 
 func validateAndInitState(ctx context.Context, sctx *StmtContext) (*execState, error) {
@@ -119,13 +194,13 @@ func validateAndInitState(ctx context.Context, sctx *StmtContext) (*execState, e
 	} else {
 		now = now.UTC()
 	}
-	return &execState{
-		ctx:           ctx,
-		sctx:          sctx,
-		mem:           mem,
-		now:           now,
-		maxValueBytes: maxValBytes,
-	}, nil
+	st := acquireExecState()
+	st.ctx = ctx
+	st.sctx = sctx
+	st.mem = mem
+	st.now = now
+	st.maxValueBytes = maxValBytes
+	return st, nil
 }
 
 func withStmtSavepoint(ctx context.Context, sctx *StmtContext, fn func(*execState) error) error {
@@ -137,6 +212,7 @@ func withStmtSavepoint(ctx context.Context, sctx *StmtContext, fn func(*execStat
 		if st.fts != nil {
 			st.fts.release()
 		}
+		releaseExecState(st)
 	}()
 
 	if sctx.SkipStmtSavepoint {

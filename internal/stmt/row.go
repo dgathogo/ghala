@@ -393,7 +393,7 @@ func applyAssignmentToRow(
 ) (func(), error) {
 	colIdx, fieldPath, err := resolveColumnTarget(tbl, segs, fallbackName)
 	if err != nil {
-		return func() {}, err
+		return nil, err
 	}
 	return applyResolvedAssignmentToRow(st, cat, tbl, row, colIdx, fieldPath, expr, nil, rawVal, ectx)
 }
@@ -455,7 +455,6 @@ func applyResolvedAssignmentToRow(
 	rawVal *record.Value,
 	ectx *eval.EvalContext,
 ) (func(), error) {
-	noop := func() {}
 	col := tbl.Columns[colIdx]
 	if len(fieldPath) == 0 {
 		var (
@@ -468,17 +467,17 @@ func applyResolvedAssignmentToRow(
 			val, err = evalAssignExprWithEval(st, cat, expr, preEval, col.Type, col.TypeName, col.Nullable, ectx)
 		}
 		if err != nil {
-			return noop, err
+			return nil, err
 		}
 		row[colIdx] = val
-		return noop, nil
+		return nil, nil
 	}
 
 	if col.Type != ir.TypeComposite {
-		return noop, fmt.Errorf("%w: column %s.%s is not composite", record.ErrTypeMismatch, tbl.Name, col.Name)
+		return nil, fmt.Errorf("%w: column %s.%s is not composite", record.ErrTypeMismatch, tbl.Name, col.Name)
 	}
 	baseVal := row[colIdx]
-	relBase := noop
+	var relBase func()
 	if baseVal.IsToast() {
 		colSpec := tbl.RecordSchema().Column(colIdx)
 		var (
@@ -487,7 +486,7 @@ func applyResolvedAssignmentToRow(
 		)
 		baseVal, res, err = detoastValueBudgeted(st.ctx, st.sctx.RW, st.mem, colSpec, baseVal, st.maxValueBytes)
 		if err != nil {
-			return noop, err
+			return nil, err
 		}
 		if res > 0 && st.mem != nil {
 			rem := res
@@ -501,8 +500,10 @@ func applyResolvedAssignmentToRow(
 	}
 	updated, err := setCompositePath(st, cat, baseVal, col.TypeName, fieldPath, expr, rawVal, ectx)
 	if err != nil {
-		relBase()
-		return noop, err
+		if relBase != nil {
+			relBase()
+		}
+		return nil, err
 	}
 	row[colIdx] = updated
 	return relBase, nil
@@ -743,11 +744,11 @@ func extractIndexKeyAndIncludeInto(
 	}
 
 	var (
-		detoastedRow []record.Value
-		keyReleases  []func()
-		incReleases  []func()
+		detoastedRow        []record.Value
+		releaseDetoastedRow func()
+		keyReleases         []func()
+		incReleases         []func()
 	)
-	releaseDetoastedRow := func() {}
 	defer func() {
 		for _, fn := range incReleases {
 			fn()
@@ -755,41 +756,35 @@ func extractIndexKeyAndIncludeInto(
 		for _, fn := range keyReleases {
 			fn()
 		}
-		releaseDetoastedRow()
+		if releaseDetoastedRow != nil {
+			releaseDetoastedRow()
+		}
 	}()
-	getDetoastedRow := func() ([]record.Value, error) {
-		if detoastedRow != nil {
-			return detoastedRow, nil
-		}
-		exprs := make([]ir.Expr, 0, len(idx.Keys))
-		for _, k := range idx.Keys {
-			if k.Expr != nil {
-				exprs = append(exprs, k.Expr)
-			}
-		}
-		dr, rel, derr := detoastSliceIfReferenced(
-			st.ctx, st.sctx.RW, st.mem, recSchema, vals, exprs, st.maxValueBytes,
-		)
-		if derr != nil {
-			return nil, derr
-		}
-		releaseDetoastedRow = rel
-		detoastedRow = dr
-		return detoastedRow, nil
-	}
 
 	for i, k := range idx.Keys {
 		if k.Expr != nil {
-			dr, derr := getDetoastedRow()
-			if derr != nil {
-				return nil, false, nil, derr
+			if detoastedRow == nil {
+				exprs := make([]ir.Expr, 0, len(idx.Keys))
+				for _, ik := range idx.Keys {
+					if ik.Expr != nil {
+						exprs = append(exprs, ik.Expr)
+					}
+				}
+				dr, rel, derr := detoastSliceIfReferenced(
+					st.ctx, st.sctx.RW, st.mem, recSchema, vals, exprs, st.maxValueBytes,
+				)
+				if derr != nil {
+					return nil, false, nil, derr
+				}
+				releaseDetoastedRow = rel
+				detoastedRow = dr
 			}
 			ev, kerr := eval.NewExprEvaluator(k.Expr, columnTypesFromPRQL(cat, tablePRQL), tablePRQL)
 			if kerr != nil {
 				return nil, false, nil, kerr
 			}
 			ectx := &eval.EvalContext{
-				Row:              eval.SliceRowView(dr),
+				Row:              eval.SliceRowView(detoastedRow),
 				Now:              st.now,
 				HasNow:           true,
 				Schema:           tablePRQL,
@@ -826,13 +821,22 @@ func extractIndexKeyAndIncludeInto(
 				segs[0],
 			)
 		}
-		cv, relCV, derr := detoastSingleCol(
-			st.ctx, st.sctx.RW, st.mem, recSchema, colIdx, vals[colIdx], st.maxValueBytes,
-		)
-		if derr != nil {
-			return nil, false, nil, derr
+		cv := vals[colIdx]
+		if cv.IsToast() {
+			var (
+				relCV func()
+				derr  error
+			)
+			cv, relCV, derr = detoastSingleCol(
+				st.ctx, st.sctx.RW, st.mem, recSchema, colIdx, cv, st.maxValueBytes,
+			)
+			if derr != nil {
+				return nil, false, nil, derr
+			}
+			if relCV != nil {
+				keyReleases = append(keyReleases, relCV)
+			}
 		}
-		keyReleases = append(keyReleases, relCV)
 		leafType, leafEnumID, leafVal, lerr := walkCompositeKeyField(cat, colDef, cv, segs[1:])
 		if lerr != nil {
 			return nil, false, nil, lerr
@@ -850,8 +854,17 @@ func extractIndexKeyAndIncludeInto(
 	}
 
 	if len(idx.Include) > 0 {
-		incSpecs := make([]record.ColumnSpec, len(idx.Include))
-		incVals := make([]record.Value, len(idx.Include))
+		var stackIncSpecs [4]record.ColumnSpec
+		var stackIncVals [4]record.Value
+		var incSpecs []record.ColumnSpec
+		var incVals []record.Value
+		if len(idx.Include) <= len(stackIncSpecs) {
+			incSpecs = stackIncSpecs[:len(idx.Include)]
+			incVals = stackIncVals[:len(idx.Include)]
+		} else {
+			incSpecs = make([]record.ColumnSpec, len(idx.Include))
+			incVals = make([]record.Value, len(idx.Include))
+		}
 		for i, incName := range idx.Include {
 			_, colIdx, ok := tbl.Column(incName)
 			if !ok {
@@ -863,13 +876,22 @@ func extractIndexKeyAndIncludeInto(
 				)
 			}
 			incSpecs[i] = recSchema.Column(colIdx)
-			iv, relIV, derr := detoastSingleCol(
-				st.ctx, st.sctx.RW, st.mem, recSchema, colIdx, vals[colIdx], st.maxValueBytes,
-			)
-			if derr != nil {
-				return nil, false, nil, derr
+			iv := vals[colIdx]
+			if iv.IsToast() {
+				var (
+					relIV func()
+					derr  error
+				)
+				iv, relIV, derr = detoastSingleCol(
+					st.ctx, st.sctx.RW, st.mem, recSchema, colIdx, iv, st.maxValueBytes,
+				)
+				if derr != nil {
+					return nil, false, nil, derr
+				}
+				if relIV != nil {
+					incReleases = append(incReleases, relIV)
+				}
 			}
-			incReleases = append(incReleases, relIV)
 			incVals[i] = iv
 		}
 		incSchema, serr := record.NewSchema(incSpecs)
