@@ -414,20 +414,18 @@ func (r *exprRenamer) rewriteFStringBody(
 	return b.String(), changed, nil
 }
 
-func skipOuterEscapedQuoteString(s string, start int, outerQ byte, outerDelim int, nestedQ byte) (int, bool) {
+func skipOuterEscapedBacktick(s string, start int, outerQ byte, outerDelim int) (int, bool) {
 	i := start
-	innerEsc := false
 	for i < len(s) {
+		if s[i] == '`' {
+			return i + 1, true
+		}
 		if s[i] == '\\' {
-			dec, nextI, err := syntax.DecodeEscape(s, i)
+			_, nextI, err := syntax.DecodeEscape(s, i)
 			if err != nil {
 				return 0, false
 			}
 			i = nextI
-			if !innerEsc && len(dec) == 1 && dec[0] == nestedQ {
-				return i, true
-			}
-			innerEsc = !innerEsc && dec == `\`
 			continue
 		}
 		if s[i] == outerQ {
@@ -441,12 +439,223 @@ func skipOuterEscapedQuoteString(s string, start int, outerQ byte, outerDelim in
 				return 0, false
 			}
 			i = p
-			innerEsc = false
 			continue
 		}
 		_, w := utf8.DecodeRuneInString(s[i:])
 		i += w
-		innerEsc = false
+	}
+	return 0, false
+}
+
+func consumeIfSecondBraceRename(s string, pos int, br byte) (int, bool) {
+	if pos >= len(s) {
+		return pos, false
+	}
+	if s[pos] == br {
+		return pos + 1, true
+	}
+	if s[pos] == '\\' {
+		dec, nextI, err := syntax.DecodeEscape(s, pos)
+		if err == nil && len(dec) == 1 && dec[0] == br {
+			return nextI, true
+		}
+	}
+	return pos, false
+}
+
+func skipOuterEscapedQuoteString(
+	s string,
+	start int,
+	outerQ byte,
+	outerDelim int,
+	nestedQ byte,
+	isFString, isRaw, requireInnerEsc bool,
+	nestDepth int,
+) (int, bool) {
+	if nestDepth > maxScannerFStringDepth {
+		return 0, false
+	}
+	i := start
+	innerEsc := false
+	depth := 0
+	for i < len(s) {
+		if !isFString || depth == 0 {
+			if s[i] == '\\' {
+				dec, nextI, err := syntax.DecodeEscape(s, i)
+				if err != nil {
+					return 0, false
+				}
+				i = nextI
+				if len(dec) == 1 && dec[0] == nestedQ && (isRaw || innerEsc == requireInnerEsc) {
+					return i, true
+				}
+				if isFString && !innerEsc && (dec == "{" || dec == "}") {
+					var doubled bool
+					i, doubled = consumeIfSecondBraceRename(s, i, dec[0])
+					if !doubled && dec == "{" {
+						depth = 1
+					}
+					innerEsc = false
+					continue
+				}
+				innerEsc = !isRaw && !innerEsc && dec == `\`
+				continue
+			}
+			if s[i] == outerQ {
+				run := 0
+				p := i
+				for p < len(s) && s[p] == outerQ && run < outerDelim {
+					run++
+					p++
+				}
+				if run >= outerDelim {
+					return 0, false
+				}
+				if run == 1 && !requireInnerEsc && !innerEsc && nestedQ == outerQ {
+					return p, true
+				}
+				i = p
+				innerEsc = false
+				continue
+			}
+			if !requireInnerEsc && !innerEsc && s[i] == nestedQ {
+				return i + 1, true
+			}
+			if isFString && !innerEsc && (s[i] == '{' || s[i] == '}') {
+				br := s[i]
+				var doubled bool
+				i, doubled = consumeIfSecondBraceRename(s, i+1, br)
+				if !doubled && br == '{' {
+					depth = 1
+				}
+				continue
+			}
+			_, w := utf8.DecodeRuneInString(s[i:])
+			i += w
+			innerEsc = false
+			continue
+		}
+
+		// Inside `{...}` interpolation of an outer-escaped nested f-string.
+		// Remain under the outer escape layer so innerEsc tracks `\\` across braces.
+		switch s[i] {
+		case '{':
+			depth++
+			i++
+			innerEsc = false
+		case '}':
+			depth--
+			i++
+			innerEsc = false
+		case '#':
+			nl := strings.IndexByte(s[i:], '\n')
+			if nl < 0 {
+				return 0, false
+			}
+			i += nl + 1
+			innerEsc = false
+		case '`':
+			next, ok := skipOuterEscapedBacktick(s, i+1, outerQ, outerDelim)
+			if !ok {
+				return 0, false
+			}
+			i = next
+			innerEsc = false
+		case '\'', '"':
+			if s[i] == outerQ {
+				run := 0
+				p := i
+				for p < len(s) && s[p] == outerQ && run < outerDelim {
+					run++
+					p++
+				}
+				if run >= outerDelim {
+					return 0, false
+				}
+				if run > 1 || innerEsc {
+					i = p
+					innerEsc = false
+					continue
+				}
+			}
+			if !innerEsc {
+				nestedF := syntax.IsFStringPrefix(s, i)
+				nestedRaw := syntax.IsRawStringPrefix(s, i)
+				next, ok := skipOuterEscapedQuoteString(
+					s, i+1, outerQ, outerDelim, s[i], nestedF, nestedRaw, false, nestDepth+1,
+				)
+				if !ok {
+					return 0, false
+				}
+				i = next
+				innerEsc = false
+				continue
+			}
+			i++
+			innerEsc = false
+		case '\\':
+			escStart := i
+			dec, nextI, err := syntax.DecodeEscape(s, i)
+			if err != nil {
+				return 0, false
+			}
+			i = nextI
+			if !innerEsc {
+				switch dec {
+				case "{":
+					depth++
+					innerEsc = false
+					continue
+				case "}":
+					depth--
+					innerEsc = false
+					continue
+				case "#":
+					nl := strings.IndexByte(s[i:], '\n')
+					if nl < 0 {
+						return 0, false
+					}
+					i += nl + 1
+					innerEsc = false
+					continue
+				case "`":
+					next, ok := skipOuterEscapedBacktick(s, i, outerQ, outerDelim)
+					if !ok {
+						return 0, false
+					}
+					i = next
+					innerEsc = false
+					continue
+				case `"`, `'`:
+					nestedF := syntax.IsFStringPrefix(s, escStart)
+					nestedRaw := syntax.IsRawStringPrefix(s, escStart)
+					next, ok := skipOuterEscapedQuoteString(
+						s, i, outerQ, outerDelim, dec[0], nestedF, nestedRaw, false, nestDepth+1,
+					)
+					if !ok {
+						return 0, false
+					}
+					i = next
+					innerEsc = false
+					continue
+				}
+			} else if dec == `"` || dec == "'" {
+				next, ok := skipOuterEscapedQuoteString(
+					s, i, outerQ, outerDelim, dec[0], false, false, true, nestDepth+1,
+				)
+				if !ok {
+					return 0, false
+				}
+				i = next
+				innerEsc = false
+				continue
+			}
+			innerEsc = !innerEsc && dec == `\`
+		default:
+			_, w := utf8.DecodeRuneInString(s[i:])
+			i += w
+			innerEsc = false
+		}
 	}
 	return 0, false
 }
@@ -510,7 +719,11 @@ func findRawInterpolationClose(raw string, start int, outerQuote byte, outerDeli
 				}
 				i += end + 1
 			case `"`, `'`:
-				next, ok := skipOuterEscapedQuoteString(raw, i, outerQuote, outerDelim, dec[0])
+				nestedF := syntax.IsFStringPrefix(raw, escStart)
+				nestedRaw := syntax.IsRawStringPrefix(raw, escStart)
+				next, ok := skipOuterEscapedQuoteString(
+					raw, i, outerQuote, outerDelim, dec[0], nestedF, nestedRaw, false, 1,
+				)
 				if !ok {
 					return 0, 0, false
 				}
@@ -577,6 +790,7 @@ func decodeFStringOuterInterpWithMap(inner string, outerQuote byte, outerDelim i
 			continue
 		}
 		if c == '\\' {
+			escStart := i
 			dec, nextI, err := syntax.DecodeEscape(inner, i)
 			if err != nil {
 				appendSpan(i, i+1)
@@ -605,44 +819,262 @@ func decodeFStringOuterInterpWithMap(inner string, outerQuote byte, outerDelim i
 					i += end + 1
 				}
 			case `"`, `'`:
-				innerEsc := false
-				for i < len(inner) {
-					if inner[i] == '\\' {
-						subDec, subNext, subErr := syntax.DecodeEscape(inner, i)
-						if subErr != nil {
-							appendSpan(i, i+1)
-							i++
+				nestedF := syntax.IsFStringPrefix(inner, escStart)
+				nestedRaw := syntax.IsRawStringPrefix(inner, escStart)
+				var decodeBacktick func(pos int) int
+				decodeBacktick = func(pos int) int {
+					for pos < len(inner) {
+						if inner[pos] == '`' {
+							appendSpan(pos, pos+1)
+							return pos + 1
+						}
+						if inner[pos] == outerQuote {
+							run := 0
+							p := pos
+							for p < len(inner) && inner[p] == outerQuote && run < outerDelim {
+								run++
+								p++
+							}
+							if run >= outerDelim {
+								return pos
+							}
+							appendSpan(pos, p)
+							pos = p
+							continue
+						}
+						if inner[pos] == '\\' {
+							bDec, bNext, bErr := syntax.DecodeEscape(inner, pos)
+							if bErr != nil {
+								appendSpan(pos, pos+1)
+								pos++
+								continue
+							}
+							appendDecoded(bDec, pos)
+							pos = bNext
+							continue
+						}
+						_, w := utf8.DecodeRuneInString(inner[pos:])
+						appendSpan(pos, pos+w)
+						pos += w
+					}
+					return pos
+				}
+				var decodeNested func(pos int, nestedQ string, isF, isRaw, reqInnerEsc bool, nd int) int
+				decodeNested = func(pos int, nestedQ string, isF, isRaw, reqInnerEsc bool, nd int) int {
+					if nd > maxScannerFStringDepth {
+						appendSpan(pos, len(inner))
+						return len(inner)
+					}
+					innerEsc := false
+					depth := 0
+					for pos < len(inner) {
+						if !isF || depth == 0 {
+							if inner[pos] == '\\' {
+								subDec, subNext, subErr := syntax.DecodeEscape(inner, pos)
+								if subErr != nil {
+									appendSpan(pos, pos+1)
+									pos++
+									innerEsc = false
+									continue
+								}
+								appendDecoded(subDec, pos)
+								pos = subNext
+								if subDec == nestedQ && (isRaw || innerEsc == reqInnerEsc) {
+									return pos
+								}
+								if isF && !innerEsc && (subDec == "{" || subDec == "}") {
+									if pos < len(inner) {
+										if inner[pos] == subDec[0] {
+											appendSpan(pos, pos+1)
+											pos++
+											innerEsc = false
+											continue
+										}
+										if inner[pos] == '\\' {
+											bDec, bNext, bErr := syntax.DecodeEscape(inner, pos)
+											if bErr == nil && bDec == subDec {
+												appendDecoded(bDec, pos)
+												pos = bNext
+												innerEsc = false
+												continue
+											}
+										}
+									}
+									if subDec == "{" {
+										depth = 1
+									}
+									innerEsc = false
+									continue
+								}
+								innerEsc = !isRaw && !innerEsc && subDec == `\`
+								continue
+							}
+							if inner[pos] == outerQuote {
+								run := 0
+								p := pos
+								for p < len(inner) && inner[p] == outerQuote && run < outerDelim {
+									run++
+									p++
+								}
+								if run >= outerDelim {
+									return pos
+								}
+								if run == 1 && !reqInnerEsc && !innerEsc &&
+									len(nestedQ) == 1 && nestedQ[0] == outerQuote {
+									appendSpan(pos, p)
+									return p
+								}
+								appendSpan(pos, p)
+								pos = p
+								innerEsc = false
+								continue
+							}
+							if !reqInnerEsc && !innerEsc && len(nestedQ) == 1 && inner[pos] == nestedQ[0] {
+								appendSpan(pos, pos+1)
+								return pos + 1
+							}
+							if isF && !innerEsc && (inner[pos] == '{' || inner[pos] == '}') {
+								br := inner[pos]
+								appendSpan(pos, pos+1)
+								pos++
+								if pos < len(inner) {
+									if inner[pos] == br {
+										appendSpan(pos, pos+1)
+										pos++
+										continue
+									}
+									if inner[pos] == '\\' {
+										bDec, bNext, bErr := syntax.DecodeEscape(inner, pos)
+										if bErr == nil && len(bDec) == 1 && bDec[0] == br {
+											appendDecoded(bDec, pos)
+											pos = bNext
+											continue
+										}
+									}
+								}
+								if br == '{' {
+									depth = 1
+								}
+								continue
+							}
+							_, w := utf8.DecodeRuneInString(inner[pos:])
+							appendSpan(pos, pos+w)
+							pos += w
 							innerEsc = false
 							continue
 						}
-						appendDecoded(subDec, i)
-						i = subNext
-						if !innerEsc && subDec == dec {
-							break
+						switch inner[pos] {
+						case '{':
+							depth++
+							appendSpan(pos, pos+1)
+							pos++
+							innerEsc = false
+						case '}':
+							depth--
+							appendSpan(pos, pos+1)
+							pos++
+							innerEsc = false
+						case '#':
+							nl := strings.IndexByte(inner[pos:], '\n')
+							if nl < 0 {
+								appendSpan(pos, len(inner))
+								return len(inner)
+							}
+							appendSpan(pos, pos+nl+1)
+							pos += nl + 1
+							innerEsc = false
+						case '`':
+							appendSpan(pos, pos+1)
+							pos = decodeBacktick(pos + 1)
+							innerEsc = false
+						case '\'', '"':
+							if inner[pos] == outerQuote {
+								run := 0
+								p := pos
+								for p < len(inner) && inner[p] == outerQuote && run < outerDelim {
+									run++
+									p++
+								}
+								if run >= outerDelim {
+									return pos
+								}
+								if run > 1 || innerEsc {
+									appendSpan(pos, p)
+									pos = p
+									innerEsc = false
+									continue
+								}
+							}
+							if !innerEsc {
+								nf := syntax.IsFStringPrefix(inner, pos)
+								nr := syntax.IsRawStringPrefix(inner, pos)
+								qStr := inner[pos : pos+1]
+								appendSpan(pos, pos+1)
+								pos = decodeNested(pos+1, qStr, nf, nr, false, nd+1)
+								innerEsc = false
+								continue
+							}
+							appendSpan(pos, pos+1)
+							pos++
+							innerEsc = false
+						case '\\':
+							subStart := pos
+							subDec, subNext, subErr := syntax.DecodeEscape(inner, pos)
+							if subErr != nil {
+								appendSpan(pos, pos+1)
+								pos++
+								innerEsc = false
+								continue
+							}
+							appendDecoded(subDec, pos)
+							pos = subNext
+							if !innerEsc {
+								switch subDec {
+								case "{":
+									depth++
+									innerEsc = false
+									continue
+								case "}":
+									depth--
+									innerEsc = false
+									continue
+								case "#":
+									nl := strings.IndexByte(inner[pos:], '\n')
+									if nl < 0 {
+										appendSpan(pos, len(inner))
+										return len(inner)
+									}
+									appendSpan(pos, pos+nl+1)
+									pos += nl + 1
+									innerEsc = false
+									continue
+								case "`":
+									pos = decodeBacktick(pos)
+									innerEsc = false
+									continue
+								case `"`, `'`:
+									nf := syntax.IsFStringPrefix(inner, subStart)
+									nr := syntax.IsRawStringPrefix(inner, subStart)
+									pos = decodeNested(pos, subDec, nf, nr, false, nd+1)
+									innerEsc = false
+									continue
+								}
+							} else if subDec == `"` || subDec == "'" {
+								pos = decodeNested(pos, subDec, false, false, true, nd+1)
+								innerEsc = false
+								continue
+							}
+							innerEsc = !innerEsc && subDec == `\`
+						default:
+							_, w := utf8.DecodeRuneInString(inner[pos:])
+							appendSpan(pos, pos+w)
+							pos += w
+							innerEsc = false
 						}
-						innerEsc = !innerEsc && subDec == `\`
-						continue
 					}
-					if inner[i] == outerQuote {
-						run := 0
-						p := i
-						for p < len(inner) && inner[p] == outerQuote && run < outerDelim {
-							run++
-							p++
-						}
-						if run >= outerDelim {
-							break
-						}
-						appendSpan(i, p)
-						i = p
-						innerEsc = false
-						continue
-					}
-					_, w := utf8.DecodeRuneInString(inner[i:])
-					appendSpan(i, i+w)
-					i += w
-					innerEsc = false
+					return pos
 				}
+				i = decodeNested(i, dec, nestedF, nestedRaw, false, 1)
 			}
 			continue
 		}

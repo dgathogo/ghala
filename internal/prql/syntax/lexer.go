@@ -843,11 +843,13 @@ func (l *Lexer) readFString(quote rune) (string, error) {
 			out.WriteByte('`')
 			l.readRune()
 		case '\'', '"':
-			raw := isRawStringAt(l.input, l.pos)
-			if err := l.copyNestedStringVerbatim(&out, l.ch, raw); err != nil {
+			raw := IsRawStringPrefix(l.input, l.pos)
+			isFStr := IsFStringPrefix(l.input, l.pos)
+			if err := l.copyNestedStringVerbatim(&out, l.ch, raw, isFStr, 1); err != nil {
 				return "", err
 			}
 		case '\\':
+			escStart := l.pos
 			dec, nextIdx, err := DecodeEscape(l.input, l.pos)
 			if err != nil {
 				return "", err
@@ -888,7 +890,11 @@ func (l *Lexer) readFString(quote rune) (string, error) {
 				out.WriteByte('`')
 				l.readRune()
 			case `"`, `'`:
-				if err := l.scanOuterEscapedNested(&out, quote, delim, rune(dec[0])); err != nil {
+				isFStr := IsFStringPrefix(l.input, escStart)
+				isRaw := IsRawStringPrefix(l.input, escStart)
+				if err := l.scanOuterEscapedNested(
+					&out, quote, delim, rune(dec[0]), isFStr, isRaw, false, 1,
+				); err != nil {
 					return "", err
 				}
 			}
@@ -897,17 +903,6 @@ func (l *Lexer) readFString(quote rune) (string, error) {
 			l.readRune()
 		}
 	}
-}
-
-func isRawStringAt(s string, quotePos int) bool {
-	if quotePos == 0 || s[quotePos-1] != 'r' {
-		return false
-	}
-	if quotePos == 1 {
-		return true
-	}
-	prev, _ := utf8.DecodeLastRuneInString(s[:quotePos-1])
-	return prev != '_' && !unicode.IsLetter(prev) && !unicode.IsDigit(prev)
 }
 
 func (l *Lexer) writeDecodedOuterEscape(out *strings.Builder) (string, error) {
@@ -922,67 +917,87 @@ func (l *Lexer) writeDecodedOuterEscape(out *strings.Builder) (string, error) {
 	return dec, nil
 }
 
-func (l *Lexer) copyNestedStringVerbatim(out *strings.Builder, q rune, raw bool) error {
-	nDelim := l.countQuoteRun(q)
-	if nDelim%2 == 0 {
-		nDelim = 1
-	}
-	for range nDelim {
-		out.WriteRune(q)
+func (l *Lexer) copyNestedBacktickVerbatim(out *strings.Builder) error {
+	out.WriteByte('`')
+	l.readRune()
+	identStart := l.pos
+	for !l.eof && l.ch != '`' {
+		out.WriteRune(l.ch)
 		l.readRune()
 	}
-	for {
-		if l.eof {
-			return ErrUnterminatedString
-		}
-		if raw && (l.ch == '\n' || l.ch == '\r') {
-			return ErrUnterminatedString
-		}
-		if l.ch == q {
-			run := l.countQuoteRun(q)
-			if run >= nDelim {
-				for range nDelim {
-					out.WriteRune(q)
-					l.readRune()
-				}
-				return nil
+	if l.eof {
+		return ErrUnterminatedQuotedIdent
+	}
+	if l.pos == identStart {
+		return ErrEmptyIdent
+	}
+	if l.pos-identStart > MaxIdentBytes {
+		return ErrIdentTooLong
+	}
+	out.WriteByte('`')
+	l.readRune()
+	return nil
+}
+
+func (l *Lexer) copyOuterEscapedBacktick(out *strings.Builder, outerQ rune, outerDelim int) error {
+	startLen := out.Len()
+	for !l.eof {
+		if l.ch == '`' {
+			identLen := out.Len() - startLen
+			if identLen == 0 {
+				return ErrEmptyIdent
 			}
-			for range run {
-				out.WriteRune(q)
-				l.readRune()
+			if identLen > MaxIdentBytes {
+				return ErrIdentTooLong
+			}
+			out.WriteByte('`')
+			l.readRune()
+			return nil
+		}
+		if l.ch == '\\' {
+			if _, err := l.writeDecodedOuterEscape(out); err != nil {
+				return err
 			}
 			continue
 		}
-		if !raw && l.ch == '\\' {
-			out.WriteByte('\\')
-			l.readRune()
-			if l.eof {
-				return ErrUnterminatedString
+		if l.ch == outerQ {
+			run := l.countQuoteRun(outerQ)
+			if run >= outerDelim {
+				return ErrUnterminatedQuotedIdent
 			}
-			out.WriteRune(l.ch)
-			l.readRune()
+			for range run {
+				out.WriteRune(outerQ)
+				l.readRune()
+			}
 			continue
 		}
 		out.WriteRune(l.ch)
 		l.readRune()
 	}
+	return ErrUnterminatedQuotedIdent
 }
 
-func (l *Lexer) scanOuterEscapedNested(out *strings.Builder, outerQ rune, outerDelim int, nestedQ rune) error {
-	innerEsc := false
-	for !l.eof {
-		if l.ch == '\\' {
+func (l *Lexer) copyRawBytesUntil(out *strings.Builder, endPos int) {
+	start := l.pos
+	for l.pos < endPos && !l.eof {
+		l.readRune()
+	}
+	out.WriteString(l.input[start:l.pos])
+}
+
+func (l *Lexer) copyLineCommentGuarded(out *strings.Builder, outerQ rune, outerDelim int) error {
+	for !l.eof && l.ch != '\n' {
+		if outerDelim > 0 && l.ch == '\\' {
 			dec, err := l.writeDecodedOuterEscape(out)
 			if err != nil {
 				return err
 			}
-			if !innerEsc && dec == string(nestedQ) {
+			if dec == "\n" {
 				return nil
 			}
-			innerEsc = !innerEsc && dec == `\`
 			continue
 		}
-		if l.ch == outerQ {
+		if outerDelim > 0 && l.ch == outerQ {
 			run := l.countQuoteRun(outerQ)
 			if run >= outerDelim {
 				return ErrUnterminatedString
@@ -991,12 +1006,553 @@ func (l *Lexer) scanOuterEscapedNested(out *strings.Builder, outerQ rune, outerD
 				out.WriteRune(outerQ)
 				l.readRune()
 			}
-			innerEsc = false
 			continue
 		}
 		out.WriteRune(l.ch)
 		l.readRune()
-		innerEsc = false
+	}
+	return nil
+}
+
+func (l *Lexer) consumeIfSecondBrace(out *strings.Builder, br byte, decodeOuter bool) (bool, error) {
+	if l.eof {
+		return false, nil
+	}
+	if l.ch == rune(br) {
+		out.WriteByte(br)
+		l.readRune()
+		return true, nil
+	}
+	if l.ch == '\\' {
+		dec, nextIdx, err := DecodeEscape(l.input, l.pos)
+		if err == nil && len(dec) == 1 && dec[0] == br {
+			if decodeOuter {
+				if _, werr := l.writeDecodedOuterEscape(out); werr != nil {
+					return false, werr
+				}
+			} else {
+				l.copyRawBytesUntil(out, nextIdx)
+			}
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (l *Lexer) copyOuterEscapedBacktickVerbatim(out *strings.Builder) error {
+	decodedLen := 0
+	for !l.eof {
+		if l.ch == '`' {
+			if decodedLen == 0 {
+				return ErrEmptyIdent
+			}
+			if decodedLen > MaxIdentBytes {
+				return ErrIdentTooLong
+			}
+			out.WriteByte('`')
+			l.readRune()
+			return nil
+		}
+		if l.ch == '\\' {
+			dec, nextIdx, err := DecodeEscape(l.input, l.pos)
+			if err != nil {
+				return err
+			}
+			decodedLen += len(dec)
+			l.copyRawBytesUntil(out, nextIdx)
+			continue
+		}
+		if rlen := utf8.RuneLen(l.ch); rlen > 0 {
+			decodedLen += rlen
+		} else {
+			decodedLen++
+		}
+		out.WriteRune(l.ch)
+		l.readRune()
+	}
+	return ErrUnterminatedQuotedIdent
+}
+
+func (l *Lexer) copyOuterEscapedNestedVerbatim(
+	out *strings.Builder,
+	nestedQ rune,
+	isFString, isRaw, requireInnerEsc bool,
+	nestDepth int,
+) error {
+	if nestDepth > maxFStringDepth {
+		return errors.New("maximum f-string nesting depth exceeded")
+	}
+	innerEsc := false
+	depth := 0
+	for !l.eof {
+		if !isFString || depth == 0 {
+			if l.ch == '\\' {
+				dec, nextIdx, err := DecodeEscape(l.input, l.pos)
+				if err != nil {
+					return err
+				}
+				l.copyRawBytesUntil(out, nextIdx)
+				if dec == string(nestedQ) && (isRaw || innerEsc == requireInnerEsc) {
+					return nil
+				}
+				if isFString && !innerEsc && (dec == "{" || dec == "}") {
+					doubled, berr := l.consumeIfSecondBrace(out, dec[0], false)
+					if berr != nil {
+						return berr
+					}
+					if !doubled && dec == "{" {
+						depth = 1
+					}
+					innerEsc = false
+					continue
+				}
+				innerEsc = !isRaw && !innerEsc && dec == `\`
+				continue
+			}
+			if !requireInnerEsc && !innerEsc && l.ch == nestedQ {
+				out.WriteRune(nestedQ)
+				l.readRune()
+				return nil
+			}
+			if isFString && !innerEsc && (l.ch == '{' || l.ch == '}') {
+				br := l.ch
+				out.WriteRune(br)
+				l.readRune()
+				doubled, berr := l.consumeIfSecondBrace(out, byte(br), false)
+				if berr != nil {
+					return berr
+				}
+				if !doubled && br == '{' {
+					depth = 1
+				}
+				continue
+			}
+			out.WriteRune(l.ch)
+			l.readRune()
+			innerEsc = false
+			continue
+		}
+
+		// Inside `{...}` interpolation of a verbatim outer-escaped nested f-string.
+		switch l.ch {
+		case '{':
+			depth++
+			out.WriteByte('{')
+			l.readRune()
+			innerEsc = false
+		case '}':
+			depth--
+			out.WriteByte('}')
+			l.readRune()
+			innerEsc = false
+		case '#':
+			if err := l.copyLineCommentGuarded(out, 0, 0); err != nil {
+				return err
+			}
+			innerEsc = false
+		case '`':
+			out.WriteByte('`')
+			l.readRune()
+			if err := l.copyOuterEscapedBacktickVerbatim(out); err != nil {
+				return err
+			}
+			innerEsc = false
+		case '\'', '"':
+			if !innerEsc {
+				nestedF := IsFStringPrefix(l.input, l.pos)
+				nestedRaw := IsRawStringPrefix(l.input, l.pos)
+				q := l.ch
+				out.WriteRune(q)
+				l.readRune()
+				if err := l.copyOuterEscapedNestedVerbatim(
+					out, q, nestedF, nestedRaw, false, nestDepth+1,
+				); err != nil {
+					return err
+				}
+				innerEsc = false
+				continue
+			}
+			out.WriteRune(l.ch)
+			l.readRune()
+			innerEsc = false
+		case '\\':
+			escStart := l.pos
+			dec, nextIdx, err := DecodeEscape(l.input, l.pos)
+			if err != nil {
+				return err
+			}
+			l.copyRawBytesUntil(out, nextIdx)
+			if !innerEsc {
+				switch dec {
+				case "{":
+					depth++
+					innerEsc = false
+					continue
+				case "}":
+					depth--
+					innerEsc = false
+					continue
+				case "#":
+					if err := l.copyLineCommentGuarded(out, 0, 0); err != nil {
+						return err
+					}
+					innerEsc = false
+					continue
+				case "`":
+					if err := l.copyOuterEscapedBacktickVerbatim(out); err != nil {
+						return err
+					}
+					innerEsc = false
+					continue
+				case `"`, `'`:
+					nestedF := IsFStringPrefix(l.input, escStart)
+					nestedRaw := IsRawStringPrefix(l.input, escStart)
+					if err := l.copyOuterEscapedNestedVerbatim(
+						out, rune(dec[0]), nestedF, nestedRaw, false, nestDepth+1,
+					); err != nil {
+						return err
+					}
+					innerEsc = false
+					continue
+				}
+			} else if dec == `"` || dec == "'" {
+				if err := l.copyOuterEscapedNestedVerbatim(
+					out, rune(dec[0]), false, false, true, nestDepth+1,
+				); err != nil {
+					return err
+				}
+				innerEsc = false
+				continue
+			}
+			innerEsc = !innerEsc && dec == `\`
+		default:
+			out.WriteRune(l.ch)
+			l.readRune()
+			innerEsc = false
+		}
+	}
+	return ErrUnterminatedString
+}
+
+func (l *Lexer) copyNestedStringVerbatim(
+	out *strings.Builder,
+	q rune,
+	raw, isFString bool,
+	nestDepth int,
+) error {
+	if nestDepth > maxFStringDepth {
+		return errors.New("maximum f-string nesting depth exceeded")
+	}
+	nDelim := l.countQuoteRun(q)
+	if nDelim%2 == 0 {
+		nDelim = 1
+	}
+	for range nDelim {
+		out.WriteRune(q)
+		l.readRune()
+	}
+	depth := 0
+	for {
+		if l.eof {
+			return ErrUnterminatedString
+		}
+		if !isFString || depth == 0 {
+			if raw && (l.ch == '\n' || l.ch == '\r') {
+				return ErrUnterminatedString
+			}
+			if l.ch == q {
+				run := l.countQuoteRun(q)
+				if run >= nDelim {
+					for range nDelim {
+						out.WriteRune(q)
+						l.readRune()
+					}
+					return nil
+				}
+				for range run {
+					out.WriteRune(q)
+					l.readRune()
+				}
+				continue
+			}
+			if !raw && l.ch == '\\' {
+				out.WriteByte('\\')
+				l.readRune()
+				if l.eof {
+					return ErrUnterminatedString
+				}
+				out.WriteRune(l.ch)
+				l.readRune()
+				continue
+			}
+			if isFString && (l.ch == '{' || l.ch == '}') {
+				br := l.ch
+				out.WriteRune(br)
+				l.readRune()
+				if l.ch == br {
+					out.WriteRune(br)
+					l.readRune()
+				} else if br == '{' {
+					depth = 1
+				}
+				continue
+			}
+			out.WriteRune(l.ch)
+			l.readRune()
+			continue
+		}
+
+		// Inside `{...}` interpolation of a nested f-string.
+		switch l.ch {
+		case '{':
+			depth++
+			out.WriteByte('{')
+			l.readRune()
+		case '}':
+			depth--
+			out.WriteByte('}')
+			l.readRune()
+		case '#':
+			for !l.eof && l.ch != '\n' {
+				out.WriteRune(l.ch)
+				l.readRune()
+			}
+		case '`':
+			if err := l.copyNestedBacktickVerbatim(out); err != nil {
+				return err
+			}
+		case '\'', '"':
+			nestedRaw := IsRawStringPrefix(l.input, l.pos)
+			nestedF := IsFStringPrefix(l.input, l.pos)
+			if err := l.copyNestedStringVerbatim(out, l.ch, nestedRaw, nestedF, nestDepth+1); err != nil {
+				return err
+			}
+		case '\\':
+			escStart := l.pos
+			dec, nextIdx, err := DecodeEscape(l.input, l.pos)
+			if err != nil {
+				return err
+			}
+			l.copyRawBytesUntil(out, nextIdx)
+			switch dec {
+			case "{":
+				depth++
+			case "}":
+				depth--
+			case "#":
+				for !l.eof && l.ch != '\n' {
+					out.WriteRune(l.ch)
+					l.readRune()
+				}
+			case "`":
+				if err := l.copyOuterEscapedBacktickVerbatim(out); err != nil {
+					return err
+				}
+			case `"`, `'`:
+				nestedF := IsFStringPrefix(l.input, escStart)
+				nestedRaw := IsRawStringPrefix(l.input, escStart)
+				if err := l.copyOuterEscapedNestedVerbatim(
+					out, rune(dec[0]), nestedF, nestedRaw, false, nestDepth+1,
+				); err != nil {
+					return err
+				}
+			}
+		default:
+			out.WriteRune(l.ch)
+			l.readRune()
+		}
+	}
+}
+
+func (l *Lexer) scanOuterEscapedNested(
+	out *strings.Builder,
+	outerQ rune,
+	outerDelim int,
+	nestedQ rune,
+	isFString, isRaw, requireInnerEsc bool,
+	nestDepth int,
+) error {
+	if nestDepth > maxFStringDepth {
+		return errors.New("maximum f-string nesting depth exceeded")
+	}
+	innerEsc := false
+	depth := 0
+	for !l.eof {
+		if !isFString || depth == 0 {
+			if l.ch == '\\' {
+				dec, err := l.writeDecodedOuterEscape(out)
+				if err != nil {
+					return err
+				}
+				if dec == string(nestedQ) && (isRaw || innerEsc == requireInnerEsc) {
+					return nil
+				}
+				if isFString && !innerEsc && (dec == "{" || dec == "}") {
+					doubled, berr := l.consumeIfSecondBrace(out, dec[0], true)
+					if berr != nil {
+						return berr
+					}
+					if !doubled && dec == "{" {
+						depth = 1
+					}
+					innerEsc = false
+					continue
+				}
+				innerEsc = !isRaw && !innerEsc && dec == `\`
+				continue
+			}
+			if l.ch == outerQ {
+				run := l.countQuoteRun(outerQ)
+				if run >= outerDelim {
+					return ErrUnterminatedString
+				}
+				if run == 1 && !requireInnerEsc && !innerEsc && nestedQ == outerQ {
+					out.WriteRune(outerQ)
+					l.readRune()
+					return nil
+				}
+				for range run {
+					out.WriteRune(outerQ)
+					l.readRune()
+				}
+				innerEsc = false
+				continue
+			}
+			if !requireInnerEsc && !innerEsc && l.ch == nestedQ {
+				out.WriteRune(nestedQ)
+				l.readRune()
+				return nil
+			}
+			if isFString && !innerEsc && (l.ch == '{' || l.ch == '}') {
+				br := l.ch
+				out.WriteRune(br)
+				l.readRune()
+				doubled, berr := l.consumeIfSecondBrace(out, byte(br), true)
+				if berr != nil {
+					return berr
+				}
+				if !doubled && br == '{' {
+					depth = 1
+				}
+				continue
+			}
+			out.WriteRune(l.ch)
+			l.readRune()
+			innerEsc = false
+			continue
+		}
+
+		// Inside `{...}` interpolation of an outer-escaped nested f-string.
+		// Remain under the outer escape layer so innerEsc tracks `\\` across braces.
+		switch l.ch {
+		case '{':
+			depth++
+			out.WriteByte('{')
+			l.readRune()
+			innerEsc = false
+		case '}':
+			depth--
+			out.WriteByte('}')
+			l.readRune()
+			innerEsc = false
+		case '#':
+			if err := l.copyLineCommentGuarded(out, outerQ, outerDelim); err != nil {
+				return err
+			}
+			innerEsc = false
+		case '`':
+			out.WriteByte('`')
+			l.readRune()
+			if err := l.copyOuterEscapedBacktick(out, outerQ, outerDelim); err != nil {
+				return err
+			}
+			innerEsc = false
+		case '\'', '"':
+			if l.ch == outerQ {
+				run := l.countQuoteRun(outerQ)
+				if run >= outerDelim {
+					return ErrUnterminatedString
+				}
+				if run > 1 || innerEsc {
+					for range run {
+						out.WriteRune(outerQ)
+						l.readRune()
+					}
+					innerEsc = false
+					continue
+				}
+			}
+			if !innerEsc {
+				nestedF := IsFStringPrefix(l.input, l.pos)
+				nestedRaw := IsRawStringPrefix(l.input, l.pos)
+				q := l.ch
+				out.WriteRune(q)
+				l.readRune()
+				if err := l.scanOuterEscapedNested(
+					out, outerQ, outerDelim, q, nestedF, nestedRaw, false, nestDepth+1,
+				); err != nil {
+					return err
+				}
+				innerEsc = false
+				continue
+			}
+			out.WriteRune(l.ch)
+			l.readRune()
+			innerEsc = false
+		case '\\':
+			escStart := l.pos
+			dec, err := l.writeDecodedOuterEscape(out)
+			if err != nil {
+				return err
+			}
+			if !innerEsc {
+				switch dec {
+				case "{":
+					depth++
+					innerEsc = false
+					continue
+				case "}":
+					depth--
+					innerEsc = false
+					continue
+				case "#":
+					if err := l.copyLineCommentGuarded(out, outerQ, outerDelim); err != nil {
+						return err
+					}
+					innerEsc = false
+					continue
+				case "`":
+					if err := l.copyOuterEscapedBacktick(out, outerQ, outerDelim); err != nil {
+						return err
+					}
+					innerEsc = false
+					continue
+				case `"`, `'`:
+					nestedF := IsFStringPrefix(l.input, escStart)
+					nestedRaw := IsRawStringPrefix(l.input, escStart)
+					if err := l.scanOuterEscapedNested(
+						out, outerQ, outerDelim, rune(dec[0]), nestedF, nestedRaw, false, nestDepth+1,
+					); err != nil {
+						return err
+					}
+					innerEsc = false
+					continue
+				}
+			} else if dec == `"` || dec == "'" {
+				if err := l.scanOuterEscapedNested(
+					out, outerQ, outerDelim, rune(dec[0]), false, false, true, nestDepth+1,
+				); err != nil {
+					return err
+				}
+				innerEsc = false
+				continue
+			}
+			innerEsc = !innerEsc && dec == `\`
+		default:
+			out.WriteRune(l.ch)
+			l.readRune()
+			innerEsc = false
+		}
 	}
 	return ErrUnterminatedString
 }

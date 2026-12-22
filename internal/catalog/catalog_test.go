@@ -1903,3 +1903,59 @@ func TestBuilderVacuumRootMutatorsAndManagerReplace(t *testing.T) {
 		t.Fatal("Manager.Replace did not publish catalog")
 	}
 }
+
+func TestUniqueConstraintSegmentsPreservesDotVsComposite(t *testing.T) {
+	b := NewBuilder(1, 0)
+	if err := b.AddType(CompositeDef{
+		Name: "pair",
+		Fields: []CompositeFieldDef{
+			{FieldID: 1, Name: "b", Type: ir.TypeInt},
+		},
+	}); err != nil {
+		t.Fatalf("AddType: %v", err)
+	}
+	if err := b.AddTable(TableDef{
+		Name:       "t_seg",
+		RootPageID: 2,
+		Columns: []ColumnDef{
+			{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+			{Name: "a", Type: ir.TypeComposite, TypeName: "pair"},
+			{Name: "a.b", Type: ir.TypeInt, Unique: true},
+		},
+		PKColumns: []string{"id"},
+		Indexes: []IndexDef{
+			{
+				Name: "pk_t_seg", TableName: "t_seg", RootPageID: 3, Unique: true,
+				Keys: []IndexKeyDef{{ColumnName: "id"}},
+			},
+			{
+				Name: "ux_ab_col", TableName: "t_seg", RootPageID: 4, Unique: true,
+				Keys: []IndexKeyDef{{ColumnName: "a.b", Segments: []string{"a.b"}}},
+			},
+			{
+				Name: "ux_ab_field", TableName: "t_seg", RootPageID: 5, Unique: true,
+				Keys: []IndexKeyDef{{ColumnName: "a.b", Segments: []string{"a", "b"}}},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("AddTable: %v", err)
+	}
+	cat, err := b.Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	segs, ok := cat.UniqueConstraintSegments("t_seg")
+	if !ok {
+		t.Fatal("UniqueConstraintSegments(t_seg) ok=false")
+	}
+	if len(segs) != 3 {
+		t.Fatalf("got %d unique constraints %v, want 3 (id, `a.b`, a.b)", len(segs), segs)
+	}
+	flat, ok := cat.UniqueConstraints("t_seg")
+	if !ok || len(flat) != 2 {
+		t.Fatalf("UniqueConstraints(t_seg) = (%v, %v), want 2 deduplicated flat sets", flat, ok)
+	}
+	if _, ok := cat.UniqueConstraintSegments("absent"); ok {
+		t.Fatal("UniqueConstraintSegments(absent) should be false")
+	}
+}

@@ -791,6 +791,56 @@ func TestFormatFStringKeywordsNestedQuotesAndBlobStreaming(t *testing.T) {
 					}}},
 				}},
 			},
+			{
+				name: "fstring_triple_nested_backtick_double_quote",
+				expr: &ir.FString{Parts: []ir.FStringPart{
+					{Expr: &ir.FString{Parts: []ir.FStringPart{
+						{Expr: &ir.FString{Parts: []ir.FStringPart{
+							{Expr: &ir.ColumnRef{Name: `a"b`, Segments: []string{`a"b`}}},
+						}}},
+					}}},
+				}},
+			},
+			{
+				name: "fstring_double_nested_backtick_both_quotes",
+				expr: &ir.FString{Parts: []ir.FStringPart{
+					{Expr: &ir.FString{Parts: []ir.FStringPart{
+						{Expr: &ir.ColumnRef{Name: `a"b'c`, Segments: []string{`a"b'c`}}},
+					}}},
+				}},
+			},
+			{
+				name: "fstring_indirect_nested_backtick_double_quote",
+				expr: &ir.FString{Parts: []ir.FStringPart{
+					{Expr: &ir.Call{
+						Func: "coalesce",
+						Args: []ir.CallArg{
+							{Value: &ir.FString{Parts: []ir.FStringPart{
+								{Expr: &ir.ColumnRef{Name: `a"b`, Segments: []string{`a"b`}}},
+							}}},
+							{Value: &ir.Literal{Value: "x", Type: ir.TypeText}},
+						},
+					}},
+				}},
+			},
+			{
+				name: "fstring_indirect_nested_single_quote_escaped_brace",
+				expr: &ir.FString{Parts: []ir.FStringPart{
+					{Expr: &ir.Call{
+						Func: "coalesce",
+						Args: []ir.CallArg{
+							{Value: &ir.FString{Parts: []ir.FStringPart{
+								{Expr: &ir.FString{Parts: []ir.FStringPart{
+									{Text: "{"},
+									{Expr: &ir.ColumnRef{Name: "x", Segments: []string{"x"}}},
+									{Text: "}"},
+								}}},
+							}}},
+							{Value: &ir.Literal{Value: "y", Type: ir.TypeText}},
+						},
+					}},
+				}},
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

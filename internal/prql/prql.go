@@ -22,6 +22,10 @@ func CollectQueryParamTokens(input string) (map[string]bool, bool, error) {
 // declared enum definitions for semantic resolution. Re-exported from sema.
 type SchemaProvider = sema.SchemaProvider
 
+// UniqueConstraintSegmentsProvider is an optional extension of SchemaProvider
+// returning unique constraint keys as discrete segment paths.
+type UniqueConstraintSegmentsProvider = sema.UniqueConstraintSegmentsProvider
+
 // Env is a compilation environment carrying `let` bindings across the
 // statements of one script. Re-exported from sema.
 type Env = sema.Env

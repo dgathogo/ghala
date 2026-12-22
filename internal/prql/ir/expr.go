@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"ghala.dev/internal/prql/token"
 )
@@ -278,47 +279,133 @@ func writeEscapedStringBody(b *strings.Builder, s string, escapeBraces, skipBack
 	writeEscapedStringBodyQuote(b, s, escapeBraces, skipBackticks, '"')
 }
 
+func isIrLiteralPrefix(s string, quoteIdx int, prefix byte) bool {
+	if quoteIdx == 0 || s[quoteIdx-1] != prefix {
+		return false
+	}
+	if quoteIdx == 1 {
+		return true
+	}
+	prevPos := quoteIdx - 1
+	bs := 0
+	for p := prevPos - 1; p >= 0 && s[p] == '\\'; p-- {
+		bs++
+	}
+	if bs%2 == 1 {
+		return false
+	}
+	prev, _ := utf8.DecodeLastRuneInString(s[:prevPos])
+	return prev != '_' && !unicode.IsLetter(prev) && !unicode.IsDigit(prev)
+}
+
+func writeNestedQuotedString(
+	b *strings.Builder,
+	s string,
+	start int,
+	escapeBraces bool,
+	outerQuote, nestedQ byte,
+	raw, isFString bool,
+) int {
+	writeByte := func(c byte) {
+		if outerQuote == '"' {
+			writeEscapedByteQuote(b, c, escapeBraces, outerQuote)
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	i := start
+	writeByte(nestedQ)
+	i++
+	depth := 0
+	for i < len(s) {
+		sc := s[i]
+		if !isFString || depth == 0 {
+			if !raw && sc == '\\' && i+1 < len(s) {
+				writeByte('\\')
+				writeByte(s[i+1])
+				i += 2
+				continue
+			}
+			if isFString && (sc == '{' || sc == '}') {
+				if i+1 < len(s) && s[i+1] == sc {
+					writeByte(sc)
+					writeByte(sc)
+					i += 2
+				} else {
+					if sc == '{' {
+						depth = 1
+					}
+					writeByte(sc)
+					i++
+				}
+				continue
+			}
+			writeByte(sc)
+			i++
+			if sc == nestedQ {
+				return i
+			}
+			continue
+		}
+
+		// Inside `{...}` interpolation of a nested f-string.
+		switch sc {
+		case '{':
+			depth++
+			writeByte('{')
+			i++
+		case '}':
+			depth--
+			writeByte('}')
+			i++
+		case '`':
+			end := strings.IndexByte(s[i+1:], '`')
+			if end >= 0 {
+				for k := i; k < i+end+2; k++ {
+					writeByte(s[k])
+				}
+				i += end + 2
+				continue
+			}
+			writeByte(sc)
+			i++
+		case '#':
+			nl := strings.IndexByte(s[i:], '\n')
+			if nl < 0 {
+				for k := i; k < len(s); k++ {
+					writeByte(s[k])
+				}
+				return len(s)
+			}
+			for k := i; k < i+nl+1; k++ {
+				writeByte(s[k])
+			}
+			i += nl + 1
+		case '\'', '"':
+			i = writeNestedQuotedString(
+				b, s, i, escapeBraces, outerQuote, sc,
+				isIrLiteralPrefix(s, i, 'r'),
+				isIrLiteralPrefix(s, i, 'f'),
+			)
+		default:
+			writeByte(sc)
+			i++
+		}
+	}
+	return i
+}
+
 func writeEscapedStringBodyQuote(b *strings.Builder, s string, escapeBraces, skipBackticks bool, quote byte) {
 	for i := 0; i < len(s); {
 		c := s[i]
 		if skipBackticks && c == '"' {
 			// When outer quote is '"', add an outer backslash escape layer for nested "..." literals.
 			// When outer quote is '\'', copy nested "..." verbatim so copyNestedStringVerbatim preserves escapes.
-			if quote == '"' {
-				writeEscapedByteQuote(b, c, escapeBraces, quote)
-				i++
-				for i < len(s) {
-					sc := s[i]
-					if sc == '\\' && i+1 < len(s) {
-						writeEscapedByteQuote(b, '\\', escapeBraces, quote)
-						writeEscapedByteQuote(b, s[i+1], escapeBraces, quote)
-						i += 2
-						continue
-					}
-					writeEscapedByteQuote(b, sc, escapeBraces, quote)
-					i++
-					if sc == '"' {
-						break
-					}
-				}
-			} else {
-				b.WriteByte(c)
-				i++
-				for i < len(s) {
-					sc := s[i]
-					if sc == '\\' && i+1 < len(s) {
-						b.WriteByte('\\')
-						b.WriteByte(s[i+1])
-						i += 2
-						continue
-					}
-					b.WriteByte(sc)
-					i++
-					if sc == '"' {
-						break
-					}
-				}
-			}
+			i = writeNestedQuotedString(
+				b, s, i, escapeBraces, quote, c,
+				isIrLiteralPrefix(s, i, 'r'),
+				isIrLiteralPrefix(s, i, 'f'),
+			)
 			continue
 		}
 		if skipBackticks && c == '`' {

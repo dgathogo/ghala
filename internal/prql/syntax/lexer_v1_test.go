@@ -242,4 +242,52 @@ func TestLexerNULLinearScansAndFStringEscapes(t *testing.T) {
 			t.Fatalf("unexpected tokens: %+v", toks)
 		}
 	})
+
+	t.Run("nested_fstring_backtick_quotes", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			input string
+		}{
+			{"triple_deep", "f\"{f'{f\"{`a\"b`}\"}'}\""},
+			{"double_escaped_both_quotes", "f\"{f\\\"{`a\\\"b'c`}\\\"}\""},
+			{"indirect_nested", "f\"{coalesce f\\\"{`a\\\"b`}\\\" 'x'}\""},
+			{"outer_escaped_single_quote_brace", "f\"{f\\\"{'a}b'}\\\"}\""},
+			{"outer_escaped_escaped_quote_brace", "f\"{f\\\"{coalesce(`a`, \\\\\\\"b}c\\\\\\\")}\\\"}\""},
+			{"outer_escaped_brace_backtick", "f\"{f\\\"\\{`a\\\"b`\\}\\\"}\""},
+			{"outer_escaped_comment_with_quote", "f\"{f\\\"{ # don't break \\\"here\\\"\n x }\\\"}\""},
+			{"outer_escaped_doubled_braces", "f\"{f\\\"\\{\\{it's\\}\\}\\\"}\""},
+			{"outer_escaped_mixed_doubled_braces", "f\"{f\\\"{\\{it's\\}}\\\"}\""},
+			{"triple_quoted_outer_escaped_inner_brace", "f\"\"\"{f\\\"{\"{\"}\\\"}\"\"\""},
+			{"formfeed_before_quote", "f\"\\f\\\"hello\\\"\""},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				toks, err := TokenizeAll(tc.input)
+				if err != nil {
+					t.Fatalf("TokenizeAll(%s): %v", tc.input, err)
+				}
+				if len(toks) != 1 || toks[0].Type != token.TokenFString {
+					t.Fatalf("TokenizeAll(%s) = %+v, want single TokenFString", tc.input, toks)
+				}
+				if tc.name == "outer_escaped_single_quote_brace" ||
+					tc.name == "outer_escaped_escaped_quote_brace" ||
+					tc.name == "outer_escaped_brace_backtick" ||
+					tc.name == "outer_escaped_comment_with_quote" ||
+					tc.name == "outer_escaped_doubled_braces" ||
+					tc.name == "outer_escaped_mixed_doubled_braces" ||
+					tc.name == "triple_quoted_outer_escaped_inner_brace" ||
+					tc.name == "formfeed_before_quote" {
+					return
+				}
+				if _, err := NewParser(toks).ParseExpression(token.PrecLowest); err != nil {
+					t.Fatalf("ParseExpression(%s): %v", tc.input, err)
+				}
+			})
+		}
+		// Nesting deeper than maxFStringDepth must fail fast rather than recursing unboundedly.
+		deep := strings.Repeat(`f"{`, maxFStringDepth+2) + "x" + strings.Repeat(`}"`, maxFStringDepth+2)
+		if _, err := TokenizeAll(deep); err == nil {
+			t.Fatalf("expected error for nesting depth > %d", maxFStringDepth)
+		}
+	})
 }

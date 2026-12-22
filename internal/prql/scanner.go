@@ -348,7 +348,7 @@ func (s *StatementScanner) scanIdentOrPrefix(st *stmtScanState, firstRune rune, 
 				err  error
 			)
 			if firstRune == 'f' {
-				next, err = s.scanFString(st.cur + firstSize)
+				next, err = s.scanFString(st.cur+firstSize, 0)
 			} else {
 				next, err = s.scanQuotedString(st.cur+firstSize, firstRune == 'r')
 			}
@@ -431,7 +431,12 @@ func (s *StatementScanner) scanOpeningQuoteDelim(pos int) (q rune, delim, bodyPo
 	return q, delim, scan, nil
 }
 
-func (s *StatementScanner) scanFString(pos int) (int, error) {
+const maxScannerFStringDepth = 16
+
+func (s *StatementScanner) scanFString(pos, nestDepth int) (int, error) {
+	if nestDepth > maxScannerFStringDepth {
+		return 0, errors.New("maximum f-string nesting depth exceeded")
+	}
 	q, delim, pos, err := s.scanOpeningQuoteDelim(pos)
 	if err != nil {
 		return 0, err
@@ -504,12 +509,17 @@ func (s *StatementScanner) scanFString(pos int) (int, error) {
 				return 0, err
 			}
 		case '\'', '"':
-			raw := syntax.IsRawStringPrefix(s.buf, pos)
-			pos, err = s.scanQuotedString(pos, raw)
+			if syntax.IsFStringPrefix(s.buf, pos) {
+				pos, err = s.scanFString(pos, nestDepth+1)
+			} else {
+				raw := syntax.IsRawStringPrefix(s.buf, pos)
+				pos, err = s.scanQuotedString(pos, raw)
+			}
 			if err != nil {
 				return 0, err
 			}
 		case '\\':
+			escStart := pos
 			dec, nextPos, err := s.decodeEscapeAt(pos)
 			if err != nil {
 				return 0, err
@@ -531,7 +541,11 @@ func (s *StatementScanner) scanFString(pos int) (int, error) {
 					return 0, err
 				}
 			case `"`, `'`:
-				pos, err = s.scanOuterEscapedNested(pos, q, delim, rune(dec[0]))
+				isFStr := syntax.IsFStringPrefix(s.buf, escStart)
+				isRaw := syntax.IsRawStringPrefix(s.buf, escStart)
+				pos, err = s.scanOuterEscapedNested(
+					pos, q, delim, rune(dec[0]), isFStr, isRaw, false, nestDepth+1,
+				)
 				if err != nil {
 					return 0, err
 				}
@@ -558,8 +572,84 @@ func (s *StatementScanner) countRunAt(pos int, q rune, limit int) (int, int, err
 	return run, pos, nil
 }
 
-func (s *StatementScanner) scanOuterEscapedNested(pos int, outerQ rune, outerDelim int, nestedQ rune) (int, error) {
+func (s *StatementScanner) scanOuterEscapedBacktick(pos int, outerQ rune, outerDelim int) (int, error) {
+	decodedLen := 0
+	for {
+		if err := s.checkLimit(pos); err != nil {
+			return 0, err
+		}
+		r, size, ok, err := s.peekRuneAt(pos)
+		if err != nil {
+			return 0, err
+		}
+		if !ok {
+			return 0, syntax.ErrUnterminatedQuotedIdent
+		}
+		if r == '`' {
+			if decodedLen == 0 {
+				return 0, syntax.ErrEmptyIdent
+			}
+			if decodedLen > syntax.MaxIdentBytes {
+				return 0, syntax.ErrIdentTooLong
+			}
+			return pos + size, nil
+		}
+		if r == '\\' {
+			dec, nextPos, err := s.decodeEscapeAt(pos)
+			if err != nil {
+				return 0, err
+			}
+			decodedLen += len(dec)
+			pos = nextPos
+			continue
+		}
+		if r == outerQ {
+			run, runPos, rerr := s.countRunAt(pos, outerQ, outerDelim)
+			if rerr != nil {
+				return 0, rerr
+			}
+			if run >= outerDelim {
+				return 0, syntax.ErrUnterminatedQuotedIdent
+			}
+			decodedLen += run
+			pos = runPos
+			continue
+		}
+		decodedLen += size
+		pos += size
+	}
+}
+
+func (s *StatementScanner) consumeIfSecondBrace(pos int, br rune) (int, bool) {
+	nr, nsz, ok, err := s.peekRuneAt(pos)
+	if err != nil || !ok {
+		return pos, false
+	}
+	if nr == br {
+		return pos + nsz, true
+	}
+	if nr == '\\' {
+		dec, nextPos, derr := s.decodeEscapeAt(pos)
+		if derr == nil && dec == string(br) {
+			return nextPos, true
+		}
+	}
+	return pos, false
+}
+
+func (s *StatementScanner) scanOuterEscapedNested(
+	pos int,
+	outerQ rune,
+	outerDelim int,
+	nestedQ rune,
+	isFString, isRaw, requireInnerEsc bool,
+	nestDepth int,
+) (int, error) {
+	if nestDepth > maxScannerFStringDepth {
+		return 0, errors.New("maximum f-string nesting depth exceeded")
+	}
 	innerEsc := false
+	depth := 0
 	for {
 		if err := s.checkLimit(pos); err != nil {
 			return 0, err
@@ -571,32 +661,169 @@ func (s *StatementScanner) scanOuterEscapedNested(pos int, outerQ rune, outerDel
 		if !ok {
 			return 0, syntax.ErrUnterminatedString
 		}
-		if r == outerQ {
-			run, runPos, rerr := s.countRunAt(pos, outerQ, outerDelim)
-			if rerr != nil {
-				return 0, rerr
+		if !isFString || depth == 0 {
+			if r == outerQ {
+				run, runPos, rerr := s.countRunAt(pos, outerQ, outerDelim)
+				if rerr != nil {
+					return 0, rerr
+				}
+				if run >= outerDelim {
+					return 0, syntax.ErrUnterminatedString
+				}
+				if run == 1 && !requireInnerEsc && !innerEsc && nestedQ == outerQ {
+					return runPos, nil
+				}
+				pos = runPos
+				innerEsc = false
+				continue
 			}
-			if run >= outerDelim {
-				return 0, syntax.ErrUnterminatedString
+			if r == '\\' {
+				dec, nextPos, err := s.decodeEscapeAt(pos)
+				if err != nil {
+					return 0, err
+				}
+				pos = nextPos
+				if dec == string(nestedQ) && (isRaw || innerEsc == requireInnerEsc) {
+					return pos, nil
+				}
+				if isFString && !innerEsc && (dec == "{" || dec == "}") {
+					var doubled bool
+					pos, doubled = s.consumeIfSecondBrace(pos, rune(dec[0]))
+					if !doubled && dec == "{" {
+						depth = 1
+					}
+					innerEsc = false
+					continue
+				}
+				innerEsc = !isRaw && !innerEsc && dec == `\`
+				continue
 			}
-			pos = runPos
+			if !requireInnerEsc && !innerEsc && r == nestedQ {
+				return pos + size, nil
+			}
+			if isFString && !innerEsc && (r == '{' || r == '}') {
+				var doubled bool
+				pos, doubled = s.consumeIfSecondBrace(pos+size, r)
+				if !doubled && r == '{' {
+					depth = 1
+				}
+				continue
+			}
+			pos += size
 			innerEsc = false
 			continue
 		}
-		if r == '\\' {
+
+		// Inside `{...}` interpolation of an outer-escaped nested f-string.
+		// Remain under the outer escape layer so innerEsc tracks `\\` across braces.
+		switch r {
+		case '{':
+			depth++
+			pos += size
+			innerEsc = false
+		case '}':
+			depth--
+			pos += size
+			innerEsc = false
+		case '#':
+			pos, err = s.skipLineComment(pos+size, true)
+			if err != nil {
+				return 0, err
+			}
+			innerEsc = false
+		case '`':
+			pos, err = s.scanOuterEscapedBacktick(pos+size, outerQ, outerDelim)
+			if err != nil {
+				return 0, err
+			}
+			innerEsc = false
+		case '\'', '"':
+			if r == outerQ {
+				run, runPos, rerr := s.countRunAt(pos, outerQ, outerDelim)
+				if rerr != nil {
+					return 0, rerr
+				}
+				if run >= outerDelim {
+					return 0, syntax.ErrUnterminatedString
+				}
+				if run > 1 || innerEsc {
+					pos = runPos
+					innerEsc = false
+					continue
+				}
+			}
+			if !innerEsc {
+				nestedF := syntax.IsFStringPrefix(s.buf, pos)
+				nestedRaw := syntax.IsRawStringPrefix(s.buf, pos)
+				pos, err = s.scanOuterEscapedNested(
+					pos+size, outerQ, outerDelim, r, nestedF, nestedRaw, false, nestDepth+1,
+				)
+				if err != nil {
+					return 0, err
+				}
+				innerEsc = false
+				continue
+			}
+			pos += size
+			innerEsc = false
+		case '\\':
+			escStart := pos
 			dec, nextPos, err := s.decodeEscapeAt(pos)
 			if err != nil {
 				return 0, err
 			}
 			pos = nextPos
-			if !innerEsc && dec == string(nestedQ) {
-				return pos, nil
+			if !innerEsc {
+				switch dec {
+				case "{":
+					depth++
+					innerEsc = false
+					continue
+				case "}":
+					depth--
+					innerEsc = false
+					continue
+				case "#":
+					pos, err = s.skipLineComment(pos, true)
+					if err != nil {
+						return 0, err
+					}
+					innerEsc = false
+					continue
+				case "`":
+					pos, err = s.scanOuterEscapedBacktick(pos, outerQ, outerDelim)
+					if err != nil {
+						return 0, err
+					}
+					innerEsc = false
+					continue
+				case `"`, `'`:
+					nestedF := syntax.IsFStringPrefix(s.buf, escStart)
+					nestedRaw := syntax.IsRawStringPrefix(s.buf, escStart)
+					pos, err = s.scanOuterEscapedNested(
+						pos, outerQ, outerDelim, rune(dec[0]), nestedF, nestedRaw, false, nestDepth+1,
+					)
+					if err != nil {
+						return 0, err
+					}
+					innerEsc = false
+					continue
+				}
+			} else if dec == `"` || dec == "'" {
+				pos, err = s.scanOuterEscapedNested(
+					pos, outerQ, outerDelim, rune(dec[0]), false, false, true, nestDepth+1,
+				)
+				if err != nil {
+					return 0, err
+				}
+				innerEsc = false
+				continue
 			}
 			innerEsc = !innerEsc && dec == `\`
-			continue
+		default:
+			pos += size
+			innerEsc = false
 		}
-		pos += size
-		innerEsc = false
 	}
 }
 

@@ -1212,20 +1212,45 @@ func scanFStringInterpolationEnd(body string, start int) (int, bool) {
 // IsRawStringPrefix reports whether s[quoteIdx] is immediately preceded by a
 // standalone `r` raw-string prefix rather than the trailing `r` of an identifier.
 func IsRawStringPrefix[T ~string | ~[]byte](s T, quoteIdx int) bool {
-	if quoteIdx == 0 || s[quoteIdx-1] != 'r' {
+	return isLiteralPrefix(s, quoteIdx, 'r')
+}
+
+// IsFStringPrefix reports whether s[quoteIdx] is immediately preceded by a
+// standalone `f` f-string prefix rather than the trailing `f` of an identifier.
+func IsFStringPrefix[T ~string | ~[]byte](s T, quoteIdx int) bool {
+	return isLiteralPrefix(s, quoteIdx, 'f')
+}
+
+func isLiteralPrefix[T ~string | ~[]byte](s T, quoteIdx int, prefix byte) bool {
+	if quoteIdx == 0 || s[quoteIdx-1] != prefix {
 		return false
 	}
 	if quoteIdx == 1 {
 		return true
 	}
-	start := max(0, quoteIdx-1-utf8.UTFMax)
-	r, _ := utf8.DecodeLastRuneInString(string(s[start : quoteIdx-1]))
+	prevPos := quoteIdx - 1
+	bs := 0
+	for p := prevPos - 1; p >= 0 && s[p] == '\\'; p-- {
+		bs++
+	}
+	if bs%2 == 1 {
+		return false
+	}
+	start := max(0, prevPos-utf8.UTFMax)
+	r, _ := utf8.DecodeLastRuneInString(string(s[start:prevPos]))
 	return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r)
 }
 
 // SkipQuotedString advances past a single/multi-quote raw or escaped string literal
 // starting at start (on opening quote q) inside an interpolated or raw string scan.
 func SkipQuotedString(s string, start int, q byte, raw bool) (int, bool) {
+	return skipQuotedStringMode(s, start, q, raw, IsFStringPrefix(s, start), 0)
+}
+
+func skipQuotedStringMode(s string, start int, q byte, raw, isFString bool, nestDepth int) (int, bool) {
+	if nestDepth > maxFStringDepth {
+		return 0, false
+	}
 	delim := 0
 	for start+delim < len(s) && s[start+delim] == q {
 		delim++
@@ -1234,33 +1259,311 @@ func SkipQuotedString(s string, start int, q byte, raw bool) (int, bool) {
 		delim = 1
 	}
 	i := start + delim
+	depth := 0
 	for i < len(s) {
 		c := s[i]
-		if raw && (c == '\n' || c == '\r') {
-			return 0, false
-		}
-		if c == q {
-			run := 0
-			for i+run < len(s) && s[i+run] == q && run < delim {
-				run++
-			}
-			if run == delim {
-				return i + delim, true
-			}
-			i += run
-			continue
-		}
-		if !raw && c == '\\' {
-			i++
-			if i >= len(s) {
+		if !isFString || depth == 0 {
+			if raw && (c == '\n' || c == '\r') {
 				return 0, false
+			}
+			if c == q {
+				run := 0
+				for i+run < len(s) && s[i+run] == q && run < delim {
+					run++
+				}
+				if run == delim {
+					return i + delim, true
+				}
+				i += run
+				continue
+			}
+			if !raw && c == '\\' {
+				i++
+				if i >= len(s) {
+					return 0, false
+				}
+				_, w := utf8.DecodeRuneInString(s[i:])
+				i += w
+				continue
+			}
+			if isFString && (c == '{' || c == '}') {
+				if i+1 < len(s) && s[i+1] == c {
+					i += 2
+				} else {
+					if c == '{' {
+						depth = 1
+					}
+					i++
+				}
+				continue
 			}
 			_, w := utf8.DecodeRuneInString(s[i:])
 			i += w
 			continue
 		}
+
+		// Inside `{...}` interpolation of a nested f-string.
+		switch c {
+		case '{':
+			depth++
+			i++
+		case '}':
+			depth--
+			i++
+		case '#':
+			nl := strings.IndexByte(s[i:], '\n')
+			if nl < 0 {
+				return 0, false
+			}
+			i += nl + 1
+		case '`':
+			end := strings.IndexByte(s[i+1:], '`')
+			if end < 0 {
+				return 0, false
+			}
+			i += end + 2
+		case '\'', '"':
+			next, ok := skipQuotedStringMode(
+				s, i, c, IsRawStringPrefix(s, i), IsFStringPrefix(s, i), nestDepth+1,
+			)
+			if !ok {
+				return 0, false
+			}
+			i = next
+		case '\\':
+			escStart := i
+			dec, nextI, err := DecodeEscape(s, i)
+			if err != nil {
+				return 0, false
+			}
+			i = nextI
+			switch dec {
+			case "{":
+				depth++
+			case "}":
+				depth--
+			case "#":
+				nl := strings.IndexByte(s[i:], '\n')
+				if nl < 0 {
+					return 0, false
+				}
+				i += nl + 1
+			case "`":
+				next, ok := skipOuterEscapedBacktickVerbatim(s, i)
+				if !ok {
+					return 0, false
+				}
+				i = next
+			case `"`, `'`:
+				nestedF := IsFStringPrefix(s, escStart)
+				nestedRaw := IsRawStringPrefix(s, escStart)
+				next, ok := skipOuterEscapedNestedVerbatim(
+					s, i, dec[0], nestedF, nestedRaw, false, nestDepth+1,
+				)
+				if !ok {
+					return 0, false
+				}
+				i = next
+			}
+		default:
+			_, w := utf8.DecodeRuneInString(s[i:])
+			i += w
+		}
+	}
+	return 0, false
+}
+
+func skipOuterEscapedBacktickVerbatim(s string, start int) (int, bool) {
+	for i := start; i < len(s); {
+		if s[i] == '`' {
+			return i + 1, true
+		}
+		if s[i] == '\\' {
+			_, nextI, err := DecodeEscape(s, i)
+			if err != nil {
+				return 0, false
+			}
+			i = nextI
+			continue
+		}
 		_, w := utf8.DecodeRuneInString(s[i:])
 		i += w
+	}
+	return 0, false
+}
+
+func consumeIfSecondBraceStr(s string, pos int, br byte) (int, bool) {
+	if pos >= len(s) {
+		return pos, false
+	}
+	if s[pos] == br {
+		return pos + 1, true
+	}
+	if s[pos] == '\\' {
+		dec, nextI, err := DecodeEscape(s, pos)
+		if err == nil && len(dec) == 1 && dec[0] == br {
+			return nextI, true
+		}
+	}
+	return pos, false
+}
+
+func skipOuterEscapedNestedVerbatim(
+	s string,
+	start int,
+	nestedQ byte,
+	isFString, isRaw, requireInnerEsc bool,
+	nestDepth int,
+) (int, bool) {
+	if nestDepth > maxFStringDepth {
+		return 0, false
+	}
+	i := start
+	innerEsc := false
+	depth := 0
+	for i < len(s) {
+		if !isFString || depth == 0 {
+			if s[i] == '\\' {
+				dec, nextI, err := DecodeEscape(s, i)
+				if err != nil {
+					return 0, false
+				}
+				i = nextI
+				if len(dec) == 1 && dec[0] == nestedQ && (isRaw || innerEsc == requireInnerEsc) {
+					return i, true
+				}
+				if isFString && !innerEsc && (dec == "{" || dec == "}") {
+					var doubled bool
+					i, doubled = consumeIfSecondBraceStr(s, i, dec[0])
+					if !doubled && dec == "{" {
+						depth = 1
+					}
+					innerEsc = false
+					continue
+				}
+				innerEsc = !isRaw && !innerEsc && dec == `\`
+				continue
+			}
+			if !requireInnerEsc && !innerEsc && s[i] == nestedQ {
+				return i + 1, true
+			}
+			if isFString && !innerEsc && (s[i] == '{' || s[i] == '}') {
+				br := s[i]
+				var doubled bool
+				i, doubled = consumeIfSecondBraceStr(s, i+1, br)
+				if !doubled && br == '{' {
+					depth = 1
+				}
+				continue
+			}
+			_, w := utf8.DecodeRuneInString(s[i:])
+			i += w
+			innerEsc = false
+			continue
+		}
+
+		switch s[i] {
+		case '{':
+			depth++
+			i++
+			innerEsc = false
+		case '}':
+			depth--
+			i++
+			innerEsc = false
+		case '#':
+			nl := strings.IndexByte(s[i:], '\n')
+			if nl < 0 {
+				return 0, false
+			}
+			i += nl + 1
+			innerEsc = false
+		case '`':
+			next, ok := skipOuterEscapedBacktickVerbatim(s, i+1)
+			if !ok {
+				return 0, false
+			}
+			i = next
+			innerEsc = false
+		case '\'', '"':
+			if !innerEsc {
+				nestedF := IsFStringPrefix(s, i)
+				nestedRaw := IsRawStringPrefix(s, i)
+				next, ok := skipOuterEscapedNestedVerbatim(
+					s, i+1, s[i], nestedF, nestedRaw, false, nestDepth+1,
+				)
+				if !ok {
+					return 0, false
+				}
+				i = next
+				innerEsc = false
+				continue
+			}
+			i++
+			innerEsc = false
+		case '\\':
+			escStart := i
+			dec, nextI, err := DecodeEscape(s, i)
+			if err != nil {
+				return 0, false
+			}
+			i = nextI
+			if !innerEsc {
+				switch dec {
+				case "{":
+					depth++
+					innerEsc = false
+					continue
+				case "}":
+					depth--
+					innerEsc = false
+					continue
+				case "#":
+					nl := strings.IndexByte(s[i:], '\n')
+					if nl < 0 {
+						return 0, false
+					}
+					i += nl + 1
+					innerEsc = false
+					continue
+				case "`":
+					next, ok := skipOuterEscapedBacktickVerbatim(s, i)
+					if !ok {
+						return 0, false
+					}
+					i = next
+					innerEsc = false
+					continue
+				case `"`, `'`:
+					nestedF := IsFStringPrefix(s, escStart)
+					nestedRaw := IsRawStringPrefix(s, escStart)
+					next, ok := skipOuterEscapedNestedVerbatim(
+						s, i, dec[0], nestedF, nestedRaw, false, nestDepth+1,
+					)
+					if !ok {
+						return 0, false
+					}
+					i = next
+					innerEsc = false
+					continue
+				}
+			} else if dec == `"` || dec == "'" {
+				next, ok := skipOuterEscapedNestedVerbatim(
+					s, i, dec[0], false, false, true, nestDepth+1,
+				)
+				if !ok {
+					return 0, false
+				}
+				i = next
+				innerEsc = false
+				continue
+			}
+			innerEsc = !innerEsc && dec == `\`
+		default:
+			_, w := utf8.DecodeRuneInString(s[i:])
+			i += w
+			innerEsc = false
+		}
 	}
 	return 0, false
 }

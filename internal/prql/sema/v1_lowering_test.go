@@ -795,3 +795,69 @@ func TestV1IndexViewAdminAndFrozenLimits(t *testing.T) {
 		t.Errorf("cross-enum check err = %v, want ErrTypeMismatch", err)
 	}
 }
+
+type segConstraintProvider struct {
+	*v1Provider
+	segConstraints map[string][][][]string
+}
+
+func (p *segConstraintProvider) UniqueConstraintSegments(table string) ([][][]string, bool) {
+	c, ok := p.segConstraints[table]
+	return c, ok
+}
+
+func TestConflictTargetSegmentsDoNotCollide(t *testing.T) {
+	base := &v1Provider{
+		tables: map[string][]ir.Column{
+			"t_seg": {
+				{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+				{Name: "a", Type: ir.TypeComposite, Fields: []ir.Column{{Name: "b", Type: ir.TypeInt, FieldID: 1}}},
+				{Name: "a.b", Type: ir.TypeInt},
+			},
+		},
+		constraints: map[string][][]string{
+			"t_seg": {{"id"}, {"a.b"}},
+		},
+	}
+	prov := &segConstraintProvider{
+		v1Provider: base,
+		segConstraints: map[string][][][]string{
+			"t_seg": {{{"id"}}, {{"a", "b"}}},
+		},
+	}
+	// Targeting composite field a.b must succeed.
+	okStmt, err := syntax.ParseStatement(
+		"insert t_seg [ { id = 1, a = { b = 2 }, `a.b` = 3 } ] on conflict a.b do nothing",
+	)
+	if err != nil {
+		t.Fatalf("parse okStmt: %v", err)
+	}
+	if _, err := LowerStatement(okStmt, prov); err != nil {
+		t.Fatalf("expected composite conflict target a.b to match, got: %v", err)
+	}
+	// Targeting backtick column `a.b` must NOT match composite unique constraint a.b.
+	badStmt, err := syntax.ParseStatement(
+		"insert t_seg [ { id = 1, a = { b = 2 }, `a.b` = 3 } ] on conflict `a.b` do nothing",
+	)
+	if err != nil {
+		t.Fatalf("parse badStmt: %v", err)
+	}
+	if _, err := LowerStatement(badStmt, prov); err == nil {
+		t.Fatal("expected backtick conflict target `a.b` to fail against composite unique a.b")
+	}
+	// When UniqueConstraintSegments returns found=false for a table, fall back to UniqueConstraints.
+	base.tables["fallback_tbl"] = []ir.Column{
+		{Name: "id", Type: ir.TypeInt, PrimaryKey: true},
+		{Name: "code", Type: ir.TypeText},
+	}
+	base.constraints["fallback_tbl"] = [][]string{{"id"}, {"code"}}
+	fbStmt, err := syntax.ParseStatement(
+		`insert fallback_tbl [ { id = 1, code = "x" } ] on conflict code do nothing`,
+	)
+	if err != nil {
+		t.Fatalf("parse fbStmt: %v", err)
+	}
+	if _, err := LowerStatement(fbStmt, prov); err != nil {
+		t.Fatalf("expected fallback to UniqueConstraints for fallback_tbl, got: %v", err)
+	}
+}

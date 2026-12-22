@@ -302,7 +302,10 @@ type Catalog struct {
 	prqlCols   map[string][]ir.Column
 }
 
-var _ prql.SchemaProvider = (*Catalog)(nil)
+var (
+	_ prql.SchemaProvider                   = (*Catalog)(nil)
+	_ prql.UniqueConstraintSegmentsProvider = (*Catalog)(nil)
+)
 
 // NewEmptyCatalog returns an empty immutable Catalog at the given epoch and root.
 func NewEmptyCatalog(epoch uint64, schemaRoot page.ID) *Catalog {
@@ -537,37 +540,61 @@ func (c *Catalog) buildTablePRQLColumns(tbl *TableDef) []ir.Column {
 	return cols
 }
 
-// UniqueConstraints implements prql.SchemaProvider.UniqueConstraints.
-func (c *Catalog) UniqueConstraints(table string) ([][]string, bool) {
+func encodeConstraintSegmentSetKey(cols [][]string) string {
+	norm := make([]string, len(cols))
+	for i, segs := range cols {
+		var kb strings.Builder
+		fmt.Fprintf(&kb, "%d:", len(segs))
+		for _, seg := range segs {
+			lo := strings.ToLower(seg)
+			fmt.Fprintf(&kb, "%d:%s", len(lo), lo)
+		}
+		norm[i] = kb.String()
+	}
+	slices.Sort(norm)
+	var out strings.Builder
+	for _, k := range norm {
+		fmt.Fprintf(&out, "%d:%s", len(k), k)
+	}
+	return out.String()
+}
+
+// UniqueConstraintSegments implements prql.UniqueConstraintSegmentsProvider,
+// returning unique constraint keys as discrete identifier segment paths so
+// backtick-quoted names containing dots never collide with composite paths.
+func (c *Catalog) UniqueConstraintSegments(table string) ([][][]string, bool) {
 	tbl, ok := c.Table(table)
 	if !ok {
 		return nil, false
 	}
-	var out [][]string
+	var out [][][]string
 	seen := make(map[string]struct{})
-	addSet := func(cols []string) {
+	addSet := func(cols [][]string) {
 		if len(cols) == 0 {
 			return
 		}
-		norm := make([]string, len(cols))
-		for i, col := range cols {
-			norm[i] = strings.ToLower(col)
-		}
-		slices.Sort(norm)
-		key := strings.Join(norm, "\x00")
+		key := encodeConstraintSegmentSetKey(cols)
 		if _, dup := seen[key]; dup {
 			return
 		}
 		seen[key] = struct{}{}
-		out = append(out, slices.Clone(cols))
+		cloned := make([][]string, len(cols))
+		for i, segs := range cols {
+			cloned[i] = slices.Clone(segs)
+		}
+		out = append(out, cloned)
 	}
 
 	if len(tbl.PKColumns) > 0 {
-		addSet(tbl.PKColumns)
+		pk := make([][]string, len(tbl.PKColumns))
+		for i, col := range tbl.PKColumns {
+			pk[i] = []string{col}
+		}
+		addSet(pk)
 	}
 	for _, col := range tbl.Columns {
 		if col.Unique {
-			addSet([]string{col.Name})
+			addSet([][]string{{col.Name}})
 		}
 	}
 	for _, idx := range tbl.Indexes {
@@ -575,21 +602,55 @@ func (c *Catalog) UniqueConstraints(table string) ([][]string, bool) {
 			continue
 		}
 		allCols := true
-		keyCols := make([]string, len(idx.Keys))
+		keySegs := make([][]string, len(idx.Keys))
 		for i, k := range idx.Keys {
 			if k.Expr != nil || k.ExprText != "" {
 				allCols = false
 				break
 			}
 			if len(k.Segments) > 0 {
-				keyCols[i] = strings.Join(k.Segments, ".")
+				keySegs[i] = k.Segments
 			} else {
-				keyCols[i] = k.ColumnName
+				keySegs[i] = []string{k.ColumnName}
 			}
 		}
 		if allCols {
-			addSet(keyCols)
+			addSet(keySegs)
 		}
+	}
+	return out, true
+}
+
+// UniqueConstraints implements prql.SchemaProvider.UniqueConstraints.
+func (c *Catalog) UniqueConstraints(table string) ([][]string, bool) {
+	segSets, ok := c.UniqueConstraintSegments(table)
+	if !ok {
+		return nil, false
+	}
+	if len(segSets) == 0 {
+		return nil, true
+	}
+	out := make([][]string, 0, len(segSets))
+	seen := make(map[string]struct{}, len(segSets))
+	for _, segSet := range segSets {
+		flat := make([]string, len(segSet))
+		norm := make([]string, len(segSet))
+		for j, segs := range segSet {
+			joined := strings.Join(segs, ".")
+			flat[j] = joined
+			norm[j] = strings.ToLower(joined)
+		}
+		slices.Sort(norm)
+		var kb strings.Builder
+		for _, k := range norm {
+			fmt.Fprintf(&kb, "%d:%s", len(k), k)
+		}
+		key := kb.String()
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, flat)
 	}
 	return out, true
 }

@@ -283,3 +283,37 @@ func TestFacadeReexportedSyntaxSentinels(t *testing.T) {
 		}
 	}
 }
+
+func TestNestedFStringBacktickScannerAndRename(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{"triple_deep", "from t | select { s = f\"{f'{f\"{`a\"b`}\"}'}\" }"},
+		{"double_escaped_both_quotes", "from t | select { s = f\"{f\\\"{`a\\\"b'c`}\\\"}\" }"},
+		{"indirect_nested", "from t | select { s = f\"{coalesce f\\\"{`a\\\"b`}\\\" 'x'}\" }"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sc := prql.NewStatementScanner(strings.NewReader(tc.input+";\nfrom u | take 1"), 4096)
+			var stmts []string
+			for sc.Scan() {
+				stmts = append(stmts, sc.Text())
+			}
+			if err := sc.Err(); err != nil {
+				t.Fatalf("StatementScanner: %v", err)
+			}
+			if len(stmts) != 2 {
+				t.Fatalf("len(stmts) = %d, want 2: %q", len(stmts), stmts)
+			}
+			exprSrc := stmts[0][len("from t | select { s = ") : len(stmts[0])-2]
+			got, err := prql.RenameColumnInExpr(exprSrc, `a"b`, "renamed")
+			if err != nil {
+				t.Fatalf("RenameColumnInExpr: %v", err)
+			}
+			if tc.name != "double_escaped_both_quotes" && got == exprSrc {
+				t.Fatalf("expected rename change for %s, got unchanged %q", tc.name, got)
+			}
+		})
+	}
+}

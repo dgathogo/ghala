@@ -326,6 +326,25 @@ func validateConflictTargets(
 	}
 
 	if provider != nil {
+		if segProv, ok := provider.(UniqueConstraintSegmentsProvider); ok {
+			if constraints, found := segProv.UniqueConstraintSegments(tableName); found {
+				for _, uc := range constraints {
+					if constraintSegmentSetMatches(uc, targets) {
+						return nil
+					}
+				}
+				if len(targets) == 1 {
+					return fmt.Errorf(
+						"%w: conflict target %q is not a primary key or unique index of table %q",
+						ErrUnimplemented, joinStrings(targets[0]), tableName,
+					)
+				}
+				return fmt.Errorf(
+					"%w: composite conflict target %v does not match any unique constraint of table %q",
+					ErrInvalidArgument, targetKeys, tableName,
+				)
+			}
+		}
 		if constraints, ok := provider.UniqueConstraints(tableName); ok {
 			for _, uc := range constraints {
 				if constraintSetMatches(uc, targetKeys) {

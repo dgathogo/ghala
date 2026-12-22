@@ -36,6 +36,14 @@ type SchemaProvider interface {
 	Composite(name string) ([]ir.Column, bool)
 }
 
+// UniqueConstraintSegmentsProvider is an optional extension of SchemaProvider
+// that returns unique constraint keys as discrete identifier segment paths so
+// backtick-quoted names containing dots (e.g., `a.b`) never collide with
+// composite paths (e.g., a.b).
+type UniqueConstraintSegmentsProvider interface {
+	UniqueConstraintSegments(table string) ([][][]string, bool)
+}
+
 // Resolve lowers a parsed pipeline into a resolved IR pipeline.
 func Resolve(stmt *syntax.PipelineStmt, provider SchemaProvider) (*ir.Pipeline, error) {
 	return resolvePipeline(stmt, provider, NewEnv())
