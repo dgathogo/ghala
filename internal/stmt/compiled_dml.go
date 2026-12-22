@@ -418,8 +418,9 @@ func compileDeleteDML(cat *catalog.Catalog, s *ir.DeleteStmt) (*compiledDelete, 
 	}, nil
 }
 
-// ExecuteCompiledDML runs a precompiled DML statement inside an internal auto-savepoint.
-// Returns ErrStalePlan if uncommitted DDL or an epoch change invalidated the compiled plan.
+// ExecuteCompiledDML runs a precompiled DML statement, wrapping it in an internal auto-savepoint
+// unless sctx.SkipStmtSavepoint is set. Returns ErrStalePlan if uncommitted DDL or an epoch
+// change invalidated the compiled plan.
 func ExecuteCompiledDML(
 	ctx context.Context,
 	sctx *StmtContext,

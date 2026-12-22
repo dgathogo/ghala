@@ -537,7 +537,7 @@ func (tx *ReadTx) Query(ctx context.Context, query string, args ...any) (rowsOut
 	return rows, nil
 }
 
-// Exec rejects mutating or transaction-control statements inside a ReadTx.
+// Exec runs non-mutating statements inside a ReadTx (discarding rows) and rejects mutating or transaction-control statements.
 func (tx *ReadTx) Exec(ctx context.Context, query string, args ...any) (resOut ExecResult, errOut error) {
 	if tx == nil || tx.closed {
 		return ExecResult{}, ErrTxState

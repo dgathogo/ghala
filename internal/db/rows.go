@@ -316,7 +316,6 @@ func (r *Rows) ensureRowBuf() error {
 	return nil
 }
 
-// ScanDriverRow copies the current row into dst as database/sql/driver.Value elements.
 func wrapScanColumnErr(colIdx int, err error) error {
 	norm := NormalizeError(err)
 	if isHighPrioritySentinel(norm) {
@@ -325,6 +324,7 @@ func wrapScanColumnErr(colIdx int, err error) error {
 	return fmt.Errorf("%w: column %d: %w", ErrInvalidArgument, colIdx, norm)
 }
 
+// ScanDriverRow copies the current row into dst as database/sql/driver.Value elements.
 func (r *Rows) ScanDriverRow(dst []driver.Value) error {
 	ch, phys, ok := r.CurrentChunkRow()
 	if !ok {

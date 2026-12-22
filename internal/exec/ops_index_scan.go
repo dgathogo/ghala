@@ -17,10 +17,6 @@ import (
 	"ghala.dev/internal/valcmp"
 )
 
-// ---------------------------------------------------------------------------
-// IndexScan Operator (batched RowKey lookup for 16-frame deadlock safety)
-// ---------------------------------------------------------------------------
-
 type indexOnlyColSource uint8
 
 const (

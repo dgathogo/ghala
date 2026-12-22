@@ -344,9 +344,8 @@ func TestUpdateAffectedIndexSkip_EndToEndAndPageReads(t *testing.T) {
 	ctx := t.Context()
 	p, mgr := setupFastpathTestDB(t, 350)
 
-	// Measure page reads & writes when updating ONLY non-indexed column `notes`.
-	// Must touch ONLY table B+Tree (skipping score, cov, lower, code, and item_refs),
-	// whereas today extractIndexKeyAndInclude reads/builds all 4 secondary indexes.
+	// Measure page reads & writes when updating only non-indexed column `notes`.
+	// Must touch only the table B+Tree, skipping score, cov, lower, code, and item_refs.
 	var nonIndexedReads int
 	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 		wcat, err := mgr.BeginWrite(ctx, rw)

@@ -167,7 +167,7 @@ func TestOnDeleteSetNullTargetNotNullAndCheckRollback(t *testing.T) {
 	`)
 
 	// Deleting p_sn(1) triggers ON DELETE SET NULL on c_sn(10), which violates check ((pid ?? -1) > 0).
-	// Verify auto-savepoint rolls back p_sn(1) delete while keeping enclosing WriteTx intact!
+	// Verify auto-savepoint rolls back p_sn(1) delete while keeping enclosing WriteTx intact.
 	err := h.p.Update(t.Context(), func(rw pager.PageReadWriter) error {
 		wcat, err := h.mgr.BeginWrite(t.Context(), rw)
 		if err != nil {
@@ -186,7 +186,7 @@ func TestOnDeleteSetNullTargetNotNullAndCheckRollback(t *testing.T) {
 		t.Fatalf("tx failed: %v", err)
 	}
 
-	// p_sn should still have 1, 2, 3 and c_sn(10) should still have pid = 1!
+	// p_sn should still have 1, 2, 3 and c_sn(10) should still have pid = 1.
 	pRows := h.query(`from p_sn | sort id | select { id }`)
 	if len(pRows) != 3 || pRows[0][0].Int64() != 1 || pRows[2][0].Int64() != 3 {
 		t.Fatalf("p_sn after rolled-back delete = %v, want [1, 2, 3]", pRows)
@@ -217,7 +217,7 @@ func TestThreeValuedCheckConstraintsAcrossDMLAndInitialDefault(t *testing.T) {
 		];
 	`)
 
-	// 1. TriTrue and TriUnknown (NULL) PASS!
+	// 1. TriTrue and TriUnknown (NULL) PASS.
 	h.execScript(fmt.Sprintf(`
 		insert chk_t [
 			{ id = 1, age = 25, bio = %q },
@@ -235,7 +235,7 @@ func TestThreeValuedCheckConstraintsAcrossDMLAndInitialDefault(t *testing.T) {
 	// pipeline|insert with TriUnknown passes when filtered to valid row.
 	h.execScript(`from chk_src | filter id == 100 | insert chk_t`)
 
-	// Cross-column CHECK triggered by updating `lo` when `hi` is untouched!
+	// Cross-column CHECK triggered by updating `lo` when `hi` is untouched.
 	h.execExpectErr(t, `from chk_t | filter id == 3 | update { lo = 25 }`, stmt.ErrCheckViolation)
 	// Updating TOASTed bio to invalid prefix fails CHECK.
 	h.execExpectErr(
@@ -243,7 +243,7 @@ func TestThreeValuedCheckConstraintsAcrossDMLAndInitialDefault(t *testing.T) {
 		fmt.Sprintf(`from chk_t | filter id == 1 | update { bio = %q }`, bigBad),
 		stmt.ErrCheckViolation,
 	)
-	// Updating age to NULL (TriUnknown) passes!
+	// Updating age to NULL (TriUnknown) passes.
 	h.execScript(`from chk_t | filter id == 1 | update { age = null }`)
 
 	// ON CONFLICT DO UPDATE: valid passes, TriFalse fails.
@@ -254,7 +254,7 @@ func TestThreeValuedCheckConstraintsAcrossDMLAndInitialDefault(t *testing.T) {
 		stmt.ErrCheckViolation,
 	)
 
-	// AddColumn with InitialDefault + cross-column CHECK on pre-existing short rows!
+	// AddColumn with InitialDefault + cross-column CHECK on pre-existing short rows.
 	err := h.p.Update(t.Context(), func(rw pager.PageReadWriter) error {
 		wcat, err := h.mgr.BeginWrite(t.Context(), rw)
 		if err != nil {
@@ -271,9 +271,9 @@ func TestThreeValuedCheckConstraintsAcrossDMLAndInitialDefault(t *testing.T) {
 		t.Fatalf("AddColumn failed: %v", err)
 	}
 	// Pre-existing row id=3 has short row on disk, InitialDefault ceiling=50.
-	// Updating lo=60 violates ceiling >= lo -> ErrCheckViolation!
+	// Updating lo=60 violates ceiling >= lo -> ErrCheckViolation.
 	h.execExpectErr(t, `from chk_t | filter id == 3 | update { lo = 60 }`, stmt.ErrCheckViolation)
-	// Updating lo=15 satisfies ceiling(50) >= lo(15) and hi(20) >= lo(15) -> PASS!
+	// Updating lo=15 satisfies ceiling(50) >= lo(15) and hi(20) >= lo(15) -> PASS.
 	h.execScript(`from chk_t | filter id == 3 | update { lo = 15 }`)
 }
 
@@ -301,7 +301,7 @@ func TestForeignKeyChildValidationAndSelfReferencing(t *testing.T) {
 	`)
 
 	// NULL FK allowed (MATCH SIMPLE), self-referencing { id = 1, mgr_id = 1 } succeeds,
-	// and earlier row in same batch works as parent!
+	// and earlier row in same batch works as parent.
 	h.execScript(`
 		insert emps [
 			{ id = 1, dept_id = 1, dept_code = "ENG", mgr_id = 1 },
@@ -363,7 +363,7 @@ func TestForeignKeyChildValidationAndSelfReferencing(t *testing.T) {
 		t.Fatalf("unique child FK ON DELETE SET NULL mismatch: %v", uRows)
 	}
 
-	// Verify failed batch rolls back earlier rows in the same statement via auto-savepoint!
+	// Verify failed batch rolls back earlier rows in the same statement via auto-savepoint.
 	err := h.p.Update(t.Context(), func(rw pager.PageReadWriter) error {
 		wcat, err := h.mgr.BeginWrite(t.Context(), rw)
 		if err != nil {
@@ -441,17 +441,17 @@ func TestForeignKeyDeleteActionsAndParentKeyUpdateRestrict(t *testing.T) {
 	)
 	// Unchanged PK / unique value passes.
 	h.execScript(`from p_res | filter id == 1 | update { id = 1 }`)
-	// Updating unreferenced unique column on row 1 (no c_noact points to "C1") passes!
+	// Updating unreferenced unique column on row 1 (no c_noact points to "C1") passes.
 	h.execScript(`from p_res | filter id == 1 | update { code = "C1_NEW" }`)
 
 	// Self-referencing RESTRICT:
-	// Row 1 only references itself -> deleting row 1 succeeds!
+	// Row 1 only references itself -> deleting row 1 succeeds.
 	h.execScript(`from self_res | filter id == 1 | delete`)
-	// Row 2 is referenced by row 3 -> deleting row 2 fails!
+	// Row 2 is referenced by row 3 -> deleting row 2 fails.
 	h.execExpectErr(t, `from self_res | filter id == 2 | delete`, stmt.ErrForeignKeyViolation)
-	// Row 2 updating id=20 without updating mgr_id (or while row 3 references 2) fails!
+	// Row 2 updating id=20 without updating mgr_id (or while row 3 references 2) fails.
 	h.execExpectErr(t, `from self_res | filter id == 2 | update { id = 20 }`, stmt.ErrForeignKeyViolation)
-	// Delete row 3 first, then row 2 can update id=20 & mgr_id=20!
+	// Delete row 3 first, then row 2 can update id=20 & mgr_id=20.
 	h.execScript(`
 		from self_res | filter id == 3 | delete;
 		from self_res | filter id == 2 | update { id = 20, mgr_id = 20 };
@@ -526,7 +526,7 @@ func TestForeignKeyCascadeDepthLimitAndCycles(t *testing.T) {
 		create table cyc_b { id = int primary_key, aid = int references cyc_a(id) on delete cascade };
 	`)
 
-	// Build chain of depth 32 (root 0 -> 1 -> 2 -> ... -> 32): 33 nodes, 32 cascade hops!
+	// Build chain of depth 32 (root 0 -> 1 -> 2 -> ... -> 32): 33 nodes, 32 cascade hops.
 	var b strings.Builder
 	b.WriteString("insert chain [ { id = 0, pid = null }")
 	for i := 1; i <= 32; i++ {
@@ -535,14 +535,14 @@ func TestForeignKeyCascadeDepthLimitAndCycles(t *testing.T) {
 	b.WriteString(" ]")
 	h.execScript(b.String())
 
-	// Deleting root 0 triggers 32 cascade hops -> MUST SUCCEED!
+	// Deleting root 0 triggers 32 cascade hops -> MUST SUCCEED.
 	h.execScript(`from chain | filter id == 0 | delete`)
 	rem := h.query(`from chain | select { id }`)
 	if len(rem) != 0 {
 		t.Fatalf("depth-32 cascade left %d rows, want 0", len(rem))
 	}
 
-	// Now build chain of depth 33 (root 0 -> 1 -> ... -> 33): 34 nodes, 33 cascade hops!
+	// Now build chain of depth 33 (root 0 -> 1 -> ... -> 33): 34 nodes, 33 cascade hops.
 	b.Reset()
 	b.WriteString("insert chain [ { id = 0, pid = null }")
 	for i := 1; i <= 33; i++ {
@@ -552,7 +552,7 @@ func TestForeignKeyCascadeDepthLimitAndCycles(t *testing.T) {
 	h.execScript(b.String())
 
 	// Deleting root 0 triggers 33 cascade hops -> MUST FAIL with ErrForeignKeyViolation
-	// AND auto-savepoint MUST roll back ALL 34 rows intact!
+	// AND auto-savepoint MUST roll back ALL 34 rows intact.
 	h.execExpectErr(t, `from chain | filter id == 0 | delete`, stmt.ErrForeignKeyViolation)
 	rem34 := h.query(`from chain | select { id }`)
 	if len(rem34) != 34 {
@@ -591,7 +591,7 @@ func TestForeignKeyCascadeDepthLimitAndCycles(t *testing.T) {
 }
 
 func TestForeignKeyCascadeWorkMemPinSafetyAndMVCCRace(t *testing.T) {
-	// 16-frame buffer pool (16 * 8192) to verify zero pin deadlocks on indexed/unindexed cascades!
+	// 16-frame buffer pool (16 * 8192) to verify zero pin deadlocks on indexed/unindexed cascades.
 	h := newHarnessWithCache(t, 16*8192)
 	h.execScript(`
 		create table wm_p { id = int primary_key };
@@ -621,7 +621,7 @@ func TestForeignKeyCascadeWorkMemPinSafetyAndMVCCRace(t *testing.T) {
 	h.execScript(b1.String())
 	h.execScript(b2.String())
 
-	// Tight WorkMem cap on large child FK cascade spooling MUST fail with ErrMemoryLimitExceeded and roll back!
+	// Tight WorkMem cap on large child FK cascade spooling MUST fail with ErrMemoryLimitExceeded and roll back.
 	tightMem := eval.NewMemoryAccount(128, nil)
 	h.execExpectErr(
 		t,
@@ -636,7 +636,7 @@ func TestForeignKeyCascadeWorkMemPinSafetyAndMVCCRace(t *testing.T) {
 		t.Fatalf("indexed child rows should be rolled back on WorkMem overflow")
 	}
 
-	// Concurrent MVCC readers during cascading deletes on 16-frame pool under -race!
+	// Concurrent MVCC readers during cascading deletes on 16-frame pool under -race.
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	readerErr := make(chan error, 4)

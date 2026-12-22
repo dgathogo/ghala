@@ -513,10 +513,6 @@ func propagateEmptyJoin(j *LogicalJoin) LogicalNode {
 	return &cp
 }
 
-// ---------------------------------------------------------------------------
-// Baseline Join Ordering (connected greedy inner-join ordering)
-// ---------------------------------------------------------------------------
-
 const (
 	estCardScanDefault    int64 = 10000
 	estCardVirtualDefault int64 = 100

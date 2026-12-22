@@ -241,7 +241,7 @@ func TestPlanAggregate_TOASTPruningAndCountZeroCols(t *testing.T) {
 		t.Fatalf("reindexed max(score) index = %d, want 2", maxRef.Index)
 	}
 
-	// 4. Select dropping an unused aggregate prunes its TOAST input column!
+	// 4. Select dropping an unused aggregate prunes its TOAST input column.
 	qPruneUnusedAgg := `from users | group { org_id } (aggregate { n = count, b = max bio }) | select { org_id, n }`
 	pPruneUnused, err := plan.OptimizeQuery(
 		compilePipeline(t, cat, qPruneUnusedAgg),

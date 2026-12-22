@@ -266,7 +266,7 @@ func withStmtSavepoint(ctx context.Context, sctx *StmtContext, fn func(*execStat
 	return nil
 }
 
-// ExecuteDML executes a resolved DML statement inside an internal auto-savepoint.
+// ExecuteDML executes a resolved DML statement, wrapping it in an internal auto-savepoint unless sctx.SkipStmtSavepoint is set.
 func ExecuteDML(ctx context.Context, sctx *StmtContext, stmt ir.Statement) (exec.Operator, ExecResult, error) {
 	if stmt == nil {
 		return nil, ExecResult{}, ErrInvalidArgument
@@ -322,7 +322,7 @@ func executeDMLWithFn(
 	return op, res, nil
 }
 
-// ExecuteDDL executes a resolved DDL statement inside an internal auto-savepoint.
+// ExecuteDDL executes a resolved DDL statement, wrapping it in an internal auto-savepoint unless sctx.SkipStmtSavepoint is set.
 func ExecuteDDL(ctx context.Context, sctx *StmtContext, stmt ir.Statement) error {
 	if stmt == nil {
 		return ErrInvalidArgument

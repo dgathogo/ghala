@@ -226,7 +226,7 @@ func buildRangeINLJExecDB(t *testing.T, cacheSizeBytes int64, numItems, numProbe
 }
 
 func TestExecINLJ_RangeJoinModesAndEdgeCases(t *testing.T) {
-	// Small 16-frame pool stresses pin safety across Inner, Left, Semi, Anti!
+	// Small 16-frame pool stresses pin safety across Inner, Left, Semi, Anti.
 	db := buildRangeINLJExecDB(t, int64(pager.MinCacheFrames)*page.PageSize, 100, 12)
 	statsProvider := func(tbl *catalog.TableDef) (plan.TableStats, bool) {
 		switch tbl.Name {
@@ -350,7 +350,7 @@ from probes | take 6 | join f (probes.lo < f.cc + 0) | select { probes.id, f.id 
 				t.Fatalf("expected non-zero PagesRead on INLJ")
 			}
 
-			// Rebind + second Open must produce identical rows and fresh PagesRead!
+			// Rebind + second Open must produce identical rows and fresh PagesRead.
 			if err := opINLJ.Rebind(params); err != nil {
 				t.Fatalf("Rebind: %v", err)
 			}
@@ -393,7 +393,7 @@ from probes | take 6 | join f (probes.lo < f.cc + 0) | select { probes.id, f.id 
 					tc.name, len(got), got, len(want), want)
 			}
 
-			// Also verify Rebind with changed parameter values matches oracle!
+			// Also verify Rebind with changed parameter values matches oracle.
 			if err := opINLJ.Rebind(rebindParams); err != nil {
 				t.Fatalf("Rebind(50): %v", err)
 			}

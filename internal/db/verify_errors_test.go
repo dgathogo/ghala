@@ -267,7 +267,7 @@ func TestNormalizeError_CanonicalSentinelsAndDiagnostics(t *testing.T) {
 	if nestedSem, ok := errors.AsType[*db.SemanticError](singleSem.Unwrap()); ok {
 		t.Fatalf("SemanticError double-wrapped: %v", nestedSem)
 	}
-	// All 7 newly aliased sema sentinels classify as *db.SemanticError + ErrInvalidArgument even without "sema: " text.
+	// All 7 aliased sema sentinels classify as *db.SemanticError + ErrInvalidArgument even without "sema: " text.
 	for _, sErr := range []error{
 		prql.ErrUnknownFunction,
 		prql.ErrNotTransform,

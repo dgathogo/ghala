@@ -63,10 +63,6 @@ type compiledAggSpec struct {
 	fnName  string
 }
 
-// ---------------------------------------------------------------------------
-// HashAggregate Operator (>= 1 group keys, WorkMem-bounded)
-// ---------------------------------------------------------------------------
-
 type compiledHashAgg struct {
 	input      compiledNode
 	keyEvals   []*eval.ExprEvaluator

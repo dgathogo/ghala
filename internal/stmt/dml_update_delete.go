@@ -17,10 +17,6 @@ import (
 	"ghala.dev/internal/valcmp"
 )
 
-// ---------------------------------------------------------------------------
-// UPDATE & DELETE
-// ---------------------------------------------------------------------------
-
 type dmlSpoolTarget struct {
 	rowKey      int64
 	pipelineRow []record.Value

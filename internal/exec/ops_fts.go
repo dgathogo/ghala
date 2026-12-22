@@ -81,10 +81,6 @@ func ftsColumnTypes(tbl *catalog.TableDef, prqlCols []ir.Column, proj []uint16) 
 	return out
 }
 
-// ---------------------------------------------------------------------------
-// FTSSearch Operator
-// ---------------------------------------------------------------------------
-
 type compiledFTSSearch struct {
 	table         *catalog.TableDef
 	textIndex     *catalog.TextIndexDef
@@ -401,10 +397,6 @@ func (o *ftsSearchOp) Rebind(params eval.Params) error {
 	o.params = slices.Clone(params)
 	return nil
 }
-
-// ---------------------------------------------------------------------------
-// TrigramScan Operator (Lossless Candidate Pre-Filter)
-// ---------------------------------------------------------------------------
 
 type compiledTrigramScan struct {
 	table       *catalog.TableDef

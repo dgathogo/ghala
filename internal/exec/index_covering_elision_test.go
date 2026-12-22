@@ -161,7 +161,7 @@ func buildCoveringExecDB(t *testing.T, cacheSizeBytes int64, numRows int) (*test
 }
 
 func TestExec_CoveringAndParamElisionParity(t *testing.T) {
-	// Small 16-frame pool + 2500 rows guarantees multi-batch IndexOnlyScan (>1024 rows) and IndexScan (>64 rows)!
+	// Small 16-frame pool + 2500 rows guarantees multi-batch IndexOnlyScan (>1024 rows) and IndexScan (>64 rows).
 	const numRows = 2500
 	db, tblRoot := buildCoveringExecDB(t, int64(pager.MinCacheFrames)*page.PageSize, numRows)
 

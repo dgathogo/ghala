@@ -12,10 +12,6 @@ import (
 	"ghala.dev/internal/valcmp"
 )
 
-// ---------------------------------------------------------------------------
-// Access path selection, range bound narrowing, Sort elimination & TopN fusion
-// ---------------------------------------------------------------------------
-
 type predComparison struct {
 	conjIdx    int
 	colIdx     int

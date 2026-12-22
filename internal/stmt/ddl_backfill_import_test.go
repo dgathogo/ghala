@@ -141,9 +141,9 @@ func TestAlterTableAddColumnValidationAndBackfill(t *testing.T) {
 		`alter table users add hi = int default 15 check (hi >= lo)`,
 		stmt.ErrCheckViolation,
 	)
-	// 3VL UNKNOWN (NULL default) passes CHECK on populated table!
+	// 3VL UNKNOWN (NULL default) passes CHECK on populated table.
 	h.execScript(`alter table users add bonus = int check (bonus > 0)`)
-	// Valid cross-column CHECK passes on populated table!
+	// Valid cross-column CHECK passes on populated table.
 	h.execScript(`alter table users add hi = int default 50 check (hi >= lo)`)
 
 	// 4. CHECK default on empty table succeeds even if default < 0 (0 existing rows).
@@ -180,7 +180,7 @@ func TestAlterTableAddColumnValidationAndBackfill(t *testing.T) {
 	h.execScript(`alter table users add nick = text unique`)
 	h.execScript(`insert users [ { id = 3, lo = 5, org_id = 1, nick = "ada" } ]`)
 	h.execExpectErr(t, `insert users [ { id = 4, lo = 5, org_id = 1, nick = "ada" } ]`, stmt.ErrUniqueViolation)
-	// - 1 existing row with non-null default -> succeeds and populates unique index!
+	// - 1 existing row with non-null default -> succeeds and populates unique index.
 	h.execScript(`
 		create table solo { id = int primary_key };
 		insert solo [ { id = 1 } ];
@@ -367,7 +367,7 @@ func TestExprAndCompositeIndexDMLBackfillAndHint(t *testing.T) {
 	h.execScript(`
 		insert docs [ { id = 1, name = "AlphaNew", location = { city = "BOS", zip = 2115 }, meta = "{\"kind\":\"paper\"}" } ] on conflict id do update { name = excluded.name, location = excluded.location, meta = excluded.meta };
 	`)
-	// Old lower("Alpha") should now be freed for insertion!
+	// Old lower("Alpha") should now be freed for insertion.
 	h.execScript(`
 		insert docs [ { id = 3, name = "alpha", location = { city = "SEA", zip = 98101 }, meta = "{\"kind\":\"zine\"}" } ];
 		from docs | filter id == 2 | update { location.zip = 90210 };

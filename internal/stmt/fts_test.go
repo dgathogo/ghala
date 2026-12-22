@@ -164,7 +164,7 @@ func TestFTSCreateBackfillDMLSavepointsAndDropPlaintextAndEncrypted(t *testing.T
 					t.Fatalf("IntersectTrigrams = (%v, %v), want ([1], nil)", cands, err)
 				}
 
-				// Intra-WriteTx savepoint -> insert/update/delete -> verify RYOW -> rollback to savepoint!
+				// Intra-WriteTx savepoint -> insert/update/delete -> verify RYOW -> rollback to savepoint.
 				if err := rw.Savepoint(ctx, "sp_dml"); err != nil {
 					return err
 				}
@@ -191,7 +191,7 @@ func TestFTSCreateBackfillDMLSavepointsAndDropPlaintextAndEncrypted(t *testing.T
 					t.Fatalf("RYOW delete hits = %v, want []", hits)
 				}
 
-				// Rollback to savepoint restores pre-savepoint FTS index state completely!
+				// Rollback to savepoint restores pre-savepoint FTS index state completely.
 				if err := wcat.RollbackTo("sp_dml"); err != nil {
 					return err
 				}
@@ -229,7 +229,7 @@ func TestFTSCreateBackfillDMLSavepointsAndDropPlaintextAndEncrypted(t *testing.T
 					t.Fatalf("deleted term hits = %v, want []", hits)
 				}
 
-				// Drop one text index explicitly, then drop the table to free the second text index!
+				// Drop one text index explicitly, then drop the table to free the second text index.
 				freeBefore := rw.Superblock().FreeListHead
 				if err := runScript(rw, wcat, `drop index idx_art_words;`); err != nil {
 					return err
@@ -365,8 +365,8 @@ func TestFTSBackfillWorkMemAndDeleteFKOrderingAndBatchFlush(t *testing.T) {
 	}
 
 	// 2. Backfill under tight WorkMem (1500 B: smaller than full 40 rows ~8 KiB, larger than 1 row ~250 B)
-	// MUST stream multi-batch flushes successfully!
-	// Backfill under impossibly tight WorkMem (64 B: smaller than 1 doc) MUST fail with ErrMemoryLimitExceeded!
+	// MUST stream multi-batch flushes successfully.
+	// Backfill under impossibly tight WorkMem (64 B: smaller than 1 doc) MUST fail with ErrMemoryLimitExceeded.
 	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 		wcat, err := mgr.BeginWrite(ctx, rw)
 		if err != nil {
@@ -401,7 +401,7 @@ func TestFTSBackfillWorkMemAndDeleteFKOrderingAndBatchFlush(t *testing.T) {
 			t.Fatalf("WorkMem leaked %d bytes after CreateTextIndex", smallBatch.Mem.Used())
 		}
 
-		// DML delta buffer under tight WorkMem (200 B) across updating 40 rows must fail with ErrMemoryLimitExceeded!
+		// DML delta buffer under tight WorkMem (200 B) across updating 40 rows must fail with ErrMemoryLimitExceeded.
 		updIR, err := comp.Lower(
 			mustParseSingle(t, `from corpus | update { body = "updated delta overflow test" }`),
 			wcat.Current(),

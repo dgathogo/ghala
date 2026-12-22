@@ -31,7 +31,7 @@ func TestPlanJoin_TwoWayInnerReorderAndCostModel(t *testing.T) {
 
 	// 1. 2-way JoinInner driving-leaf flip: orders (large) joined to filtered users (age == 99 filtered -> smaller).
 	// Even without stats, estLogicalCard(orders) = 10000 > estLogicalCard(users|filter) = 1000,
-	// so 2-way reorder puts filtered users on Left and probes orders via idx_orders_uid!
+	// so 2-way reorder puts filtered users on Left and probes orders via idx_orders_uid.
 	qFlipAgg := `let small = (from users | filter age > 90)
 from orders | join small (orders.user_id == small.id) | aggregate { n = count }`
 	pFlipAgg, err := plan.OptimizeQuery(
@@ -106,7 +106,7 @@ from users | join side:` + side + ` small (users.org_id == small.id)`
 	}
 
 	// 4a. Large filtered users (5000, indexed on org_id) joining tiny 4-row orgs:
-	// Inner join reorders orgs(4) to Left and probes idx_users_org_age only 4 times (INLJ)!
+	// Inner join reorders orgs(4) to Left and probes idx_users_org_age only 4 times (INLJ).
 	qTinyInner := `from users | filter age >= 20 | join orgs (users.org_id == orgs.id) | select { users.id, orgs.title }`
 	pTinyInner, err := plan.OptimizeQuery(
 		compilePipeline(t, cat, qTinyInner),
@@ -121,7 +121,7 @@ from users | join side:` + side + ` small (users.org_id == small.id)`
 	}
 
 	// 4a-bis. Unindexed large table (logs=5000) joining tiny 4-row orgs:
-	// Reorders orgs(4) to Left and picks HashJoin(BuildLeft=true)!
+	// Reorders orgs(4) to Left and picks HashJoin(BuildLeft=true).
 	statsMap["logs"] = plan.TableStats{RowCount: 5000, LeafPages: 80, Depth: 2}
 	qTinyHash := `from logs | filter user_id >= 0 | join orgs (logs.user_id == orgs.id) | select { logs.tag, orgs.title }`
 	pTinyHash, err := plan.OptimizeQuery(
@@ -137,7 +137,7 @@ from users | join side:` + side + ` small (users.org_id == small.id)`
 	}
 
 	// 4b. Left join (cannot flip) from large users (5000) into tiny orgs (4):
-	// Cost model must decline INLJ and pick HashJoin building on 4-row orgs!
+	// Cost model must decline INLJ and pick HashJoin building on 4-row orgs.
 	qLeftTiny := `from users | join side:left orgs (users.org_id == orgs.id) | select { users.id, orgs.title }`
 	pLeftTiny, err := plan.OptimizeQuery(
 		compilePipeline(t, cat, qLeftTiny),
@@ -164,7 +164,7 @@ from users | join side:` + side + ` small (users.org_id == small.id)`
 		t.Fatalf("expected INLJ for 1-row outer -> 5000-row users, got:\n%s", pPointOuter.Explain())
 	}
 
-	// 4d. Empty inner table (RowCount == 0) with selective 1-row outer STILL picks INLJ (PreparedStmt before load!).
+	// 4d. Empty inner table (RowCount == 0) with selective 1-row outer STILL picks INLJ (PreparedStmt before load).
 	statsMap["users"] = plan.TableStats{RowCount: 0, LeafPages: 1, Depth: 1}
 	qPrepEmpty := `from orders | filter orders.id == $1 | join users (orders.user_id == users.id) | ` +
 		`select { orders.id, users.name }`
@@ -179,7 +179,7 @@ from users | join side:` + side + ` small (users.org_id == small.id)`
 		t.Fatalf("expected INLJ for selective outer even when inner RowCount==0, got:\n%s", pPrepEmpty.Explain())
 	}
 
-	// 4e. Large outer (orders = 5000) anti-joining empty tiny inner (users = 0): picks HashJoin(side=anti), NOT INLJ!
+	// 4e. Large outer (orders = 5000) anti-joining empty tiny inner (users = 0): picks HashJoin(side=anti), NOT INLJ.
 	qAntiEmpty := `from orders | join side:left users (orders.user_id == users.id) | filter users.id == null | aggregate { n = count }`
 	pAntiEmpty, err := plan.OptimizeQuery(
 		compilePipeline(t, cat, qAntiEmpty),
@@ -207,7 +207,7 @@ from users | join side:` + side + ` small (users.org_id == small.id)`
 	if hjEq, ok := findNode[*plan.PhysicalHashJoin](pLargeEqual.Root); !ok {
 		t.Fatalf("expected HashJoin for 5000x5000 unselective join with Stats, got:\n%s", pLargeEqual.Explain())
 	} else if findTableScanName(hjEq.Left) != "orders" {
-		// Equal-card 2-way JoinInner must deterministically keep orders on Left!
+		// Equal-card 2-way JoinInner must deterministically keep orders on Left.
 		t.Fatalf("equal-card 2-way JoinInner reordered away from orders:\n%s", pLargeEqual.Explain())
 	}
 
@@ -230,7 +230,7 @@ from users | join side:` + side + ` small (users.org_id == small.id)`
 		t.Fatalf("expected clamped Depth to keep INLJ for 1-row outer, got:\n%s", pOverflow.Explain())
 	}
 
-	// With large outer and huge Depth, perProbe must remain positive so HashJoin still wins (no int64 wrap!).
+	// With large outer and huge Depth, perProbe must remain positive so HashJoin still wins (no int64 wrap).
 	pOverflowLarge, err := plan.OptimizeQuery(
 		compilePipeline(t, cat, qLargeEqual),
 		plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}, Stats: statsProvider},

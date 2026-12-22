@@ -10,10 +10,6 @@ import (
 	"ghala.dev/internal/valcmp"
 )
 
-// ---------------------------------------------------------------------------
-// Physical Join Selection: INLJ -> HashJoin -> NestedLoopJoin
-// ---------------------------------------------------------------------------
-
 func matchEqExpr(e ir.Expr) (lhs, rhs ir.Expr, ok bool) {
 	switch ex := e.(type) {
 	case *ir.Binary:
@@ -752,10 +748,6 @@ func planJoinNode(j *LogicalJoin, pctx physCtx) (PhysicalNode, error) {
 		Columns:  cloneColumns(j.Schema()),
 	}, nil
 }
-
-// ---------------------------------------------------------------------------
-// Join-tree Column Pruning & Reindexing
-// ---------------------------------------------------------------------------
 
 func collectExprColRefsSplit(e ir.Expr, leftLen int, leftNeed, rightNeed []bool) {
 	ir.WalkExpr(e, func(node ir.Expr) bool {

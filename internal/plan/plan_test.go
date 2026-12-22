@@ -180,7 +180,7 @@ func TestOptimizeQuery_VirtualTablePushdownAndPruning(t *testing.T) {
 	if !slices.Equal(vscan.ProjectedCols, wantCols) {
 		t.Fatalf("VirtualScan.ProjectedCols = %v, want %v", vscan.ProjectedCols, wantCols)
 	}
-	// Filter pushed below Project onto VirtualScan, identity Project elided, and ref reindexed!
+	// Filter pushed below Project onto VirtualScan, identity Project elided, and ref reindexed.
 	flt, ok := phys.Root.(*plan.PhysicalFilter)
 	if !ok {
 		t.Fatalf("root = %T, want *PhysicalFilter\n%s", phys.Root, phys.Explain())
@@ -250,7 +250,7 @@ func TestOptimizeQuery_InlineValuesAndSubqueryFlattening(t *testing.T) {
 	if tscan.RowKeyRange == nil || !tscan.RowKeyRange.IsExact || tscan.RowKeyRange.Lower.Value.Int64() != 42 {
 		t.Fatalf("expected exact PK range 42 pushed through subquery, got %+v", tscan.RowKeyRange)
 	}
-	// Only email (col 4) is needed in output; bio (col 1) and id (col 0, subsumed by PK!) are pruned!
+	// Only email (col 4) is needed in output; bio (col 1) and id (col 0, subsumed by PK) are pruned.
 	if !slices.Equal(tscan.ProjectedCols, []uint16{4}) {
 		t.Fatalf("ProjectedCols = %v, want [4] (email only, bio TOAST skipped)", tscan.ProjectedCols)
 	}
@@ -370,7 +370,7 @@ func TestOptimizeQuery_ClusteredPKAndSecondaryIndexBounds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("range PK: %v", err)
 	}
-	// Subsumed filter + identity project elided -> root is PhysicalTableScan directly!
+	// Subsumed filter + identity project elided -> root is PhysicalTableScan directly.
 	tscanRange, ok := physRange.Root.(*plan.PhysicalTableScan)
 	if !ok {
 		t.Fatalf(
@@ -412,7 +412,7 @@ func TestOptimizeQuery_ClusteredPKAndSecondaryIndexBounds(t *testing.T) {
 		iscan.KeyBounds[1].Upper.Value.Int64() != 19 {
 		t.Fatalf("KeyBounds = %+v, want [org_id=7, age=[10..19]]", iscan.KeyBounds)
 	}
-	// Residual filter must retain bio != "bot" and prune avatar!
+	// Residual filter must retain bio != "bot" and prune avatar.
 	projIdx := physIdx.Root.(*plan.PhysicalProject)
 	fltIdx, ok := projIdx.Input.(*plan.PhysicalFilter)
 	if !ok {
@@ -740,7 +740,7 @@ func TestOptimizeQuery_EdgeCasesAndExplain(t *testing.T) {
 		t.Fatalf("flipped 5 == id plan = %s, want exact PK=5", physFlip.Explain())
 	}
 
-	// Verify score == 9007199254740993 (not exactly representable in float64) -> PhysicalEmpty!
+	// Verify score == 9007199254740993 (not exactly representable in float64) -> PhysicalEmpty.
 	pInexact := compilePipeline(t, cat, `from events | filter score == 9007199254740993`)
 	physInexact, err := plan.OptimizeQuery(pInexact, plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
 	if err != nil {

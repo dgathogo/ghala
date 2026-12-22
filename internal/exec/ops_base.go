@@ -24,10 +24,6 @@ const (
 	unionRowKeyBytes    = 32
 )
 
-// ---------------------------------------------------------------------------
-// Compilation from plan.PhysicalNode -> immutable compiledNode templates
-// ---------------------------------------------------------------------------
-
 func compilePhysicalNode(node plan.PhysicalNode) (compiledNode, error) {
 	switch n := node.(type) {
 	case *plan.PhysicalEmpty:
@@ -113,10 +109,6 @@ func compileColumnRange(cr plan.ColumnRange) (compiledColRange, error) {
 		upper:    hi,
 	}, nil
 }
-
-// ---------------------------------------------------------------------------
-// Shared operator base, counting reader, and TOAST-skipping row decoder
-// ---------------------------------------------------------------------------
 
 type opBase struct {
 	env       *execEnv
@@ -389,10 +381,6 @@ func decodeProjectedRowIntoChunk(
 	return vals, nil
 }
 
-// ---------------------------------------------------------------------------
-// Empty Operator
-// ---------------------------------------------------------------------------
-
 type compiledEmpty struct {
 	outSchema  []eval.ColumnType
 	prqlCols   []ir.Column
@@ -447,10 +435,6 @@ func (o *emptyOp) Rebind(params eval.Params) error {
 	o.params = slices.Clone(params)
 	return nil
 }
-
-// ---------------------------------------------------------------------------
-// Values Operator
-// ---------------------------------------------------------------------------
 
 type compiledValues struct {
 	outSchema  []eval.ColumnType
@@ -680,10 +664,6 @@ func (o *valuesOp) Rebind(params eval.Params) error {
 	o.params = slices.Clone(params)
 	return nil
 }
-
-// ---------------------------------------------------------------------------
-// VirtualScan Operator
-// ---------------------------------------------------------------------------
 
 type compiledVirtualScan struct {
 	tableName     string

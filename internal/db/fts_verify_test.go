@@ -116,7 +116,7 @@ func TestDB_DefaultFTSVerifyFileLifecyclePlaintextEncryptedAndCorrupt(t *testing
 				t.Fatalf("Close: %v", err)
 			}
 
-			// Persistent VerifyFile validates all FTS pages automatically!
+			// Persistent VerifyFile validates all FTS pages automatically.
 			fileRep, err := db.VerifyFile(ctx, "docs.db", opts)
 			if err != nil {
 				t.Fatalf("db.VerifyFile: %v", err)
@@ -145,7 +145,7 @@ func TestDB_DefaultFTSVerifyFileLifecyclePlaintextEncryptedAndCorrupt(t *testing
 				t.Fatalf("expected reclaimed pages and 0 text indexes, got %+v", dropRep)
 			}
 
-			// Corrupting an FTS manifest page in a fresh DB must make VerifyFile return db.ErrCorrupt!
+			// Corrupting an FTS manifest page in a fresh DB must make VerifyFile return db.ErrCorrupt.
 			corruptOpts := db.Options{FS: vfs.NewMemFS(), EncryptionKey: key}
 			eng3, err := db.Open(ctx, "corrupt.db", corruptOpts)
 			if err != nil {

@@ -18,10 +18,6 @@ import (
 	"ghala.dev/internal/valcmp"
 )
 
-// ---------------------------------------------------------------------------
-// Distinct Set (WorkMem-bounded, valcmp.HashValue + CompareOrder)
-// ---------------------------------------------------------------------------
-
 type aggDistinctEntry struct {
 	val  record.Value
 	hash uint64
@@ -165,10 +161,6 @@ func (s *aggDistinctSet) release(mem memTracker) {
 	s.entries = nil
 	s.buckets = nil
 }
-
-// ---------------------------------------------------------------------------
-// Shared Accumulator State
-// ---------------------------------------------------------------------------
 
 type aggState struct {
 	count         int64
@@ -452,10 +444,6 @@ func (s *aggState) release(mem memTracker) {
 	s.payloadBytes = 0
 }
 
-// ---------------------------------------------------------------------------
-// Compilation Helpers for Aggregate & PostExprs
-// ---------------------------------------------------------------------------
-
 func exprIsDynamic(e ir.Expr, schema []ir.Column) bool {
 	ref, ok := e.(*ir.ColumnRef)
 	if !ok || ref.Index < 0 || ref.Index >= len(schema) {
@@ -725,10 +713,6 @@ func evalAggArgVectors(
 	}
 	return vecs, alloc, nil
 }
-
-// ---------------------------------------------------------------------------
-// SimpleAggregate Operator (0 group keys; always emits exactly 1 row)
-// ---------------------------------------------------------------------------
 
 type countCellsKind uint8
 

@@ -121,7 +121,7 @@ func TestFTSPlanLoweringTopKPushdownAndTrigramPreFilter(t *testing.T) {
 		t.Fatalf("expected FTSSearch without top_k=5 pushdown across join, got:\n%s", exp3)
 	}
 
-	// 4. Lossless trigram pre-filter on `~` and `~=`: MUST keep residual Filter!
+	// 4. Lossless trigram pre-filter on `~` and `~=`: MUST keep residual Filter.
 	p4 := compilePipeline(t, cat, `from articles | filter body ~ "gorout" | select { id }`)
 	phys4, err := plan.OptimizeQuery(p4, opts)
 	if err != nil {
@@ -165,7 +165,7 @@ func TestFTSPlanLoweringTopKPushdownAndTrigramPreFilter(t *testing.T) {
 		t.Fatalf("expected IndexUnion + TrigramScan + Filter, got:\n%s", exp7)
 	}
 
-	// 8. Overwriting a non-last column with `score:<col>` must keep Columns and ProjectedCols aligned!
+	// 8. Overwriting a non-last column with `score:<col>` must keep Columns and ProjectedCols aligned.
 	pOverwrite := compilePipeline(
 		t,
 		cat,

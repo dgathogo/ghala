@@ -92,7 +92,7 @@ func TestEngine_JoinReorderAndCostSelectionEndToEnd(t *testing.T) {
 	}
 
 	// 2. 2-way JoinInner flip: tags (1200) joined with filtered small items (score >= 595 -> 6 rows)
-	// flips small items onto Left and probes tags PK via INLJ!
+	// flips small items onto Left and probes tags PK via INLJ.
 	qFlip := `let small = (from items | filter score >= 595)
 from tags | join small (tags.item_id == small.id) | aggregate { n = count }`
 	rFlipExp, eFlipExp := eng.Query(ctx, "explain "+qFlip)

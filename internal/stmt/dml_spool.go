@@ -15,10 +15,6 @@ import (
 	"ghala.dev/internal/record"
 )
 
-// ---------------------------------------------------------------------------
-// Pipeline Planning & WorkMem-Bounded Halloween Spooling
-// ---------------------------------------------------------------------------
-
 func spoolPipelineChunks(
 	st *execState,
 	cat *catalog.Catalog,

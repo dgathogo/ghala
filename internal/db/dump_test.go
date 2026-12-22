@@ -207,7 +207,7 @@ func TestDB_DumpRestoreFullRoundTripAllTypesTopoFKsViewsFTSAndMultiBatch(t *test
 		t.Fatalf("restored json = %q", string(j))
 	}
 
-	// Verify self-referencing cycle emp(1->2->1), view, FTS search, INCLUDE scan, and autoincrement watermark!
+	// Verify self-referencing cycle emp(1->2->1), view, FTS search, INCLUDE scan, and autoincrement watermark.
 	empRows, err := dst.Query(ctx, `from emp | sort eid | select { eid, mgr_id }`)
 	if err != nil {
 		t.Fatalf("query emp: %v", err)
@@ -241,7 +241,7 @@ func TestDB_DumpRestoreFullRoundTripAllTypesTopoFKsViewsFTSAndMultiBatch(t *test
 	}
 	_ = ftsRows.Close()
 
-	// Next autoincrement insert on z_parent MUST continue above max restored id (399 -> 400)!
+	// Next autoincrement insert on z_parent MUST continue above max restored id (399 -> 400).
 	res, err := dst.Exec(ctx, `insert z_parent [{ label = "after-restore", big_blob = x"", all_ok = true }]`)
 	if err != nil {
 		t.Fatalf("post-restore insert: %v", err)
@@ -460,7 +460,7 @@ func TestDB_DumpRestoreFKCyclesNonFiniteFloatsPKLessSelfFKAndSchemaEvolution(t *
 		t.Fatalf("non-finite floats mismatch: %v", gotF)
 	}
 
-	// Verify PK-less unique self-FK cycle survived!
+	// Verify PK-less unique self-FK cycle survived.
 	nRows, err := dst.Query(ctx, `from nodes | sort nid | select { nid, parent, backup_parent }`)
 	if err != nil {
 		t.Fatalf("query nodes: %v", err)
@@ -477,7 +477,7 @@ func TestDB_DumpRestoreFKCyclesNonFiniteFloatsPKLessSelfFKAndSchemaEvolution(t *
 		t.Fatalf("PK-less self-FK parents = (%d,%d,%d,%d), want (2,2,1,1)", p1, bp1, p2, bp2)
 	}
 
-	// Verify quoted identifiers & alter table column default survived!
+	// Verify quoted identifiers & alter table column default survived.
 	sRows, err := dst.Query(ctx, "from `select` | select { `Order Col`, lbl }")
 	if err != nil {
 		t.Fatalf("query quoted table: %v", err)

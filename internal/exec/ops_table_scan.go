@@ -15,10 +15,6 @@ import (
 	"ghala.dev/internal/valcmp"
 )
 
-// ---------------------------------------------------------------------------
-// TableScan Operator
-// ---------------------------------------------------------------------------
-
 type compiledTableScan struct {
 	table         *catalog.TableDef
 	recSchema     *record.Schema

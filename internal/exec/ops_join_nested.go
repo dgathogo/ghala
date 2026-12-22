@@ -11,10 +11,6 @@ import (
 	"ghala.dev/internal/prql/ir"
 )
 
-// ---------------------------------------------------------------------------
-// IndexNestedLoopJoin Operator (16-frame pin-safe per-row lookup)
-// ---------------------------------------------------------------------------
-
 type compiledIndexNestedLoopJoin struct {
 	left         compiledNode
 	right        compiledNode
@@ -484,10 +480,6 @@ func (o *indexNestedLoopJoinOp) Rebind(params eval.Params) error {
 	o.probeMatched = false
 	return o.left.Rebind(params)
 }
-
-// ---------------------------------------------------------------------------
-// NestedLoopJoin Operator (WorkMem-bounded right materialization, 6 modes)
-// ---------------------------------------------------------------------------
 
 type compiledNestedLoopJoin struct {
 	left         compiledNode

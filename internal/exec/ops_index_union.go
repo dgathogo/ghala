@@ -14,10 +14,6 @@ import (
 	"ghala.dev/internal/record"
 )
 
-// ---------------------------------------------------------------------------
-// IndexUnion Operator (sequential WorkMem-deduped OR index union)
-// ---------------------------------------------------------------------------
-
 type compiledIndexUnion struct {
 	table       *catalog.TableDef
 	recSchema   *record.Schema

@@ -283,7 +283,7 @@ func TestExecJoin_AllModesMatrix(t *testing.T) {
 	// Test all 6 join modes across HashJoin (both BuildLeft=false and BuildLeft=true for inner)
 	// and NestedLoopJoin, including:
 	// - duplicates, NULL keys, true mixed-type int64(42) == float64(42.0)
-	// - Residual rejecting equikey matches on outer/semi/anti!
+	// - Residual rejecting equikey matches on outer/semi/anti.
 	lCols := []ir.Column{
 		{Name: "lk", Type: ir.TypeInt},
 		{Name: "ltag", Type: ir.TypeText},
@@ -308,7 +308,7 @@ func TestExecJoin_AllModesMatrix(t *testing.T) {
 		valRow(record.NullValue(), "Rnull"),
 	}
 
-	// Residual: rtag != "R42_drop" (rejects R42_drop equikey matches!).
+	// Residual: rtag != "R42_drop" (rejects R42_drop equikey matches).
 	residual := &ir.Binary{
 		Op:    token.TokenNeq,
 		Left:  &ir.ColumnRef{Index: 3, Name: "rtag", Type: ir.TypeText},
@@ -428,7 +428,7 @@ func TestExecJoin_AllModesMatrix(t *testing.T) {
 	}
 
 	// Residual-rejecting-ALL-matches edge case on LEFT/RIGHT/FULL/SEMI/ANTI:
-	// equikey 42 == 42.0 matches, but Residual is false for 42!
+	// equikey 42 == 42.0 matches, but Residual is false for 42.
 	resReject42 := &ir.Binary{
 		Op:    token.TokenNeq,
 		Left:  &ir.ColumnRef{Index: 0, Name: "lk"},
@@ -544,7 +544,7 @@ func sumOpPagesRead(op exec.Operator) int64 {
 }
 
 func TestExecJoin_IndexNestedLoopAnd16FramePool(t *testing.T) {
-	// 16-frame buffer pool (16 * 8192 = 128 KiB) with 400 users + TOASTed bio/note!
+	// 16-frame buffer pool (16 * 8192 = 128 KiB) with 400 users + TOASTed bio/note.
 	const numUsers = 400
 	db := buildJoinExecDB(t, int64(pager.MinCacheFrames)*page.PageSize, numUsers, true)
 
@@ -587,7 +587,7 @@ func TestExecJoin_IndexNestedLoopAnd16FramePool(t *testing.T) {
 		t.Fatalf("16-frame INLJ anti got %d rows, want 200", len(rowsAnti))
 	}
 
-	// 2. TOAST-skipping join column pruning: unprojected bio & note read ZERO TOAST overflow pages!
+	// 2. TOAST-skipping join column pruning: unprojected bio & note read ZERO TOAST overflow pages.
 	_, opPruned, _ := runQuery(
 		t,
 		db,
@@ -712,7 +712,7 @@ func TestExecJoin_WorkMemAndConcurrency(t *testing.T) {
 				if err := op.Open(context.Background()); err != nil {
 					return err
 				}
-				// Read 1 batch then Rebind & Close!
+				// Read 1 batch then Rebind & Close.
 				_, err = op.Next(context.Background())
 				if err != nil {
 					_ = op.Close()
@@ -783,7 +783,7 @@ func TestExecJoin_MultiBatchCompositeAndParamINLJ(t *testing.T) {
 	}
 	mem := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
 	gotHJ := runPhysicalPlan(t, &plan.PhysicalPlan{Root: hj, Schema: outCols}, &exec.ExecContext{Mem: mem})
-	// Each (i%20, i%5) matches 3 rows in rRows (since 20 and 5 have lcm 20: 60/20 = 3) -> 600 * 3 = 1800 rows!
+	// Each (i%20, i%5) matches 3 rows in rRows (since 20 and 5 have lcm 20: 60/20 = 3) -> 600 * 3 = 1800 rows.
 	if len(gotHJ) != 1800 {
 		t.Fatalf("multi-batch composite HashJoin got %d rows, want 1800", len(gotHJ))
 	}
@@ -791,14 +791,14 @@ func TestExecJoin_MultiBatchCompositeAndParamINLJ(t *testing.T) {
 		t.Fatalf("mem leak: %d", mem.Used())
 	}
 
-	// 2. INLJ with user parameter $1 pushed into Right filter (ParamOffset > 0) + Left HasSel filter!
+	// 2. INLJ with user parameter $1 pushed into Right filter (ParamOffset > 0) + Left HasSel filter.
 	db := buildJoinExecDB(t, 4*1024*1024, 20, false)
 	qParamINLJ := `from users | filter users.id <= 6 | join orders (users.id == orders.user_id && orders.amount > $1) | select { users.id, orders.amount }`
 	rows, _, phys := runQuery(t, db, qParamINLJ, eval.Params{record.FloatValue(40.0)})
 	if !strings.Contains(phys.Explain(), "IndexNestedLoopJoin") {
 		t.Fatalf("expected IndexNestedLoopJoin, got:\n%s", phys.Explain())
 	}
-	// Users 2, 4, 6 have orders: user 2 (20,21), user 4 (40,41 -> 41>40), user 6 (60,61 -> both>40) => 3 rows!
+	// Users 2, 4, 6 have orders: user 2 (20,21), user 4 (40,41 -> 41>40), user 6 (60,61 -> both>40) => 3 rows.
 	if len(rows) != 3 {
 		t.Fatalf("param INLJ got %d rows (%v), want 3", len(rows), formatRowsSorted(rows))
 	}
@@ -807,7 +807,7 @@ func TestExecJoin_MultiBatchCompositeAndParamINLJ(t *testing.T) {
 func TestExecJoin_RegressionsCoalesceSemiStructEnumAndFullEmpty(t *testing.T) {
 	// 1. Coalesce null-rejection bug end-to-end: unmatched user id=1 MUST be preserved in LEFT JOIN,
 	// and `join side:left logs (coalesce ... true) | filter logs.user_id == null` MUST preserve user 1
-	// matched against a log row with user_id=NULL (must NOT become JoinAnti!).
+	// matched against a log row with user_id=NULL (must NOT become JoinAnti).
 	db := buildJoinExecDB(t, 4*1024*1024, 3, false)
 	// User 1 has NO orders; User 2 has 2 orders; orders also has 2 rows with user_id=NULL.
 	qCoalesce1 := `from users | join side:left orders (users.id == orders.user_id) | filter (coalesce (orders.note == "ok" && users.id == 1) true) | select { users.id }`
@@ -815,7 +815,7 @@ func TestExecJoin_RegressionsCoalesceSemiStructEnumAndFullEmpty(t *testing.T) {
 	if !strings.Contains(physC1.Explain(), "side=left") {
 		t.Fatalf("expected side=left, got:\n%s", physC1.Explain())
 	}
-	// User 1 has no orders -> NULL && true -> NULL -> coalesce(NULL, true) = true (preserved!).
+	// User 1 has no orders -> NULL && true -> NULL -> coalesce(NULL, true) = true (preserved).
 	// Users 2, 3 evaluate orders.note=="ok" && false -> false -> coalesce(false, true) = false.
 	if len(rowsC1) != 1 || rowsC1[0][0].Int64() != 1 {
 		t.Fatalf("coalesce LEFT JOIN got %v, want [1]", formatRowsSorted(rowsC1))
@@ -826,12 +826,12 @@ func TestExecJoin_RegressionsCoalesceSemiStructEnumAndFullEmpty(t *testing.T) {
 	if !strings.Contains(physC2.Explain(), "side=left") {
 		t.Fatalf("expected side=left for `in`, got:\n%s", physC2.Explain())
 	}
-	// Users 1 and 3 have NULL orders.note -> coalesce(NULL, true) = true!
+	// Users 1 and 3 have NULL orders.note -> coalesce(NULL, true) = true.
 	if got := formatRowsSorted(rowsC2); !slices.Equal(got, []string{"1", "3"}) {
 		t.Fatalf("coalesce `in` LEFT JOIN got %v, want [1 3]", got)
 	}
 
-	// Direct Call("std.coalesce") end-to-end verification (must preserve user 1!).
+	// Direct Call("std.coalesce") end-to-end verification (must preserve user 1).
 	uSchema, _ := db.cat.Schema("users")
 	oSchema, _ := db.cat.Schema("orders")
 	stdCoalescePipe := &ir.Pipeline{
@@ -910,7 +910,7 @@ func TestExecJoin_RegressionsCoalesceSemiStructEnumAndFullEmpty(t *testing.T) {
 	}
 
 	// Direct Call("std.coalesce") in join On with a matching right row whose uid is NULL:
-	// JoinLeft preserves (1, NULL, "ok") -> filter r.uid == null returns 1 row (whereas unsound JoinAnti would return 0!).
+	// JoinLeft preserves (1, NULL, "ok") -> filter r.uid == null returns 1 row (whereas unsound JoinAnti would return 0).
 	l1Cols := []ir.Column{{Name: "id", Type: ir.TypeInt}}
 	r1Cols := []ir.Column{{Name: "uid", Type: ir.TypeInt}, {Name: "tag", Type: ir.TypeText}}
 	stdOnPipe := &ir.Pipeline{

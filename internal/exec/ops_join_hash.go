@@ -21,10 +21,6 @@ const (
 	hashJoinEntrySizeBytes int64  = int64(unsafe.Sizeof(hashJoinEntry{}))
 )
 
-// ---------------------------------------------------------------------------
-// Shared Join Compilation, RowView, Chunk Materialization & Widening Helpers
-// ---------------------------------------------------------------------------
-
 func validateJoinSide(side string) error {
 	switch side {
 	case ir.JoinInner, ir.JoinLeft, ir.JoinRight, ir.JoinFull, ir.JoinSemi, ir.JoinAnti:
@@ -338,10 +334,6 @@ func effectiveLeftRightTypes(
 	}
 	return fallback, nil
 }
-
-// ---------------------------------------------------------------------------
-// HashJoin Operator (WorkMem-bounded, 6 modes, BuildLeft support)
-// ---------------------------------------------------------------------------
 
 type compiledJoinKey struct {
 	eval   *eval.ExprEvaluator

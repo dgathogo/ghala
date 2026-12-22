@@ -355,9 +355,9 @@ func TestExecWindow_FrameRangePeersNullsAndDesc(t *testing.T) {
 
 	// ASC range:-1..0:
 	// k=1.0 -> [1.0] -> sum=10
-	// k=2.0 -> [1.0, 2.0, 2.0] -> sum=60 (both peers included!)
+	// k=2.0 -> [1.0, 2.0, 2.0] -> sum=60 (both peers included)
 	// k=5.0 -> [5.0] -> sum=50
-	// k=NULL -> [NULL, NULL] -> sum=300 (NULL only matches NULL peers!)
+	// k=NULL -> [NULL, NULL] -> sum=300 (NULL only matches NULL peers)
 	pAsc := &ir.Pipeline{
 		Relation: &ir.Relation{Columns: cols, Rows: rows},
 		Columns:  append(append([]ir.Column(nil), cols...), ir.Column{Name: "sm", Type: ir.TypeInt}),
@@ -484,7 +484,7 @@ func TestExecWindow_CompositePostExprFilterAndLargeHasSel(t *testing.T) {
 	db := buildExecTestDB(t, 64*4096, 1500, false)
 	pr := openReadTx(t, db.pager)
 
-	// Composite post-window expression: diff = age - lag age, filtered > 0 on > 1024 rows with HasSel!
+	// Composite post-window expression: diff = age - lag age, filtered > 0 on > 1024 rows with HasSel.
 	p, err := prql.CompileQuery(
 		`from users | filter id > 100 | sort { id } | derive { diff = age - (lag age) } | filter diff != null`,
 		db.cat,
@@ -503,7 +503,7 @@ func TestExecSetOp_AppendAndByNameStreaming(t *testing.T) {
 	db := buildExecTestDB(t, 64*4096, 1500, false)
 	pr := openReadTx(t, db.pager)
 
-	// Streaming Append > 1024 rows (1500 + 1500 = 3000 rows) inside tight WorkMem (128 KiB)!
+	// Streaming Append > 1024 rows (1500 + 1500 = 3000 rows) inside tight WorkMem (128 KiB).
 	// Must succeed because Append streams in O(batch) memory without materializing all rows.
 	pStream, err := prql.CompileQuery(
 		`from users | select { id, bio, score } | append (from users | select { id, bio, score })`,

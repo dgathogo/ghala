@@ -726,7 +726,7 @@ func TestEvalBatchAndFilter_SelectionMaskingAndZeroDivSafety(t *testing.T) {
 	chunk := mustNewChunk(t, colTypes, 4)
 	defer chunk.Close()
 
-	// Row 0: x = 0 (must NOT divide by zero when masked out!)
+	// Row 0: x = 0 (must NOT divide by zero when masked out)
 	// Row 1: x = 2
 	// Row 2: x = null
 	// Row 3: x = 5
@@ -750,7 +750,7 @@ func TestEvalBatchAndFilter_SelectionMaskingAndZeroDivSafety(t *testing.T) {
 		t.Fatalf("sel = %v, want [1]", sel)
 	}
 
-	// 2. Chunk with active Selection Vector masking out Row 0 (x == 0)!
+	// 2. Chunk with active Selection Vector masking out Row 0 (x == 0).
 	if err := chunk.SetSelection([]uint32{1, 2, 3}); err != nil {
 		t.Fatalf("SetSelection err: %v", err)
 	}
@@ -873,7 +873,7 @@ func TestEval_SafetyRegexDepthAndConstantFolder(t *testing.T) {
 			t.Fatalf("FoldConstant(%T) = (%v, %v), want (false, nil)", nonConst, ok, err)
 		}
 		if _, err := eval.EvalScalar(nonConst, nil); err == nil {
-			// Note: date.now with row == nil works for DEFAULT evaluation, while col/param must error!
+			// Note: date.now with row == nil works for DEFAULT evaluation, while col/param must error.
 			if _, isCall := nonConst.(*ir.Call); !isCall {
 				t.Fatalf("EvalScalar(%T, nil) expected error", nonConst)
 			}
@@ -2638,7 +2638,7 @@ func TestEvalCompiledInSet_BatchAndFilterParity(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("AppendRow 0: %v", err)
 	}
-	// Row 1: misses (including NaN for float!).
+	// Row 1: misses (including NaN for float).
 	if err := ch.AppendRow([]record.Value{
 		record.BoolValue(false),
 		record.IntValue(99),

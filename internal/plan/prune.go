@@ -9,10 +9,6 @@ import (
 	"ghala.dev/internal/prql/ir"
 )
 
-// ---------------------------------------------------------------------------
-// Top-down Column Pruning (TOAST-skipping) & Index Reindexing
-// ---------------------------------------------------------------------------
-
 func pruneAndReindex(node PhysicalNode, needed []bool) (PhysicalNode, []int) {
 	if node == nil {
 		return nil, nil

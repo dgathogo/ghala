@@ -61,14 +61,14 @@ func (e *Engine) Dump(ctx context.Context, w io.Writer) error {
 			return err
 		}
 
-		// 3. Tables (topological FK parent-before-child order, breaking multi-table cycles via deferred alters).
+		// Tables in topological FK parent-before-child order, breaking multi-table cycles via deferred alters.
 		tables, deferredFKCols := planTableDumpOrder(cat.Tables())
 		deferredAdds, deferredUpdateTables, err := dumpTablesDDL(bw, cat, tables, deferredFKCols)
 		if err != nil {
 			return err
 		}
 
-		// 4. Batched table rows in the same FK-topological order, plus Pass-2 updates.
+		// Batched table rows in the same FK-topological order, plus Pass-2 updates.
 		maxSeqByTable := make(map[string]int64, len(tables))
 		for _, tbl := range tables {
 			omitCols := deferredUpdateTables[strings.ToLower(tbl.Name)]

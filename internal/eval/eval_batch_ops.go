@@ -11,10 +11,6 @@ import (
 	"ghala.dev/internal/record"
 )
 
-// ---------------------------------------------------------------------------
-// Vectorized batch evaluation
-// ---------------------------------------------------------------------------
-
 type chunkRowView struct {
 	chunk   *Chunk
 	physRow int

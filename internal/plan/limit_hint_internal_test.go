@@ -15,7 +15,7 @@ func TestPropagateLimitHints_NestedOffsetAndOverflow(t *testing.T) {
 	}
 
 	// 1. Outer Limit(offset=2, limit=3) (needs 5) over Inner Limit(offset=10, limit=20)
-	// must propagate 10 + min(20, 5) = 15, NOT min(30, 5) = 5!
+	// must propagate 10 + min(20, 5) = 15, NOT min(30, 5) = 5.
 	nested := &PhysicalLimit{
 		HasLimit: true,
 		Offset:   2,

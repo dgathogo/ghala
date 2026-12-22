@@ -22,7 +22,7 @@ import (
 func buildExecFTSDB(t *testing.T) *testDB {
 	t.Helper()
 	ctx := t.Context()
-	// Minimum 16-frame Clock pool stresses deadlock freedom between FTS reads and Table lookups!
+	// Minimum 16-frame Clock pool stresses deadlock freedom between FTS reads and Table lookups.
 	p := openTestPager(t, int64(pager.MinCacheFrames)*page.PageSize)
 
 	var (
@@ -39,7 +39,7 @@ func buildExecFTSDB(t *testing.T) *testDB {
 		published bool
 	}
 	rows := []docRow{
-		// Top 6 by relevance ("jazz jazz jazz") are unpublished; 7..10 are published!
+		// Top 6 by relevance ("jazz jazz jazz") are unpublished; 7..10 are published.
 		{1, "jazz jazz jazz", "jazz jazz jazz bebop", false},
 		{2, "jazz jazz", "jazz jazz", false},
 		{3, "jazz lounge", "jazz", false},
@@ -50,7 +50,7 @@ func buildExecFTSDB(t *testing.T) *testDB {
 		{8, "jazz published two", "funk", true},
 		{9, "jazz published three", "swing", true},
 		{10, "jazz published four", "blues", true},
-		// Body-only match + uppercase Jazz for case-sensitive `~` verification!
+		// Body-only match + uppercase Jazz for case-sensitive `~` verification.
 		{11, "rock station", "pure jazz in body", true},
 		{12, "Jazz Capital", "channels and Goroutines rock", true},
 		{13, "go storage", "channels and goroutines", true},
@@ -221,7 +221,7 @@ func runExecFTSQuery(
 func TestExecFTSSearchOnWeightsFilterSafeTopKAndRebind(t *testing.T) {
 	tdb := buildExecFTSDB(t)
 
-	// 1. Filter-safe TopK: top 6 scores are unpublished; filter published==true | take 3 MUST still return 3 rows (7,8,9)!
+	// 1. Filter-safe TopK: top 6 scores are unpublished; filter published==true | take 3 MUST still return 3 rows (7,8,9).
 	_, rows1 := runExecFTSQuery(t, tdb,
 		`from docs | search "jazz" score:score | filter published == true | sort {-score} | take 3 | select { id }`,
 		eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil), nil)
@@ -245,7 +245,7 @@ func TestExecFTSSearchOnWeightsFilterSafeTopKAndRebind(t *testing.T) {
 		}
 	}
 
-	// 2b. Overwriting a non-last column (`score:title`, before `body`) must align Columns and ProjectedCols end-to-end!
+	// 2b. Overwriting a non-last column (`score:title`, before `body`) must align Columns and ProjectedCols end-to-end.
 	_, rowsOverwrite := runExecFTSQuery(t, tdb,
 		`from docs | search "jazz" score:title | sort {-title} | take 2 | select { id, title, body }`,
 		eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil), nil)
@@ -320,7 +320,7 @@ func TestExecFTSSearchOnWeightsFilterSafeTopKAndRebind(t *testing.T) {
 		t.Fatalf("WorkMem leaked %d bytes", mem.Used())
 	}
 
-	// Dynamic parameterized trigram `body ~ $1` across long ("gorout") and short fallback ("go")!
+	// Dynamic parameterized trigram `body ~ $1` across long ("gorout") and short fallback ("go").
 	_, triParamLong := runExecFTSQuery(t, tdb,
 		`from docs | filter body ~ $1 | select { id }`,
 		eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil),
@@ -343,7 +343,7 @@ func TestExecFTSSearchOnWeightsFilterSafeTopKAndRebind(t *testing.T) {
 		t.Fatalf("param trigram short fallback = %v, want [13]", triParam2)
 	}
 
-	// 4. Trigram `~` (case-sensitive!) and `~=` + parameterized `~ $1` short/NULL fallback + OR IndexUnion!
+	// 4. Trigram `~` (case-sensitive) and `~=` + parameterized `~ $1` short/NULL fallback + OR IndexUnion.
 	cpTri, rowsTri := runExecFTSQuery(t, tdb,
 		`from docs | filter body ~ "gorout" | select { id }`,
 		eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil), nil)

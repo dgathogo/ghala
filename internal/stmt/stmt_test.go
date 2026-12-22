@@ -486,7 +486,7 @@ func TestAutoSavepointAtomicityInsideWriteTx(t *testing.T) {
 		}
 
 		// Statement 2: allocates id=2, writes TOAST payload, then fails mid-batch on duplicate "ok1".
-		// Auto-savepoint MUST roll back id=2, its TOAST pages, AND the sequence watermark back to 1!
+		// Auto-savepoint MUST roll back id=2, its TOAST pages, AND the sequence watermark back to 1.
 		st2, err := prql.Compile(
 			`insert seq_t [ { code = "ok2", payload = $1 }, { code = "ok1", payload = $1 } ]`,
 			wcat.Current(),
@@ -512,7 +512,7 @@ func TestAutoSavepointAtomicityInsideWriteTx(t *testing.T) {
 			t.Fatalf("expected ErrMemoryLimitExceeded, got %v", err)
 		}
 
-		// Statement 4: valid insert in the SAME WriteTx MUST receive id = 2 (sequence watermark restored to 1!).
+		// Statement 4: valid insert in the SAME WriteTx MUST receive id = 2 (sequence watermark restored to 1).
 		st4, err := prql.Compile(
 			`insert seq_t [ { code = "ok4", payload = "small" } ] | returning { id, code }`,
 			wcat.Current(),
@@ -617,7 +617,7 @@ func TestDeleteAndDDLReclamationZeroPageLeak(t *testing.T) {
 		t.Fatalf("VerifyFreeList count %d != FreePages %d",
 			len(freeList), statsFinal.FreePagesAvailable+statsFinal.FreePagesPending)
 	}
-	// Verify all pages allocated for bigt (5 rows * ~2 TOAST pages + table/index roots) are on freelist!
+	// Verify all pages allocated for bigt (5 rows * ~2 TOAST pages + table/index roots) are on freelist.
 	// Only Page 0 (superblock) and sys_schema B+Tree pages remain live.
 	totalPages := rtx.TotalPages()
 	livePages := totalPages - uint32(len(freeList))
@@ -711,7 +711,7 @@ func TestConcurrentReadTxSnapshotIsolationRace(t *testing.T) {
 
 	wg.Wait()
 
-	// Pre-DDL/DML snapshot ReadTx MUST still see the original 2 rows and 10KB TOAST payloads!
+	// Pre-DDL/DML snapshot ReadTx MUST still see the original 2 rows and 10KB TOAST payloads.
 	snapRows := h.queryWithReader(ctx, snapTx, snapCat, `from kv | sort k | select { k, v }`)
 	_ = snapTx.Close()
 	if len(snapRows) != 2 || snapRows[0][0].Int64() != 1 || len(snapRows[0][1].Text()) != 10000 {

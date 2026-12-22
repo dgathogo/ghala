@@ -161,7 +161,7 @@ func TestProjectOp_OwnershipSafePassThroughAndMemoryAccount(t *testing.T) {
 		t.Fatalf("mem leak after opMixed.Close = %d, want 0", mem.Used())
 	}
 
-	// Regression: Close() must release memory reservations without clearing last returned Chunk Len/Cols.
+	// Close() must release memory reservations without clearing last returned Chunk Len/Cols.
 	opInspect, err := cpMixed.NewExecution(&ExecContext{Mem: mem})
 	if err != nil {
 		t.Fatal(err)

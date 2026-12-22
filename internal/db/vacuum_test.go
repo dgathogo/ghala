@@ -136,7 +136,7 @@ func TestDB_VacuumOnlineCompactionIndexesFTSAndSequences(t *testing.T) {
 			}
 		}
 	}
-	// Delete first 22 and last 2 (max id=30 deleted! Sequence watermark 30 MUST survive Vacuum!).
+	// Delete first 22 and last 2 (max id=30 deleted! Sequence watermark 30 MUST survive Vacuum).
 	if _, err := eng.Exec(ctx, `from parents | filter id <= 22 || id >= 29 | delete`); err != nil {
 		t.Fatalf("delete parents: %v", err)
 	}
@@ -245,7 +245,7 @@ func TestDB_VacuumOnlineCompactionIndexesFTSAndSequences(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Verify sequence watermark preserved (next auto id MUST be 31 even though id=29,30 were deleted!).
+	// Verify sequence watermark preserved (next auto id MUST be 31 even though id=29,30 were deleted).
 	res, err := eng.Exec(
 		ctx,
 		`insert parents [{ code = "NEW-AFTER", meta = { tag = "tag-n", prio = priority.high }, payload = "fresh" }]`,
@@ -337,7 +337,7 @@ func TestDB_VacuumEncryptedKeyRotationAtMaxNonceCap(t *testing.T) {
 		t.Fatalf("write at nonce limit err = %v, want ErrKeyRotationRequired", err)
 	}
 
-	// Vacuum rotates KDFSalt/DBSalt & resets EncryptedPageWrites even when old cipher is exhausted!
+	// Vacuum rotates KDFSalt/DBSalt & resets EncryptedPageWrites even when old cipher is exhausted.
 	if err := eng2.Vacuum(ctx); err != nil {
 		t.Fatalf("Vacuum key rotation: %v", err)
 	}
@@ -411,7 +411,7 @@ func TestDB_VacuumPRQLScriptSessionWriteTxMemoryAndConcurrency(t *testing.T) {
 		t.Fatalf("ro Exec(vacuum) = %v, want ErrReadOnly", err)
 	}
 
-	// Concurrent Update writers serialized against Vacuum: zero lost commits!
+	// Concurrent Update writers serialized against Vacuum: zero lost commits.
 	engC, err := db.Open(ctx, filepath.Join(dir, "conc.db"), db.Options{})
 	if err != nil {
 		t.Fatalf("Open conc: %v", err)
@@ -488,8 +488,8 @@ func TestDB_VacuumCompositeUniqueNullsPerColumnTOASTAndZeroFreeFTS(t *testing.T)
 		t.Fatalf("DDL: %v", err)
 	}
 
-	// Single-column unique: NULLs then non-NULLs; composite unique: non-NULL (1,10) then two (2,NULL).
-	// Wait: insert multiple commits to create >= 5 FTS segments + tombstones + per-column TOAST.
+	// Single-column unique (NULLs then non-NULLs), composite unique ((1,10) then two (2,NULL)),
+	// and multiple commits to create >= 5 FTS segments, tombstones, and per-column TOAST.
 	bigVal := strings.Repeat("alpha-omega-per-col-toast-", 420) // > 8 KiB
 	inserts := []string{
 		`insert uniq_nulls [{ id = 1, u = null, k1 = 1, k2 = 10, big = $b }]`,
@@ -610,7 +610,7 @@ func TestDB_VacuumFaultPreservesTmpCancelCleansTmpAndCloseRace(t *testing.T) {
 	}
 	_ = memEng.Close()
 
-	// 2. simvfs fault during copy-back preserves .vacuum-tmp for rw crash recovery!
+	// 2. simvfs fault during copy-back preserves .vacuum-tmp for rw crash recovery.
 	sim, err := simvfs.New(simvfs.SimFSOptions{SectorSize: 512})
 	if err != nil {
 		t.Fatalf("simvfs.New: %v", err)
@@ -629,9 +629,8 @@ func TestDB_VacuumFaultPreservesTmpCancelCleansTmpAndCloseRace(t *testing.T) {
 	if _, err := sEng.Checkpoint(ctx, pager.CheckpointRestart); err != nil {
 		t.Fatalf("ckpt: %v", err)
 	}
-	// Trigger fault inside ReplaceFromVacuumTemp copy-back via write failure on the 1st write to dbFile
-	// after Rename(..., tmpPath). Wait: Checkpoint flushed, so Open + Vacuum writes into .vacuum-build first.
-	// Use a hooked FS that faults CopyFile writes onto crashvac.db!
+	// Trigger a fault inside ReplaceFromVacuumTemp copy-back by failing CopyFile writes to crashvac.db
+	// after Rename(..., tmpPath).
 	_ = sEng.Close()
 
 	// Wrap sim with Hook that fails WriteAt only on "crashvac.db" after rename.

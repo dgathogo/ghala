@@ -407,7 +407,7 @@ insert seq_tbl [{ v = "committed" }]
 	}
 
 	// Concurrent MVCC information_schema.tables sequence_val:
-	// ReadTx sees sequence_val == 1; WriteTx sees sequence_val == 2!
+	// ReadTx sees sequence_val == 1; WriteTx sees sequence_val == 2.
 	readSeq := func(q func(string) (*db.Rows, error)) int64 {
 		t.Helper()
 		r, err := q(`from information_schema.tables | filter table_name == "seq_tbl" | select { sequence_val }`)
@@ -432,7 +432,7 @@ insert seq_tbl [{ v = "committed" }]
 	if err := wtx.Commit(ctx); err != nil {
 		t.Fatalf("wtx.Commit: %v", err)
 	}
-	// Existing ReadTx snapshot STILL sees 1!
+	// Existing ReadTx snapshot STILL sees 1.
 	if got := readSeq(func(q string) (*db.Rows, error) { return rtx.Query(ctx, q) }); got != 1 {
 		t.Fatalf("ReadTx after commit sequence_val = %d, want 1", got)
 	}

@@ -293,7 +293,7 @@ func TestPlanJoin_OuterToInnerSimplification(t *testing.T) {
 func TestPlanJoin_AntiJoinRecognition(t *testing.T) {
 	cat := buildJoinTestCatalog(t)
 
-	// NOT NULL column on right -> rewrites LEFT + filter r.col == null to JoinAnti!
+	// NOT NULL column on right -> rewrites LEFT + filter r.col == null to JoinAnti.
 	qAnti := `from users | join side:left orders (users.id == orders.user_id) | filter orders.id == null | select { users.id, users.name }`
 	phys, err := plan.OptimizeQuery(
 		compilePipeline(t, cat, qAnti),
@@ -306,7 +306,7 @@ func TestPlanJoin_AntiJoinRecognition(t *testing.T) {
 		t.Fatalf("expected anti-join rewrite, got:\n%s", phys.Explain())
 	}
 
-	// Nullable column on right that is NOT constrained non-null by join condition MUST NOT rewrite to anti!
+	// Nullable column on right that is NOT constrained non-null by join condition MUST NOT rewrite to anti.
 	qNotAnti := `from users | join side:left orders (users.id == orders.user_id) | filter orders.note == null | select { users.id }`
 	physNotAnti, err := plan.OptimizeQuery(
 		compilePipeline(t, cat, qNotAnti),
@@ -319,7 +319,7 @@ func TestPlanJoin_AntiJoinRecognition(t *testing.T) {
 		t.Fatalf("nullable orders.note == null MUST NOT rewrite to anti:\n%s", physNotAnti.Explain())
 	}
 
-	// Anti-join WITHOUT trailing select keeps L+R NULL-padded output schema, and nullable col constrained by equikey also rewrites to anti!
+	// Anti-join WITHOUT trailing select keeps L+R NULL-padded output schema, and nullable col constrained by equikey also rewrites to anti.
 	qAntiNoSelect := `from users | join side:left logs (users.id == logs.user_id) | filter logs.user_id == null`
 	pAntiNoSel, err := plan.OptimizeQuery(
 		compilePipeline(t, cat, qAntiNoSelect),
@@ -336,7 +336,7 @@ func TestPlanJoin_AntiJoinRecognition(t *testing.T) {
 func TestPlanJoin_PushdownAndTOASTPruning(t *testing.T) {
 	cat := buildJoinTestCatalog(t)
 
-	// Left join: right-only condition in `on` pushes into right scan; left-only condition in `on` stays in Residual!
+	// Left join: right-only condition in `on` pushes into right scan; left-only condition in `on` stays in Residual.
 	qPush := `from users | join side:left orders (users.id == orders.user_id && orders.active == true && users.org_id == 1) | select { users.id, orders.amount }`
 	phys, err := plan.OptimizeQuery(
 		compilePipeline(t, cat, qPush),
@@ -347,8 +347,8 @@ func TestPlanJoin_PushdownAndTOASTPruning(t *testing.T) {
 	}
 
 	// Verify TOAST/unused columns are pruned on BOTH sides:
-	// users: only id (col 0) and org_id (col 3) are needed; name(1), bio(2), age(4) MUST be pruned!
-	// orders: only user_id (col 1), amount (col 2), active (col 4) are needed; id(0), note(3) MUST be pruned!
+	// users: only id (col 0) and org_id (col 3) are needed; name(1), bio(2), age(4) MUST be pruned.
+	// orders: only user_id (col 1), amount (col 2), active (col 4) are needed; id(0), note(3) MUST be pruned.
 	scans := collectAllScans(phys.Root)
 	if len(scans) != 2 {
 		t.Fatalf("expected 2 scans, got %d:\n%s", len(scans), phys.Explain())
@@ -364,7 +364,7 @@ func TestPlanJoin_PushdownAndTOASTPruning(t *testing.T) {
 			}
 		case *plan.PhysicalIndexScan:
 			// IndexScan seeks on user_id (col 1) via idx_orders_uid without needing col 1 in ProjectedCols;
-			// only amount(2) and active(4) are decoded (skipping id(0) and note(3))!
+			// only amount(2) and active(4) are decoded (skipping id(0) and note(3)).
 			if s.Table.Name == "orders" && !slices.Equal(s.ProjectedCols, []uint16{2, 4}) {
 				t.Fatalf("orders IndexScan ProjectedCols = %v, want [2 4]", s.ProjectedCols)
 			}
@@ -418,7 +418,7 @@ func TestPlanJoin_PhysicalSelectionAndOrdering(t *testing.T) {
 		t.Fatalf("expected PhysicalNestedLoopJoin, got:\n%s", pNLJ.Explain())
 	}
 
-	// 4. 3-way inner join reorders filtered orgs (id == 1) ahead of unbounded logs/users!
+	// 4. 3-way inner join reorders filtered orgs (id == 1) ahead of unbounded logs/users.
 	q3 := `from logs | join users (logs.user_id == users.id) | join orgs (users.org_id == orgs.id) | filter orgs.id == 1 | select { logs.tag, orgs.title }`
 	p3, err := plan.OptimizeQuery(compilePipeline(t, cat, q3), plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}})
 	if err != nil {
@@ -450,7 +450,7 @@ func TestPlanJoin_CoalesceNullRejectionAndEmptyFullJoin(t *testing.T) {
 			t.Fatalf("%q: MUST stay side=left, got:\n%s", qLeft, pLeft.Explain())
 		}
 
-		// Same predicate in join On with filter logs.user_id == null MUST NOT rewrite to side=anti!
+		// Same predicate in join On with filter logs.user_id == null MUST NOT rewrite to side=anti.
 		qNotAnti := `from users | join side:left logs (` + pred + `) | filter logs.user_id == null`
 		pNotAnti, err := plan.OptimizeQuery(
 			compilePipeline(t, cat, qNotAnti),

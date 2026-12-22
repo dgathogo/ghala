@@ -585,8 +585,8 @@ func TestExecAggregate_SumOverflowAndMinMaxMultiBatchTypes(t *testing.T) {
 		t.Fatalf("sum overflow err = %v, want ErrOverflow", err)
 	}
 
-	// 2. Multi-batch (>1024 rows) min/max across text, blob, date, time, timestamp, uuid, enum, bool
-	// ensuring stored bytes are safely cloned across chunk resets!
+	// 2. Multi-batch (>1024 rows) min/max across text, blob, date, time, timestamp, uuid, enum, bool;
+	// stored bytes must be cloned across chunk resets.
 	ctx := t.Context()
 	p := openTestPager(t, 64*4096)
 	var tblRoot page.ID
@@ -641,7 +641,7 @@ func TestExecAggregate_SumOverflowAndMinMaxMultiBatchTypes(t *testing.T) {
 		tbl := btree.Table{Root: tblRoot}
 		for i := 1; i <= totalRows; i++ {
 			// Make row 10 have the global min text/blob and row 500 have global max text/blob
-			// so subsequent chunk 2 (rows 1025..1500) overwrites chunk arena!
+			// so subsequent chunk 2 (rows 1025..1500) overwrites chunk arena.
 			txt := fmt.Sprintf("m-%04d", i)
 			blob := []byte{0x50, byte(i >> 8), byte(i)}
 			switch i {
@@ -733,7 +733,7 @@ func TestExecAggregate_SumOverflowAndMinMaxMultiBatchTypes(t *testing.T) {
 }
 
 func TestExecAggregate_NullAndFloatGroupingAndHasSel(t *testing.T) {
-	// NULLs group together into 1 group; -0.0 and +0.0 group together; NaN groups with NaN!
+	// NULLs group together into 1 group; -0.0 and +0.0 group together; NaN groups with NaN.
 	// Also verify HasSel filtering before both SimpleAggregate and HashAggregate.
 	pGroup := &ir.Pipeline{
 		Relation: &ir.Relation{
@@ -760,7 +760,7 @@ func TestExecAggregate_NullAndFloatGroupingAndHasSel(t *testing.T) {
 				{
 					&ir.Literal{Value: 1.0, Type: ir.TypeFloat},
 					&ir.Literal{Value: int64(100), Type: ir.TypeInt},
-				}, // filtered out by HasSel!
+				}, // filtered out by HasSel.
 			},
 		},
 		Columns: []ir.Column{
@@ -816,7 +816,7 @@ func TestExecAggregate_TOASTSkippingEndToEndAndCompositePostExpr(t *testing.T) {
 	db := buildExecTestDB(t, 64*4096, 200, true)
 	rtx := openReadTx(t, db.pager)
 
-	// 1. `count this` over 200 users with 18KB TOAST `bio`: reads minimal pages (skips all TOAST!).
+	// 1. `count this` over 200 users with 18KB TOAST `bio`: reads minimal pages (skips all TOAST).
 	pCount, err := prql.CompileQuery(`from users | aggregate { n = count this }`, db.cat)
 	if err != nil {
 		t.Fatal(err)
@@ -826,7 +826,7 @@ func TestExecAggregate_TOASTSkippingEndToEndAndCompositePostExpr(t *testing.T) {
 		t.Fatalf("count this = %v, want 200", rowsCount)
 	}
 
-	// Verify Stats.PagesRead on TableScan didn't touch 200*3=600 TOAST pages!
+	// Verify Stats.PagesRead on TableScan didn't touch 200*3=600 TOAST pages.
 	physCount, _ := plan.OptimizeQuery(pCount, plan.OptimizeOptions{Catalog: db.cat, Folder: execPlanFolder{}})
 	cpCount, _ := exec.Build(physCount)
 	opCount, _ := cpCount.NewExecution(&exec.ExecContext{PageReader: rtx, Catalog: db.cat})
@@ -837,7 +837,7 @@ func TestExecAggregate_TOASTSkippingEndToEndAndCompositePostExpr(t *testing.T) {
 		t.Fatalf("count this TableScan PagesRead = %d, expected <= 20 (must skip 18KB TOAST pages)", scanPages)
 	}
 
-	// 2. Grouped composite post-agg expression + HAVING pushdown + TOAST skipping!
+	// 2. Grouped composite post-agg expression + HAVING pushdown + TOAST skipping.
 	qGroup := `from users | group { org_id } (aggregate { ratio = (sum id) / count, n = count } | filter (org_id <= 3 && n > 0)) | sort org_id`
 	pGroup, err := prql.CompileQuery(qGroup, db.cat)
 	if err != nil {
@@ -861,7 +861,7 @@ func TestExecAggregate_WorkMemLimitRebindAndRace(t *testing.T) {
 	db := buildExecTestDB(t, 64*4096, 120, false)
 	rtx := openReadTx(t, db.pager)
 
-	// 1. Tight WorkMem in HashAggregate -> ErrMemoryLimitExceeded, and mem.Used() == 0 after Close!
+	// 1. Tight WorkMem in HashAggregate -> ErrMemoryLimitExceeded, and mem.Used() == 0 after Close.
 	qGroup := `from users | group { id } (aggregate { mx = max email, cd = count_distinct org_id })`
 	pGroup, err := prql.CompileQuery(qGroup, db.cat)
 	if err != nil {
@@ -895,7 +895,7 @@ func TestExecAggregate_WorkMemLimitRebindAndRace(t *testing.T) {
 		t.Fatalf("tightMem.Used() after error+Close = %d, want 0", tightMem.Used())
 	}
 
-	// 2. Tight WorkMem in SimpleAggregate (`count_distinct`) -> ErrMemoryLimitExceeded + mem.Used() == 0!
+	// 2. Tight WorkMem in SimpleAggregate (`count_distinct`) -> ErrMemoryLimitExceeded + mem.Used() == 0.
 	pSimpleDist, err := prql.CompileQuery(`from users | aggregate { cd = count_distinct email }`, db.cat)
 	if err != nil {
 		t.Fatal(err)
@@ -917,7 +917,7 @@ func TestExecAggregate_WorkMemLimitRebindAndRace(t *testing.T) {
 		t.Fatalf("tightSDMem.Used() after error+Close = %d, want 0", tightSDMem.Used())
 	}
 
-	// 3. Rebind with parameterized HAVING filter and verify mem.Used() == 0 after Close/Rebind!
+	// 3. Rebind with parameterized HAVING filter and verify mem.Used() == 0 after Close/Rebind.
 	qParam := `from users | group { org_id } (aggregate { n = count } | filter org_id == $1)`
 	pParam, err := prql.CompileQuery(qParam, db.cat)
 	if err != nil {
@@ -957,7 +957,7 @@ func TestExecAggregate_WorkMemLimitRebindAndRace(t *testing.T) {
 		t.Fatalf("rebindMem.Used() after Close = %d, want 0", rebindMem.Used())
 	}
 
-	// 4. Concurrent -race execution reusing a single *CompiledPlan across 4 goroutines!
+	// 4. Concurrent -race execution reusing a single *CompiledPlan across 4 goroutines.
 	qRace := `from users | group { org_id } (aggregate { n = count, s = sum id, cd = count_distinct email }) | sort org_id`
 	pRace, err := prql.CompileQuery(qRace, db.cat)
 	if err != nil {
@@ -1065,7 +1065,7 @@ func TestExecAggregate_MultiBatchHashCloseNestedCountAndMixedCountDistinct(t *te
 		t.Fatalf("Explain missing HashAggregate: %s", exp)
 	}
 
-	// 2. Nested aggregation: group by org_id (5 groups), then scalar count (0-column output from inner HashAggregate!).
+	// 2. Nested aggregation: group by org_id (5 groups), then scalar count (0-column output from inner HashAggregate).
 	pNested, err := prql.CompileQuery(
 		`from users | group { org_id } (aggregate { n = count }) | aggregate { num_orgs = count this }`,
 		db.cat,

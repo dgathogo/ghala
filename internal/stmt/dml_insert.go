@@ -13,10 +13,6 @@ import (
 	"ghala.dev/internal/record"
 )
 
-// ---------------------------------------------------------------------------
-// INSERT & ON CONFLICT
-// ---------------------------------------------------------------------------
-
 type insertTargetMapping struct {
 	colIdx    int
 	fieldPath []string

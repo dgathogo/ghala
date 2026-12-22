@@ -100,7 +100,7 @@ func TestPlanWindow_PartitionKeyPushdownAndShortCircuit(t *testing.T) {
 		t.Fatalf("expected org_id KeyBound, got %+v", idxScan.KeyBounds)
 	}
 
-	// Short-circuit safety: (1 / (org_id - 5)) > 0 after rn > 1 MUST NOT push below Window!
+	// Short-circuit safety: (1 / (org_id - 5)) > 0 after rn > 1 MUST NOT push below Window.
 	qSC := `from users | group { org_id } (derive { rn = row_number } | filter (org_id == 5 && rn > 1 && (1 / (org_id - 5)) > 0))`
 	physSC, err := plan.OptimizeQuery(
 		compilePipeline(t, cat, qSC),
@@ -125,7 +125,7 @@ func TestPlanWindow_PartitionKeyPushdownAndShortCircuit(t *testing.T) {
 	}
 
 	// Composite post-window expression: `diff = age - lag age` emits Window + Select.
-	// Partition key filter `org_id == 2` pushes through BOTH Select and Window!
+	// Partition key filter `org_id == 2` pushes through BOTH Select and Window.
 	qComp := `from users | group { org_id } (sort { id } | derive { diff = age - (lag age) } | filter (org_id == 2 && diff > 0))`
 	physComp, err := plan.OptimizeQuery(
 		compilePipeline(t, cat, qComp),
@@ -349,7 +349,7 @@ func TestPlanSetOp_PruningInvariant(t *testing.T) {
 		}
 	}
 
-	// Remove and Intersect MUST NEVER drop equality-determining columns even when upstream Select projects subset!
+	// Remove and Intersect MUST NEVER drop equality-determining columns even when upstream Select projects subset.
 	for _, opName := range []string{"remove", "intersect"} {
 		q := `from users | select { id, age, bio } | ` + opName + ` (from users | select { id, age, bio }) | select { id }`
 		phys, err := plan.OptimizeQuery(
@@ -464,7 +464,7 @@ func TestPlanSetOp_FilterPushdown(t *testing.T) {
 		}
 	}
 
-	// append by:name filter on right-only column collapses Left to Empty -> eliminates Append!
+	// append by:name filter on right-only column collapses Left to Empty -> eliminates Append.
 	qBN := `from users | select { id } | append by:name (from users | select { id, bio }) | filter bio == "alice"`
 	physBN, err := plan.OptimizeQuery(
 		compilePipeline(t, cat, qBN),

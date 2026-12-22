@@ -188,7 +188,7 @@ func buildExecTestDB(t *testing.T, cacheSizeBytes int64, numUsers int, toastBody
 			bioText := fmt.Sprintf("bio-%04d", i)
 			avatarBytes := []byte(fmt.Sprintf("av-%04d", i))
 			if toastBody {
-				// > 16 KiB each -> forces multi-page KindOverflow TOAST chains!
+				// > 16 KiB each -> forces multi-page KindOverflow TOAST chains.
 				bioText = fmt.Sprintf("bio-%04d-", i) + strings.Repeat("x", 18000)
 				avatarBytes = []byte(fmt.Sprintf("av-%04d-", i) + strings.Repeat("y", 18000))
 			}
@@ -496,7 +496,7 @@ func TestExec_TableScanAndTOASTSkipping(t *testing.T) {
 		}
 	}
 
-	// Parameterized PK bound + NULL + float narrowing + Rebind!
+	// Parameterized PK bound + NULL + float narrowing + Rebind.
 	cpParam, _ := compileAndBuild(t, db.cat, `from users | filter id == $1 | select { id }`)
 	if err := db.pager.View(t.Context(), func(rtx *pager.ReadTx) error {
 		mem := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
@@ -544,13 +544,13 @@ func TestExec_TableScanAndTOASTSkipping(t *testing.T) {
 
 	// 2. TOAST-skipping column pruning test:
 	// Build fresh DB with 10 rows where BOTH bio (col 1) and avatar (col 3) are 18 KiB TOAST chains (~3 pages each).
-	// Fresh pager cold-cache read: projecting { id, age } must read ZERO overflow pages!
+	// Fresh pager cold-cache read: projecting { id, age } must read ZERO overflow pages.
 	toastDB := buildExecTestDB(t, 4*1024*1024, 10, true)
-	// Re-open or count via a second ReadTx / operator PagesRead!
-	// Measure operator PagesRead when pruning TOAST columns vs projecting bio!
+	// Re-open or count via a second ReadTx / operator PagesRead.
+	// Measure operator PagesRead when pruning TOAST columns vs projecting bio.
 	_, opPruned, _ := runQuery(t, toastDB, `from users | select { id, age }`, nil)
 	_, opWithBio, _ := runQuery(t, toastDB, `from users | select { id, bio }`, nil)
-	// 10 rows * 18 KB bio = ~3 overflow pages per row = ~30 extra overflow pages read when bio is projected!
+	// 10 rows * 18 KB bio = ~3 overflow pages per row = ~30 extra overflow pages read when bio is projected.
 	if opWithBio.Stats().PagesRead <= opPruned.Stats().PagesRead+15 {
 		t.Fatalf(
 			"expected TOAST column pruning to skip overflow pages: prunedPages=%d, withBioPages=%d",
@@ -566,13 +566,13 @@ func TestExec_TableScanAndTOASTSkipping(t *testing.T) {
 }
 
 func TestExec_IndexScanAnd16FramePool(t *testing.T) {
-	// 16-frame buffer pool (16 * 8192 = 128 KiB) with 400 rows + TOASTed blobs!
+	// 16-frame buffer pool (16 * 8192 = 128 KiB) with 400 rows + TOASTed blobs.
 	// Forces multi-level B+Tree for both index and table AND verifies ZERO pin deadlock / ErrBufferPoolExhausted.
 	const numRows = 400
 	db := buildExecTestDB(t, int64(pager.MinCacheFrames)*page.PageSize, numRows, true)
 
 	// Composite prefix + range scan on idx_users_org_age (org_id=3, age in [25..40])
-	// with bio != "" residual predicate (reads TOASTed bio on matched rows!).
+	// with bio != "" residual predicate (reads TOASTed bio on matched rows).
 	qComp := `from users | filter (org_id == 3 && age >= 25 && age <= 40 && bio != "") | sort age | select { id, org_id, age }`
 	rows, _, phys := runQuery(t, db, qComp, nil)
 	if !strings.Contains(phys.Explain(), "IndexScan") {
@@ -843,7 +843,7 @@ func TestExec_SortAndTopNWorkMem(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 3. TopN: Sort + Take bounded heap vs full Sort peak memory!
+	// 3. TopN: Sort + Take bounded heap vs full Sort peak memory.
 	cpFullSort, _ := compileAndBuild(t, db.cat, `from users | sort {-age, id} | select { id, age, bio, email }`)
 	cpTopN, physTopN := compileAndBuild(
 		t,
@@ -900,7 +900,7 @@ func TestExec_SortAndTopNWorkMem(t *testing.T) {
 func TestExec_ConcurrencyEarlyCloseExplainStats(t *testing.T) {
 	db := buildExecTestDB(t, 4*1024*1024, 100, false)
 
-	// One immutable *CompiledPlan shared across 8 concurrent goroutines under -race!
+	// One immutable *CompiledPlan shared across 8 concurrent goroutines under -race.
 	cp, _ := compileAndBuild(
 		t,
 		db.cat,
@@ -1016,7 +1016,7 @@ func TestExec_EdgeCasesAndMultiBatch(t *testing.T) {
 	const numRows = 320
 	db16 := buildExecTestDB(t, int64(pager.MinCacheFrames)*page.PageSize, numRows, true)
 
-	// 240 rows have non-null score (i%4 != 0). Forward & reverse over 4 batches of 64!
+	// 240 rows have non-null score (i%4 != 0). Forward & reverse over 4 batches of 64.
 	fwdScore, _, _ := runQuery(t, db16, `from users | filter score > 0.0 | sort score | select { id, score }`, nil)
 	if len(fwdScore) != 240 {
 		t.Fatalf("multi-batch forward IndexScan = %d rows, want 240", len(fwdScore))
@@ -1241,7 +1241,7 @@ func TestExec_LongIndexBoundsAndDynamicRebind(t *testing.T) {
 				return fmt.Errorf("email > longA got %d rows, want 25", len(got))
 			}
 
-			// email > "user0010@example.com..."(2000B) -> only user0011..user0025 (15 rows!).
+			// email > "user0010@example.com..."(2000B) -> only user0011..user0025 (15 rows).
 			if err := opGt.Rebind(eval.Params{record.TextValue(longMid)}); err != nil {
 				return err
 			}
@@ -1261,7 +1261,7 @@ func TestExec_LongIndexBoundsAndDynamicRebind(t *testing.T) {
 				return fmt.Errorf("email < longZ got %d rows, want 25", len(got))
 			}
 
-			// email < "user0010@example.com..."(2000B) -> user0001..user0010 (10 rows!).
+			// email < "user0010@example.com..."(2000B) -> user0001..user0010 (10 rows).
 			if err := opLt.Rebind(eval.Params{record.TextValue(longMid)}); err != nil {
 				return err
 			}
@@ -1688,7 +1688,7 @@ func TestExec_CrossBatchTypesAndEscapedBlobIndex(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// 950 zero bytes + 0x05 -> > 1900 escaped bytes; truncates to 948 zero bytes so row 2 must be filtered out!
+		// 950 zero bytes + 0x05 -> > 1900 escaped bytes; truncates to 948 zero bytes so row 2 must be filtered out.
 		longZeroBlob := append(make([]byte, 950), 0x05)
 		pFwd := &ir.Pipeline{
 			Source: "blobs",
@@ -2436,11 +2436,11 @@ func TestExprAndCompositeIndexExecution(t *testing.T) {
 
 func TestIndexUnionExecutionAndSafety(t *testing.T) {
 	ctx := t.Context()
-	// Minimum 16-frame Clock Pool (16 * 8 KiB = 128 KiB) + >64 rows + TOAST columns!
+	// Minimum 16-frame Clock Pool (16 * 8 KiB = 128 KiB) + >64 rows + TOAST columns.
 	db := buildExecTestDB(t, int64(pager.MinCacheFrames)*page.PageSize, 120, true)
 
 	// 1. Overlapping OR branches across PK + secondary index under 16-frame pool:
-	//    id <= 20 matches 1..20; org_id == 1 matches 5,10,15,20,25..120 (overlap at 5,10,15,20!).
+	//    id <= 20 matches 1..20; org_id == 1 matches 5,10,15,20,25..120 (overlap at 5,10,15,20).
 	rows, stats, phys := runQuery(
 		t,
 		db,

@@ -15,10 +15,6 @@ import (
 	"ghala.dev/internal/valcmp"
 )
 
-// ---------------------------------------------------------------------------
-// Shared SortKey helper for Sort and TopN
-// ---------------------------------------------------------------------------
-
 type compiledSortKey struct {
 	eval         *eval.ExprEvaluator
 	desc         bool
@@ -119,10 +115,6 @@ func closeSortKeyVectors(vecs []*eval.Vector) {
 		}
 	}
 }
-
-// ---------------------------------------------------------------------------
-// Sort Operator (WorkMem-bounded)
-// ---------------------------------------------------------------------------
 
 type compiledSort struct {
 	input      compiledNode
@@ -617,10 +609,6 @@ func (o *sortOp) Rebind(params eval.Params) error {
 	o.childClosed = false
 	return o.child.Rebind(params)
 }
-
-// ---------------------------------------------------------------------------
-// TopN Operator (WorkMem-bounded O(N log K) max-heap)
-// ---------------------------------------------------------------------------
 
 type compiledTopN struct {
 	input      compiledNode

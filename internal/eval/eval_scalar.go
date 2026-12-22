@@ -15,10 +15,6 @@ import (
 	"ghala.dev/internal/valcmp"
 )
 
-// ---------------------------------------------------------------------------
-// Scalar evaluation
-// ---------------------------------------------------------------------------
-
 func evalScalarCompiled(node *evalNode, ectx *EvalContext, rc *regexCache) (record.Value, error) {
 	if node.hasConst {
 		return node.constVal.Clone(), nil

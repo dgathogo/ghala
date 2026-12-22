@@ -146,7 +146,7 @@ func TestExec_CountStarFastPath(t *testing.T) {
 		}
 	}
 
-	// 2. Indexed table with TOASTed bio (16-frame pool): picks fixed-width idx_items_z_score, reads 0 primary table pages, low allocs!
+	// 2. Indexed table with TOASTed bio (16-frame pool): picks fixed-width idx_items_z_score, reads 0 primary table pages, low allocs.
 	const n = 500
 	dbIdx, tblRoot := buildCountStarTestDB(t, int64(pager.MinCacheFrames)*page.PageSize, n, true)
 	rtx, err := dbIdx.pager.BeginRead()
@@ -183,7 +183,7 @@ func TestExec_CountStarFastPath(t *testing.T) {
 		t.Fatalf("pin leak: %d", rtx.PinnedCount())
 	}
 
-	// Empty PostExprs / empty OutputCols direct PhysicalSimpleAggregate must not panic!
+	// Empty PostExprs / empty OutputCols direct PhysicalSimpleAggregate must not panic.
 	tbDef, _ := dbIdx.cat.Table("items")
 	physEmptyPost := &plan.PhysicalPlan{
 		Root: &plan.PhysicalSimpleAggregate{
@@ -238,7 +238,7 @@ func TestExec_CountStarFastPath(t *testing.T) {
 	}
 	_ = opPost.Close()
 
-	// 5. Guards: count(nullable_col), filtered, limited, mixed aggs, grouped MUST return exact answers (NOT leaf count!).
+	// 5. Guards: count(nullable_col), filtered, limited, mixed aggs, grouped MUST return exact answers (NOT leaf count).
 	guardCases := []struct {
 		query string
 		want  int64

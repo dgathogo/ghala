@@ -195,10 +195,6 @@ func reconcileSetOpOutChunk(
 	return nil
 }
 
-// ---------------------------------------------------------------------------
-// Streaming Append Operator (O(batch) memory, positional & by:name)
-// ---------------------------------------------------------------------------
-
 type appendPhase uint8
 
 const (
@@ -398,10 +394,6 @@ func (o *appendOp) Rebind(params eval.Params) error {
 	}
 	return firstErr
 }
-
-// ---------------------------------------------------------------------------
-// WorkMem-Bounded Multiset Remove (EXCEPT ALL) & Intersect (INTERSECT ALL)
-// ---------------------------------------------------------------------------
 
 type setOpEntry struct {
 	vals     []record.Value

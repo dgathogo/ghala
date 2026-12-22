@@ -149,7 +149,7 @@ func TestExec_ScanLimitHintAndTruncCheck(t *testing.T) {
 
 	tdb := &testDB{pager: p, cat: cat}
 
-	// 1. TableScan take 10 reads and allocates only 10 rows (not 1024!).
+	// 1. TableScan take 10 reads and allocates only 10 rows (not 1024).
 	rows1, op1, _ := runQuery(t, tdb, `from docs | select { id, v } | take 10`, nil)
 	if len(rows1) != 10 {
 		t.Fatalf("take 10 len = %d, want 10", len(rows1))
@@ -178,7 +178,7 @@ func TestExec_ScanLimitHintAndTruncCheck(t *testing.T) {
 		t.Fatalf("TableScan take 5..14 Stats = (%+v, %v), want RowsOut=14", st, ok)
 	}
 
-	// 3. IndexScan take 10 reads only 10 rows (not 64!).
+	// 3. IndexScan take 10 reads only 10 rows (not 64).
 	rows3, op3, _ := runQuery(t, tdb, `from docs | filter v >= 100 | take 10 | select { id, v }`, nil)
 	if len(rows3) != 10 || rows3[0][0].Int64() != 100 || rows3[9][0].Int64() != 109 {
 		t.Fatalf("IndexScan take 10 rows = %v", rows3)
@@ -187,7 +187,7 @@ func TestExec_ScanLimitHintAndTruncCheck(t *testing.T) {
 		t.Fatalf("IndexScan take 10 Stats = (%+v, %v), want RowsOut=10", st, ok)
 	}
 
-	// 4. Residual Filter above TableScan gets BatchSizeHint and adaptive doubling reaches late matches!
+	// 4. Residual Filter above TableScan gets BatchSizeHint and adaptive doubling reaches late matches.
 	rows4, op4, _ := runQuery(t, tdb, `from docs | filter (id % 2) == 0 | sort { id } | take 10 | select { id }`, nil)
 	if len(rows4) != 10 || rows4[0][0].Int64() != 2 || rows4[9][0].Int64() != 20 {
 		t.Fatalf("filtered take 10 rows = %v", rows4)
@@ -212,7 +212,7 @@ func TestExec_ScanLimitHintAndTruncCheck(t *testing.T) {
 	}
 
 	// 5. Index truncation check (both IndexOnlyScan and IndexScan):
-	// 15 prefix-colliding non-matching entries MUST NOT exhaust LimitHint=5!
+	// 15 prefix-colliding non-matching entries MUST NOT exhaust LimitHint=5.
 	for _, qTrunc := range []string{
 		`from docs | filter body > $1 | take 5 | select { id }`,
 		`from docs | filter body > $1 | take 5 | select { id, v }`,

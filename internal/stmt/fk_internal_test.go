@@ -182,7 +182,7 @@ func TestOnDeleteSetNullTargetNotNullColumnRollback(t *testing.T) {
 			t.Fatalf("expected ErrNotNullViolation + ErrForeignKeyViolation, got %v", delErr)
 		}
 
-		// Verify parent row 1 and child row 10 were rolled back intact!
+		// Verify parent row 1 and child row 10 were rolled back intact.
 		if _, found, err := parentBT.GetInto(ctx, rw, 1, nil); err != nil || !found {
 			t.Fatalf("parent row 1 should remain after savepoint rollback (found=%v, err=%v)", found, err)
 		}

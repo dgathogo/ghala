@@ -995,10 +995,6 @@ func freeReplacedToastPointers(
 	return nil
 }
 
-// ---------------------------------------------------------------------------
-// Materialized WorkMem-bounded Returning Operator
-// ---------------------------------------------------------------------------
-
 type returningDynState struct {
 	dynamic  bool
 	children []returningDynState

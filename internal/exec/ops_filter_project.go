@@ -13,10 +13,6 @@ import (
 	"ghala.dev/internal/record"
 )
 
-// ---------------------------------------------------------------------------
-// Filter Operator (zero-copy selection vector)
-// ---------------------------------------------------------------------------
-
 type compiledFilter struct {
 	input      compiledNode
 	predEval   *eval.ExprEvaluator
@@ -152,10 +148,6 @@ func (o *filterOp) Rebind(params eval.Params) error {
 	o.params = slices.Clone(params)
 	return o.child.Rebind(params)
 }
-
-// ---------------------------------------------------------------------------
-// Project Operator
-// ---------------------------------------------------------------------------
 
 type compiledProject struct {
 	input           compiledNode
@@ -395,10 +387,6 @@ func (o *projectOp) Rebind(params eval.Params) error {
 	o.params = slices.Clone(params)
 	return o.child.Rebind(params)
 }
-
-// ---------------------------------------------------------------------------
-// Limit Operator
-// ---------------------------------------------------------------------------
 
 type compiledLimit struct {
 	input      compiledNode

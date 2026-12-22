@@ -168,7 +168,7 @@ func assertExprEvalParity(
 }
 
 func TestVectorizedKernels_ParityAndEdgeCases(t *testing.T) {
-	// Guarded direct reference ensuring valcmp.CompareFloat64 exists and preserves NaN == NaN > +Inf.
+	// Verify valcmp.CompareFloat64 preserves NaN == NaN > +Inf.
 	if valcmp.CompareFloat64(math.NaN(), math.NaN()) != 0 ||
 		valcmp.CompareFloat64(math.NaN(), math.Inf(1)) <= 0 ||
 		valcmp.CompareFloat64(math.Copysign(0, -1), 0.0) != 0 {
