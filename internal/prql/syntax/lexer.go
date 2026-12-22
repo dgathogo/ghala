@@ -40,12 +40,19 @@ var (
 	ErrIdentTooLong = errors.New("identifier exceeds maximum length of 128 bytes")
 	// ErrEmptyIdent is returned when a backtick-quoted identifier is empty (``).
 	ErrEmptyIdent = errors.New("empty quoted identifier")
-	// ErrInvalidBlob is returned when a hex blob literal x"..." / x'...' contains
+	// ErrInvalidBlob is returned when a hex blob literal x"..." contains
 	// non-hex characters or an odd number of hex digits.
 	ErrInvalidBlob = errors.New("invalid hex blob literal")
-	// ErrUnsupportedSyntax is returned when unsupported lexical syntax (such as s"...")
-	// is encountered.
-	ErrUnsupportedSyntax = errors.New("s-string SQL literals are not supported")
+	// ErrUnsupportedSyntax is returned when unsupported lexical syntax
+	// (such as s"..." SQL literals or single-quoted strings) is encountered.
+	ErrUnsupportedSyntax = errors.New("unsupported syntax")
+	// ErrSStringUnsupported is returned when an s-string SQL literal (s"...") is encountered.
+	ErrSStringUnsupported = fmt.Errorf("%w: s-string SQL literals are not supported", ErrUnsupportedSyntax)
+	// ErrSingleQuotedString is returned when a single-quoted string or blob literal is encountered.
+	ErrSingleQuotedString = fmt.Errorf(
+		"%w: single-quoted strings are not supported; use double quotes \"...\"",
+		ErrUnsupportedSyntax,
+	)
 )
 
 // maxSourceSize is the default source cap enforced by NewLexer and TokenizeAll.
@@ -444,7 +451,11 @@ func (l *Lexer) nextToken() (token.Token, error) {
 		}
 		return token.Token{Type: token.TokenQuotedIdent, Literal: ident, Pos: startPos}, nil
 
-	case '\'', '"':
+	case '\'':
+		l.readRune()
+		return token.Token{Type: token.TokenIllegal, Literal: "", Pos: startPos}, ErrSingleQuotedString
+
+	case '"':
 		strLit, err := l.readString(l.ch, false)
 		if err != nil {
 			return token.Token{Type: token.TokenIllegal, Literal: "", Pos: startPos}, err
@@ -453,8 +464,8 @@ func (l *Lexer) nextToken() (token.Token, error) {
 	}
 
 	// Prefixed literals: r"…" (raw), f"…" (interpolated), x"…" (hex blob).
-	// s"…" is rejected as unsupported syntax. The prefix must be
-	// immediately followed by a quote, so `f "x"` is still a call to `f`.
+	// s"…" and single-quoted forms are rejected as unsupported syntax. The prefix
+	// must be immediately followed by a quote, so `f "x"` is still a call to `f`.
 	if (l.ch == 'r' || l.ch == 'f' || l.ch == 'x' || l.ch == 's') &&
 		(l.peekRune() == '\'' || l.peekRune() == '"') {
 		prefix := l.ch
@@ -464,7 +475,14 @@ func (l *Lexer) nextToken() (token.Token, error) {
 				Type:    token.TokenIllegal,
 				Literal: "s",
 				Pos:     startPos,
-			}, ErrUnsupportedSyntax
+			}, ErrSStringUnsupported
+		}
+		if l.ch == '\'' {
+			return token.Token{
+				Type:    token.TokenIllegal,
+				Literal: "",
+				Pos:     startPos,
+			}, ErrSingleQuotedString
 		}
 		if prefix == 'x' {
 			body, err := l.readBlob(l.ch)
@@ -567,9 +585,9 @@ func (l *Lexer) lineContinues() bool {
 	return false
 }
 
-// readString scans a string literal delimited by an odd run of quote
-// characters (PRQL allows `'…'`, `"…"`, `”'…”'`, `"""…"""`, and longer odd
-// runs). When raw is true, escape sequences are left untouched (r-strings).
+// readString scans a string literal delimited by an odd run of double-quote
+// characters (`"…"`, `"""…"""`, and longer odd runs). When raw is true, escape
+// sequences are left untouched (r-strings).
 //
 // An even run of quotes is treated as a sequence of single-quote strings, so
 // `""` is the empty string rather than an invalid delimiter.
@@ -623,7 +641,7 @@ func (l *Lexer) readString(quote rune, raw bool) (string, error) {
 	}
 }
 
-// readBlob scans a hex byte-string literal x"..." or x'...' containing zero or
+// readBlob scans a hex byte-string literal x"..." containing zero or
 // more pairs of hexadecimal digits [0-9A-Fa-f].
 func (l *Lexer) readBlob(quote rune) (string, error) {
 	l.readRune() // consume opening quote
@@ -842,7 +860,9 @@ func (l *Lexer) readFString(quote rune) (string, error) {
 			}
 			out.WriteByte('`')
 			l.readRune()
-		case '\'', '"':
+		case '\'':
+			return "", ErrSingleQuotedString
+		case '"':
 			raw := IsRawStringPrefix(l.input, l.pos)
 			isFStr := IsFStringPrefix(l.input, l.pos)
 			if err := l.copyNestedStringVerbatim(&out, l.ch, raw, isFStr, 1); err != nil {
@@ -889,7 +909,9 @@ func (l *Lexer) readFString(quote rune) (string, error) {
 				}
 				out.WriteByte('`')
 				l.readRune()
-			case `"`, `'`:
+			case "'":
+				return "", ErrSingleQuotedString
+			case `"`:
 				isFStr := IsFStringPrefix(l.input, escStart)
 				isRaw := IsRawStringPrefix(l.input, escStart)
 				if err := l.scanOuterEscapedNested(
@@ -1157,7 +1179,9 @@ func (l *Lexer) copyOuterEscapedNestedVerbatim(
 				return err
 			}
 			innerEsc = false
-		case '\'', '"':
+		case '\'':
+			return ErrSingleQuotedString
+		case '"':
 			if !innerEsc {
 				nestedF := IsFStringPrefix(l.input, l.pos)
 				nestedRaw := IsRawStringPrefix(l.input, l.pos)
@@ -1204,7 +1228,9 @@ func (l *Lexer) copyOuterEscapedNestedVerbatim(
 					}
 					innerEsc = false
 					continue
-				case `"`, `'`:
+				case "'":
+					return ErrSingleQuotedString
+				case `"`:
 					nestedF := IsFStringPrefix(l.input, escStart)
 					nestedRaw := IsRawStringPrefix(l.input, escStart)
 					if err := l.copyOuterEscapedNestedVerbatim(
@@ -1215,7 +1241,7 @@ func (l *Lexer) copyOuterEscapedNestedVerbatim(
 					innerEsc = false
 					continue
 				}
-			} else if dec == `"` || dec == "'" {
+			} else if dec == `"` {
 				if err := l.copyOuterEscapedNestedVerbatim(
 					out, rune(dec[0]), false, false, true, nestDepth+1,
 				); err != nil {
@@ -1223,6 +1249,8 @@ func (l *Lexer) copyOuterEscapedNestedVerbatim(
 				}
 				innerEsc = false
 				continue
+			} else if dec == "'" {
+				return ErrSingleQuotedString
 			}
 			innerEsc = !innerEsc && dec == `\`
 		default:
@@ -1321,7 +1349,9 @@ func (l *Lexer) copyNestedStringVerbatim(
 			if err := l.copyNestedBacktickVerbatim(out); err != nil {
 				return err
 			}
-		case '\'', '"':
+		case '\'':
+			return ErrSingleQuotedString
+		case '"':
 			nestedRaw := IsRawStringPrefix(l.input, l.pos)
 			nestedF := IsFStringPrefix(l.input, l.pos)
 			if err := l.copyNestedStringVerbatim(out, l.ch, nestedRaw, nestedF, nestDepth+1); err != nil {
@@ -1348,7 +1378,9 @@ func (l *Lexer) copyNestedStringVerbatim(
 				if err := l.copyOuterEscapedBacktickVerbatim(out); err != nil {
 					return err
 				}
-			case `"`, `'`:
+			case "'":
+				return ErrSingleQuotedString
+			case `"`:
 				nestedF := IsFStringPrefix(l.input, escStart)
 				nestedRaw := IsRawStringPrefix(l.input, escStart)
 				if err := l.copyOuterEscapedNestedVerbatim(
@@ -1467,7 +1499,9 @@ func (l *Lexer) scanOuterEscapedNested(
 				return err
 			}
 			innerEsc = false
-		case '\'', '"':
+		case '\'':
+			return ErrSingleQuotedString
+		case '"':
 			if l.ch == outerQ {
 				run := l.countQuoteRun(outerQ)
 				if run >= outerDelim {
@@ -1527,7 +1561,9 @@ func (l *Lexer) scanOuterEscapedNested(
 					}
 					innerEsc = false
 					continue
-				case `"`, `'`:
+				case "'":
+					return ErrSingleQuotedString
+				case `"`:
 					nestedF := IsFStringPrefix(l.input, escStart)
 					nestedRaw := IsRawStringPrefix(l.input, escStart)
 					if err := l.scanOuterEscapedNested(
@@ -1538,7 +1574,7 @@ func (l *Lexer) scanOuterEscapedNested(
 					innerEsc = false
 					continue
 				}
-			} else if dec == `"` || dec == "'" {
+			} else if dec == `"` {
 				if err := l.scanOuterEscapedNested(
 					out, outerQ, outerDelim, rune(dec[0]), false, false, true, nestDepth+1,
 				); err != nil {
@@ -1546,6 +1582,8 @@ func (l *Lexer) scanOuterEscapedNested(
 				}
 				innerEsc = false
 				continue
+			} else if dec == "'" {
+				return ErrSingleQuotedString
 			}
 			innerEsc = !innerEsc && dec == `\`
 		default:

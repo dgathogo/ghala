@@ -333,7 +333,7 @@ type Literal struct {
 	Type  Type
 }
 
-// BlobLit is a decoded hex byte-string literal (`x"..."` or `x'...'`).
+// BlobLit is a decoded hex byte-string literal (`x"..."`).
 // Data holds the raw decoded bytes and Hex holds the canonical lowercase hex.
 type BlobLit struct {
 	Data []byte

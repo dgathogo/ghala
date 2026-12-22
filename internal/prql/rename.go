@@ -561,7 +561,7 @@ func skipOuterEscapedQuoteString(
 			}
 			i = next
 			innerEsc = false
-		case '\'', '"':
+		case '"':
 			if s[i] == outerQ {
 				run := 0
 				p := i
@@ -626,7 +626,7 @@ func skipOuterEscapedQuoteString(
 					i = next
 					innerEsc = false
 					continue
-				case `"`, `'`:
+				case `"`:
 					nestedF := syntax.IsFStringPrefix(s, escStart)
 					nestedRaw := syntax.IsRawStringPrefix(s, escStart)
 					next, ok := skipOuterEscapedQuoteString(
@@ -639,7 +639,7 @@ func skipOuterEscapedQuoteString(
 					innerEsc = false
 					continue
 				}
-			} else if dec == `"` || dec == "'" {
+			} else if dec == `"` {
 				next, ok := skipOuterEscapedQuoteString(
 					s, i, outerQ, outerDelim, dec[0], false, false, true, nestDepth+1,
 				)
@@ -685,7 +685,7 @@ func findRawInterpolationClose(raw string, start int, outerQuote byte, outerDeli
 				return 0, 0, false
 			}
 			i += end + 2
-		case '\'', '"':
+		case '"':
 			next, ok := syntax.SkipQuotedString(raw, i, raw[i], syntax.IsRawStringPrefix(raw, i))
 			if !ok {
 				return 0, 0, false
@@ -718,7 +718,7 @@ func findRawInterpolationClose(raw string, start int, outerQuote byte, outerDeli
 					return 0, 0, false
 				}
 				i += end + 1
-			case `"`, `'`:
+			case `"`:
 				nestedF := syntax.IsFStringPrefix(raw, escStart)
 				nestedRaw := syntax.IsRawStringPrefix(raw, escStart)
 				next, ok := skipOuterEscapedQuoteString(
@@ -769,7 +769,7 @@ func decodeFStringOuterInterpWithMap(inner string, outerQuote byte, outerDelim i
 			i += end + 2
 			continue
 		}
-		if c == '\'' || c == '"' {
+		if c == '"' {
 			next, ok := syntax.SkipQuotedString(inner, i, c, syntax.IsRawStringPrefix(inner, i))
 			if !ok {
 				appendSpan(i, len(inner))
@@ -818,7 +818,7 @@ func decodeFStringOuterInterpWithMap(inner string, outerQuote byte, outerDelim i
 					appendSpan(i, i+end+1)
 					i += end + 1
 				}
-			case `"`, `'`:
+			case `"`:
 				nestedF := syntax.IsFStringPrefix(inner, escStart)
 				nestedRaw := syntax.IsRawStringPrefix(inner, escStart)
 				var decodeBacktick func(pos int) int
@@ -987,7 +987,7 @@ func decodeFStringOuterInterpWithMap(inner string, outerQuote byte, outerDelim i
 							appendSpan(pos, pos+1)
 							pos = decodeBacktick(pos + 1)
 							innerEsc = false
-						case '\'', '"':
+						case '"':
 							if inner[pos] == outerQuote {
 								run := 0
 								p := pos
@@ -1052,14 +1052,14 @@ func decodeFStringOuterInterpWithMap(inner string, outerQuote byte, outerDelim i
 									pos = decodeBacktick(pos)
 									innerEsc = false
 									continue
-								case `"`, `'`:
+								case `"`:
 									nf := syntax.IsFStringPrefix(inner, subStart)
 									nr := syntax.IsRawStringPrefix(inner, subStart)
 									pos = decodeNested(pos, subDec, nf, nr, false, nd+1)
 									innerEsc = false
 									continue
 								}
-							} else if subDec == `"` || subDec == "'" {
+							} else if subDec == `"` {
 								pos = decodeNested(pos, subDec, false, false, true, nd+1)
 								innerEsc = false
 								continue
@@ -1091,7 +1091,7 @@ func findFStringLiteralEnd(text string, start int) (end int, quote byte, delim i
 		return 0, 0, 0, false
 	}
 	quote = text[start+1]
-	if quote != '\'' && quote != '"' {
+	if quote != '"' {
 		return 0, 0, 0, false
 	}
 	pos := start + 1

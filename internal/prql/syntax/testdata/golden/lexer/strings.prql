@@ -1,1 +1,1 @@
-"double" 'single' "escapes \n \t \\ \" end"
+"double" "single" "escapes \n \t \\ \" end"

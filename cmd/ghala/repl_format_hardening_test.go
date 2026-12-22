@@ -170,7 +170,7 @@ create table items { id = int primary_key, label = text, meta = Meta };
 insert items [{
   id = 1,
   label = "a\x1b[2J\nb\tc",
-  meta = { doc = '{"k":1}', uid = '550e8400-e29b-41d4-a716-446655440000' }
+  meta = { doc = "{\"k\":1}", uid = "550e8400-e29b-41d4-a716-446655440000" }
 }];`
 	if _, err := d.Exec(ctx, schema); err != nil {
 		t.Fatal(err)
@@ -223,5 +223,20 @@ insert items [{
 	}
 	if got := sanitizeTableCell("h\x1b[1m\u0085x"); got != `h\x1b[1m\x85x` {
 		t.Fatalf("sanitizeTableCell C1/ESC = %q", got)
+	}
+}
+
+func TestREPLLineScanner_SingleQuoteDoesNotHang(t *testing.T) {
+	for _, line := range []string{
+		`from t | filter name == 'abc';`,
+		`'unterminated;`,
+	} {
+		var sc replLineScanner
+		if !sc.feedLine(line) {
+			t.Fatalf("feedLine(%q) = false, want true (statement terminated)", line)
+		}
+		if sc.quote != 0 {
+			t.Fatalf("feedLine(%q) left quote=%q open", line, sc.quote)
+		}
 	}
 }

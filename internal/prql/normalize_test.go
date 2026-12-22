@@ -11,7 +11,7 @@ func TestNormalizeQuery_RedactionAndBounds(t *testing.T) {
 		src := `
 # lookup sensitive user record
 from users
-filter name == "alice_secret" && pin == '1234' && raw_tok == r"raw\nsecret" &&
+filter name == "alice_secret" && pin == "1234" && raw_tok == r"raw\nsecret" &&
   tag == f"prefix_{id}" && payload == x"deadbeef" && age >= 42 && score > 3.14 &&
   born == @2026-01-01 && active == true && deleted_at == null && ` + "`My Col`" + ` == $1
 select { id, name, $label }

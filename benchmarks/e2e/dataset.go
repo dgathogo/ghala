@@ -133,14 +133,14 @@ create table stations {
   stationuuid = text primary_key,
   name = text not_null,
   url = text not_null,
-  url_resolved = text not_null default '',
-  homepage = text not_null default '',
-  favicon = text not_null default '',
-  tags = text not_null default '',
-  country = text not_null default '',
-  countrycode = text not_null default '',
-  language = text not_null default '',
-  codec = text not_null default '',
+  url_resolved = text not_null default "",
+  homepage = text not_null default "",
+  favicon = text not_null default "",
+  tags = text not_null default "",
+  country = text not_null default "",
+  countrycode = text not_null default "",
+  language = text not_null default "",
+  codec = text not_null default "",
   bitrate = int not_null default 0,
   votes = int not_null default 0,
   clickcount = int not_null default 0,
@@ -174,7 +174,7 @@ create table settings { key = text primary_key, value = text not_null }
 create table blocks {
   stationuuid = text primary_key,
   blocked_at = timestamp not_null default date.now,
-  reason = text not_null default ''
+  reason = text not_null default ""
 }
 create table bench_scratch {
   id = int primary_key autoincrement,
@@ -213,7 +213,7 @@ const ghalaFTSSchema = `
 create table stations_fts {
   stationuuid = text primary_key,
   name = text not_null,
-  tags = text not_null default ''
+  tags = text not_null default ""
 }
 create text index idx_stations_fts on stations_fts { name, tags }
 create text index idx_stations_tri on stations_fts { name, tags } tokenizer:trigram

@@ -121,7 +121,7 @@ func TestDBCheckpoint_PreservesPartialResultOnError(t *testing.T) {
 	}
 	defer func() { _ = rtx.Close() }()
 
-	if _, err := d.Exec(ctx, `insert t [ { id = 1, v = 'a' } ];`); err != nil {
+	if _, err := d.Exec(ctx, `insert t [ { id = 1, v = "a" } ];`); err != nil {
 		t.Fatal(err)
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
@@ -189,7 +189,7 @@ func TestRowFinishErrAndErrorFormattingAndOptionsAndColumnTypes(t *testing.T) {
 	if _, err := d.Exec(ctx, `create table t { id = int primary_key, name = text };`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(ctx, `insert t [ { id = 1, name = 'alice' } ];`); err != nil {
+	if _, err := d.Exec(ctx, `insert t [ { id = 1, name = "alice" } ];`); err != nil {
 		t.Fatal(err)
 	}
 

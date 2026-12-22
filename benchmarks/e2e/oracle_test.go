@@ -395,10 +395,10 @@ func TestDifferentialSQLiteOracle(t *testing.T) {
 			(3, 'Gamma', NULL, 'NYC', 10001, '{"kind":"book","prio":3}'),
 			(4, 'Delta', 'db', NULL, NULL, '{}')`,
 		`insert docs [
-			{ id = 1, name = "Alpha", tag = "go", location = { city = "NYC", zip = 10001 }, meta = '{"kind":"book","prio":1}' },
-			{ id = 2, name = "Beta", tag = "db", location = { city = "LA", zip = 90001 }, meta = '{"kind":"film","prio":2}' },
-			{ id = 3, name = "Gamma", tag = null, location = { city = "NYC", zip = 10001 }, meta = '{"kind":"book","prio":3}' },
-			{ id = 4, name = "Delta", tag = "db", location = null, meta = '{}' }
+			{ id = 1, name = "Alpha", tag = "go", location = { city = "NYC", zip = 10001 }, meta = "{\"kind\":\"book\",\"prio\":1}" },
+			{ id = 2, name = "Beta", tag = "db", location = { city = "LA", zip = 90001 }, meta = "{\"kind\":\"film\",\"prio\":2}" },
+			{ id = 3, name = "Gamma", tag = null, location = { city = "NYC", zip = 10001 }, meta = "{\"kind\":\"book\",\"prio\":3}" },
+			{ id = 4, name = "Delta", tag = "db", location = null, meta = "{}" }
 		]`,
 	)
 	execBoth(
@@ -411,7 +411,7 @@ func TestDifferentialSQLiteOracle(t *testing.T) {
 	)
 	execBoth(
 		`INSERT INTO docs (id, name, tag, loc_city, loc_zip, meta) VALUES (5, 'alpha', 'go', 'SF', 94101, '{"kind":"zine"}'), (6, 'Epsilon', 'go', 'SF', 94102, '{"kind":1}'), (7, 'Zeta', 'go', 'SF', 94103, '{"kind":1.0}')`,
-		`insert docs [ { id = 5, name = "alpha", tag = "go", location = { city = "SF", zip = 94101 }, meta = '{"kind":"zine"}' }, { id = 6, name = "Epsilon", tag = "go", location = { city = "SF", zip = 94102 }, meta = '{"kind":1}' }, { id = 7, name = "Zeta", tag = "go", location = { city = "SF", zip = 94103 }, meta = '{"kind":1.0}' } ]`,
+		`insert docs [ { id = 5, name = "alpha", tag = "go", location = { city = "SF", zip = 94101 }, meta = "{\"kind\":\"zine\"}" }, { id = 6, name = "Epsilon", tag = "go", location = { city = "SF", zip = 94102 }, meta = "{\"kind\":1}" }, { id = 7, name = "Zeta", tag = "go", location = { city = "SF", zip = 94103 }, meta = "{\"kind\":1.0}" } ]`,
 	)
 
 	// Reopen native & SQL Ghala DBs to prove persisted expr indexes & schema reload work end-to-end.

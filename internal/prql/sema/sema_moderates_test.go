@@ -334,7 +334,7 @@ func TestSourceColsShadowingAndEmptyFallback(t *testing.T) {
 	}
 
 	t.Run("derive_updates_sourceCols_type", func(t *testing.T) {
-		st, err := syntax.ParsePipeline("from u | derive { id = 'abc' } | select { u.id }")
+		st, err := syntax.ParsePipeline(`from u | derive { id = "abc" } | select { u.id }`)
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}
@@ -356,7 +356,7 @@ func TestSourceColsShadowingAndEmptyFallback(t *testing.T) {
 			{"from u | derive { score = row_number } | select { u.score }", ir.TypeInt},
 			{"from u | derive { score = average id } | select { u.score }", ir.TypeFloat},
 			{"from u | derive { score = (lag id) + 1 } | select { u.score }", ir.TypeInt},
-			{"from u | derive { u.id = 'abc' } | select { u.id }", ir.TypeText},
+			{`from u | derive { u.id = "abc" } | select { u.id }`, ir.TypeText},
 			{"from u | derive { u.id = row_number } | select { u.id }", ir.TypeInt},
 			{"from u | group {id} (derive { score = row_number }) | select { u.score }", ir.TypeInt},
 			{"from u | group {id} (window rolling:2 (derive { score = average id })) | select { u.score }", ir.TypeFloat},
@@ -378,7 +378,7 @@ func TestSourceColsShadowingAndEmptyFallback(t *testing.T) {
 	})
 
 	t.Run("source_qualified_derive_preserves_exclude_star", func(t *testing.T) {
-		st, err := syntax.ParsePipeline("from u | derive { u.id = 'abc' } | select !{ u.* }")
+		st, err := syntax.ParsePipeline(`from u | derive { u.id = "abc" } | select !{ u.* }`)
 		if err != nil {
 			t.Fatalf("parse: %v", err)
 		}

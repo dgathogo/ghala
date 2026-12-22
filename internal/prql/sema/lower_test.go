@@ -117,7 +117,7 @@ func TestLowerCreateTableDefault(t *testing.T) {
 	out, ok := lower(t, `create table favorites {
 		stationuuid = text primary_key,
 		added_at = timestamp default date.now,
-		reason = text default '',
+		reason = text default "",
 		count = int default 0
 	}`).(*ir.CreateTableStmt)
 	if !ok {

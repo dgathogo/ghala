@@ -348,8 +348,8 @@ func TestExprAndCompositeIndexDMLBackfillAndHint(t *testing.T) {
 			meta = json
 		};
 		insert docs [
-			{ id = 1, name = "Alpha", location = { city = "NYC", zip = 10001 }, meta = '{"kind":"book","prio":1}' },
-			{ id = 2, name = "Beta", location = { city = "LA", zip = 90001 }, meta = '{"kind":"film","prio":2}' }
+			{ id = 1, name = "Alpha", location = { city = "NYC", zip = 10001 }, meta = "{\"kind\":\"book\",\"prio\":1}" },
+			{ id = 2, name = "Beta", location = { city = "LA", zip = 90001 }, meta = "{\"kind\":\"film\",\"prio\":2}" }
 		];
 		create index idx_docs_zip on docs { location.zip };
 		create unique index idx_docs_lower_name on docs { (text.lower name) };
@@ -359,17 +359,17 @@ func TestExprAndCompositeIndexDMLBackfillAndHint(t *testing.T) {
 	// Unique expression index enforces uniqueness on insert and update.
 	h.execExpectErr(
 		t,
-		`insert docs [ { id = 3, name = "alpha", location = { city = "SF", zip = 94101 }, meta = '{"kind":"zine"}' } ]`,
+		`insert docs [ { id = 3, name = "alpha", location = { city = "SF", zip = 94101 }, meta = "{\"kind\":\"zine\"}" } ]`,
 		stmt.ErrUniqueViolation,
 	)
 
 	// ON CONFLICT DO UPDATE maintains expression & composite indexes.
 	h.execScript(`
-		insert docs [ { id = 1, name = "AlphaNew", location = { city = "BOS", zip = 2115 }, meta = '{"kind":"paper"}' } ] on conflict id do update { name = excluded.name, location = excluded.location, meta = excluded.meta };
+		insert docs [ { id = 1, name = "AlphaNew", location = { city = "BOS", zip = 2115 }, meta = "{\"kind\":\"paper\"}" } ] on conflict id do update { name = excluded.name, location = excluded.location, meta = excluded.meta };
 	`)
 	// Old lower("Alpha") should now be freed for insertion!
 	h.execScript(`
-		insert docs [ { id = 3, name = "alpha", location = { city = "SEA", zip = 98101 }, meta = '{"kind":"zine"}' } ];
+		insert docs [ { id = 3, name = "alpha", location = { city = "SEA", zip = 98101 }, meta = "{\"kind\":\"zine\"}" } ];
 		from docs | filter id == 2 | update { location.zip = 90210 };
 		from docs | filter id == 2 | delete;
 	`)
@@ -442,12 +442,12 @@ func TestExprAndCompositeIndexDMLBackfillAndHint(t *testing.T) {
 	// Unique json.get index treats integer 1 and float 1.0 as equal keys.
 	h.execScript(`
 		create table docs_uq { id = int primary_key, meta = json not_null };
-		insert docs_uq [ { id = 1, meta = '{"prio":1}' } ];
+		insert docs_uq [ { id = 1, meta = "{\"prio\":1}" } ];
 		create unique index idx_docs_uq_prio on docs_uq { (json.get "$.prio" meta) };
 	`)
 	h.execExpectErr(
 		t,
-		`insert docs_uq [ { id = 2, meta = '{"prio":1.0}' } ]`,
+		`insert docs_uq [ { id = 2, meta = "{\"prio\":1.0}" } ]`,
 		stmt.ErrUniqueViolation,
 	)
 }

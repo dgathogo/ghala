@@ -14,7 +14,7 @@ import (
 func TestParseColumnCheck(t *testing.T) {
 	stmt, err := ParseDDL(`create table t {
 		age = int check (age >= 0 && age <= 150),
-		name = text check (name != '')
+		name = text check (name != "")
 	}`)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
@@ -29,7 +29,7 @@ func TestParseColumnCheck(t *testing.T) {
 	if got, want := tbl.Columns[0].CheckText, "age >= 0 && age <= 150"; got != want {
 		t.Errorf("age check text = %q, want %q", got, want)
 	}
-	if got, want := tbl.Columns[1].CheckText, "name != ''"; got != want {
+	if got, want := tbl.Columns[1].CheckText, `name != ""`; got != want {
 		t.Errorf("name check text = %q, want %q", got, want)
 	}
 }

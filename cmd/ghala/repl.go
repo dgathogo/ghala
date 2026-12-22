@@ -477,7 +477,7 @@ func (sc *replLineScanner) feedLine(line string) bool {
 		}
 		c := line[i]
 		switch c {
-		case '\'', '"':
+		case '"':
 			raw := isRawStringPrefix(line, i)
 			delim := countRunBytes(line, i, c)
 			if delim%2 == 0 {

@@ -17,7 +17,8 @@
 - **Identifiers, literals & parameters:**
   - `ident` — unquoted identifier (or non-reserved keyword in identifier position), or backtick-quoted `` `...` `` identifier (`1..128` decoded UTF-8 bytes).
   - `dotted_ident` — `ident { '.' ident }`.
-  - `blob_lit` — hex byte-string literal `x"..."` or `x'...'` containing zero or more pairs of hexadecimal digits `[0-9A-Fa-f]` (even digit count; canonical form `x"<lowercase-hex>"`, lowering to `blob`).
+  - `string_lit` — double-quoted string `"..."`, triple-double-quoted `"""..."""`, raw `r"..."`, or interpolated `f"..."` (single-quoted string forms `'...'`, `'''...'''`, `r'...'`, `f'...'`, and `x'...'` are rejected with a syntax error directing callers to double quotes).
+  - `blob_lit` — hex byte-string literal `x"..."` containing zero or more pairs of hexadecimal digits `[0-9A-Fa-f]` (even digit count; canonical form `x"<lowercase-hex>"`, lowering to `blob`).
   - `param` — `$` followed by `1..128` UTF-8 bytes of identifier-part characters (`_`, Unicode letter, or Unicode digit):
     - **Positional parameters:** `$1`, `$2`, ... (all ASCII digits, integer value `>= 1`), bound 1-based by numeric index.
     - **Named parameters:** `$name` (at least one non-digit identifier-part character, e.g., `$id`, `$user_name`), assigned sequential 1-based slots by first distinct appearance in the statement (repeated occurrences of the same `$name` share one slot) and bound via `ghala.NamedParam` (with optional leading `$` stripped on the Go API side) or positionally in first-appearance order.

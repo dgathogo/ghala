@@ -184,7 +184,7 @@ func TestParseExprLiteralsAndIdents(t *testing.T) {
 		{"123", "number", "123"},
 		{"45.67", "number", "45.67"},
 		{"\"hello world\"", "string", "hello world"},
-		{"'foo bar'", "string", "foo bar"},
+		{`"foo bar"`, "string", "foo bar"},
 		{"@2026-09-15", "date", "2026-09-15"},
 		{"$1", "param", "1"},
 		{"true", "bool", "true"},

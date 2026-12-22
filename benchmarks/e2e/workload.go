@@ -107,12 +107,12 @@ func workload(stations []station) []benchCase {
 		joinGhala   = `from stations | take 50 | join station_tags (stationuuid == station_tags.stationuuid) | aggregate {n = count}`
 
 		// Join-shape coverage (J7). join_left forces the NULL-extension path: the
-		// residual `tag == 'jazz'` matches only some of the 50 outer stations, and a
+		// residual `tag == "jazz"` matches only some of the 50 outer stations, and a
 		// left join must still emit one row for each, so the count is always 50.
 		leftSQLite       = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 50) s LEFT JOIN station_tags t ON s.stationuuid = t.stationuuid AND t.tag = 'jazz'`
-		leftGhala        = `from stations | take 50 | join side:left station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`
+		leftGhala        = `from stations | take 50 | join side:left station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == "jazz") | aggregate {n = count}`
 		compoundSQLite   = `SELECT COUNT(*) FROM (SELECT stationuuid FROM stations LIMIT 50) s JOIN station_tags t ON s.stationuuid = t.stationuuid AND t.tag = 'jazz'`
-		compoundGhala    = `from stations | take 50 | join station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`
+		compoundGhala    = `from stations | take 50 | join station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == "jazz") | aggregate {n = count}`
 		multiSQLite      = `SELECT COUNT(*) FROM (SELECT stationuuid, tag FROM station_tags LIMIT 200) t1 JOIN station_tags t2 ON t1.stationuuid = t2.stationuuid AND t1.tag = t2.tag`
 		multiGhala       = `from station_tags | take 200 | join other=station_tags (stationuuid == other.stationuuid && tag == other.tag) | aggregate {n = count}`
 		rngJoinSQLite    = `SELECT COUNT(*) FROM (SELECT votes FROM stations LIMIT 2) s JOIN stations t ON s.votes < t.votes`
@@ -439,14 +439,14 @@ func workload(stations []station) []benchCase {
 			leftSQLite,
 			leftGhala,
 			`SELECT COUNT(*) FROM (SELECT stationuuid FROM stations ORDER BY stationuuid LIMIT 50) s LEFT JOIN station_tags t ON s.stationuuid = t.stationuuid AND t.tag = 'jazz'`,
-			`from stations | sort {stationuuid} | take 50 | join side:left station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`,
+			`from stations | sort {stationuuid} | take 50 | join side:left station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == "jazz") | aggregate {n = count}`,
 		),
 		joinShape(
 			"join_compound",
 			compoundSQLite,
 			compoundGhala,
 			`SELECT COUNT(*) FROM (SELECT stationuuid FROM stations ORDER BY stationuuid LIMIT 50) s JOIN station_tags t ON s.stationuuid = t.stationuuid AND t.tag = 'jazz'`,
-			`from stations | sort {stationuuid} | take 50 | join station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == 'jazz') | aggregate {n = count}`,
+			`from stations | sort {stationuuid} | take 50 | join station_tags (stationuuid == station_tags.stationuuid && station_tags.tag == "jazz") | aggregate {n = count}`,
 		),
 		joinShape(
 			"join_multi_column",

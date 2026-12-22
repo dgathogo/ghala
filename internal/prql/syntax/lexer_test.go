@@ -251,7 +251,7 @@ func TestLexerOperators(t *testing.T) {
 }
 
 func TestLexerPipelineMultiline(t *testing.T) {
-	input := "from users\nfilter status == 'active'\nselect { id, name }\ntake 10"
+	input := "from users\nfilter status == \"active\"\nselect { id, name }\ntake 10"
 	tokens, err := TokenizeAll(input)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -292,9 +292,9 @@ func TestLexerPipelineMultiline(t *testing.T) {
 func TestLexerDDLExtensions(t *testing.T) {
 	input := `
 create enum UserRole [
-  'admin',
-  'member',
-  'guest'
+  "admin",
+  "member",
+  "guest"
 ]
 
 create type Address [
@@ -431,7 +431,7 @@ func TestLexerErrors(t *testing.T) {
 		wantErr error
 	}{
 		{"unterminated double string", `"hello world`, ErrUnterminatedString},
-		{"unterminated single string", `'hello world`, ErrUnterminatedString},
+		{"rejected single string", `'hello world`, ErrSingleQuotedString},
 		{"unterminated quoted identifier", "`name", ErrUnterminatedQuotedIdent},
 		{"invalid date", "@", ErrInvalidDate},
 	}
@@ -521,10 +521,10 @@ func TestLexerStringForms(t *testing.T) {
 		typ   token.Type
 		want  string
 	}{
-		{"single", `'hello'`, token.TokenString, "hello"},
+		{"double", `"hello"`, token.TokenString, "hello"},
 		{"empty", `""`, token.TokenString, ""},
+		{"escaped single inside double", `"it\'s"`, token.TokenString, "it's"},
 		{"triple double", `"""hello world"""`, token.TokenString, "hello world"},
-		{"triple single", `'''hi'''`, token.TokenString, "hi"},
 		{"triple with quotes", `"""I said "hi"!"""`, token.TokenString, `I said "hi"!`},
 		{"quintuple", `"""""x"""""`, token.TokenString, "x"},
 		{"multiline", "\"\"\"a\nb\"\"\"", token.TokenString, "a\nb"},

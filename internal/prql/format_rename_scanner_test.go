@@ -361,24 +361,17 @@ func TestRenameColumnInExprASTSafe(t *testing.T) {
 		{"fstring_literal_unicode_escape_match", `f"\u{CAFE}"`, "cafe", "tea", `f"\u{CAFE}"`},
 		{
 			"fstring_outer_esc_with_comment_and_raw",
-			"f\"{coalesce oldcol \\\"anon\\\" + r'a\\b' # }\n + 1}\"",
+			"f\"{coalesce oldcol \\\"anon\\\" + r\\\"a\\b\\\" # }\n + 1}\"",
 			"oldcol",
 			"newcol",
-			"f\"{coalesce newcol \\\"anon\\\" + r'a\\b' # }\n + 1}\"",
+			"f\"{coalesce newcol \\\"anon\\\" + r\\\"a\\b\\\" # }\n + 1}\"",
 		},
 		{
-			"fstring_cross_quote_outer_esc_1",
-			`f"{coalesce oldcol \'anon\'}"`,
+			"fstring_triple_quote_nested_double",
+			`f"""{coalesce oldcol "anon"}"""`,
 			"oldcol",
 			"newcol",
-			`f"{coalesce newcol \'anon\'}"`,
-		},
-		{
-			"fstring_cross_quote_outer_esc_2",
-			`f'{coalesce oldcol \"anon\"}'`,
-			"oldcol",
-			"newcol",
-			`f'{coalesce newcol \"anon\"}'`,
+			`f"""{coalesce newcol "anon"}"""`,
 		},
 		{
 			"fstring_utf8_after_backslash_and_hex",
@@ -471,7 +464,7 @@ create table t {
   id = int primary_key,
   note = text
 };
-insert t [ { id = 1, note = "a;b\n#notacomment" }, { id = 2, note = 'c;d' } ]
+insert t [ { id = 1, note = "a;b\n#notacomment" }, { id = 2, note = "c;d" } ]
 | returning { id }
 insert t [ { id = 3, note = """line1
 line2;still string""" } ]

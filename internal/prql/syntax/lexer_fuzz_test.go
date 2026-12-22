@@ -107,7 +107,7 @@ func FuzzTokenizeAll(f *testing.F) {
 		"..",
 		"# comment\nfrom t",
 		"\\\nfrom t",
-		"`quoted ident` == 'x'",
+		"`quoted ident` == \"x\"",
 		`"unterminated`,
 		"@",
 		"$1 $abc",
@@ -176,11 +176,11 @@ func drainTokens(input string) ([]token.Token, error) {
 // corrupt multi-byte runes).
 func FuzzTokenizeAssertUTF8(f *testing.F) {
 	seeds := []string{
-		"from üsers | filter náme == 'Ünïcødé ✓'",
+		`from üsers | filter náme == "Ünïcødé ✓"`,
 		`"日本語テキスト"`,
-		"'emoji 🎉🚀 literal'",
+		`"emoji 🎉🚀 literal"`,
 		"`quoted ñ`",
-		"café == 'naïve'",
+		`café == "naïve"`,
 	}
 	for _, s := range seeds {
 		f.Add([]byte(s))

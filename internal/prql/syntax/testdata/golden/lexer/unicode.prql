@@ -1,1 +1,1 @@
-from üsers | filter náme == 'Ünïcødé ✓'
+from üsers | filter náme == "Ünïcødé ✓"

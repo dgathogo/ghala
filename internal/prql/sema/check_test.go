@@ -32,7 +32,7 @@ func lowerCreateTableStmt(t *testing.T, query string) (*ir.CreateTableStmt, erro
 func TestLowerCheckConstraint(t *testing.T) {
 	ct, err := lowerCreateTableStmt(t, `create table t {
 		age = int check (age >= 0 && age <= 150),
-		name = text check (name != '')
+		name = text check (name != "")
 	}`)
 	if err != nil {
 		t.Fatalf("lower: %v", err)

@@ -60,8 +60,8 @@ func TestRenameColumnInExpr_FStringNoFallthroughCorruption(t *testing.T) {
 		},
 		{
 			name: "triple_quoted_outer_escaped_nested_quote",
-			expr: `f"""{coalesce b \'a"b\'}"""`,
-			want: `f"""{coalesce c \'a"b\'}"""`,
+			expr: `f"""{coalesce b "a\"b"}"""`,
+			want: `f"""{coalesce c "a\"b"}"""`,
 		},
 	}
 	for _, tc := range cases {
@@ -185,8 +185,8 @@ func TestStatementScanner_OuterEscapedFStringParity(t *testing.T) {
 		{"outer_escaped_comment_close", "from t | select { v = f\"{\\x23 \\\"}\n1}\" }"},
 		{"outer_escaped_open_brace", `from t | select { v = f"{\x7b a = 1 }}" }`},
 		{"outer_escaped_backtick_ident", "from t | select { v = f\"{\\x60a;b`}\" }"},
-		{"triple_quoted_nested_quote", `from t | select { v = f"""{\'a"b\'}""" }`},
-		{"triple_quoted_nested_double_quote_run", `from t | select { v = f"""{\'a""b\'}""" }`},
+		{"triple_quoted_nested_quote", `from t | select { v = f"""{"a\"b"}""" }`},
+		{"triple_quoted_nested_double_quote_run", `from t | select { v = f"""{"a\"\"b"}""" }`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -289,9 +289,9 @@ func TestNestedFStringBacktickScannerAndRename(t *testing.T) {
 		name  string
 		input string
 	}{
-		{"triple_deep", "from t | select { s = f\"{f'{f\"{`a\"b`}\"}'}\" }"},
+		{"triple_deep", "from t | select { s = f\"\"\"{f\"\"\"{f\"{`a\"b`}\"}\"\"\"}\"\"\" }"},
 		{"double_escaped_both_quotes", "from t | select { s = f\"{f\\\"{`a\\\"b'c`}\\\"}\" }"},
-		{"indirect_nested", "from t | select { s = f\"{coalesce f\\\"{`a\\\"b`}\\\" 'x'}\" }"},
+		{"indirect_nested", "from t | select { s = f\"\"\"{coalesce f\"{`a\"b`}\" \"x\"}\"\"\" }"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -315,5 +315,25 @@ func TestNestedFStringBacktickScannerAndRename(t *testing.T) {
 				t.Fatalf("expected rename change for %s, got unchanged %q", tc.name, got)
 			}
 		})
+	}
+}
+
+func TestStatementScanner_RejectsSingleQuotedStrings(t *testing.T) {
+	for _, bad := range []string{
+		`from t | filter name == 'abc'`,
+		`from t | filter name == '''abc'''`,
+		`from t | filter name == r'abc'`,
+		`from t | filter name == f'abc'`,
+		`from t | filter data == x'00'`,
+		`from t | select { v = f"{ 'a' }" }`,
+	} {
+		sc := prql.NewStatementScanner(strings.NewReader(bad), 4096)
+		if sc.Scan() {
+			t.Fatalf("Scan(%q) succeeded, want error", bad)
+		}
+		if err := sc.Err(); !errors.Is(err, prql.ErrUnsupportedSyntax) ||
+			!strings.Contains(err.Error(), "single-quoted strings are not supported; use double quotes") {
+			t.Fatalf("Scan(%q) err = %v, want ErrUnsupportedSyntax with double-quote hint", bad, err)
+		}
 	}
 }

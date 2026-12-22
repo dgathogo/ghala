@@ -187,7 +187,7 @@ func TestParseColumnDefault(t *testing.T) {
 	stmt, err := ParseDDL(`create table favorites {
 		stationuuid = text primary_key,
 		added_at = timestamp default date.now,
-		reason = text default '',
+		reason = text default "",
 		count = int default 0
 	}`)
 	if err != nil {

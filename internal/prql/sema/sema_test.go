@@ -640,7 +640,7 @@ func TestResolveBinaryTypes(t *testing.T) {
 		{"2 ** 3", ir.TypeFloat},
 		{"1 ?? 2", ir.TypeInt},
 		{"1.0 ** 2.0", ir.TypeFloat},
-		{"'a' ~= 'b'", ir.TypeBool},
+		{`"a" ~= "b"`, ir.TypeBool},
 	}
 	for _, tt := range tests {
 		e, err := syntax.ParseExpr(tt.expr)
@@ -665,7 +665,7 @@ func TestResolveExprLiteralsAndTypes(t *testing.T) {
 	}{
 		{"1", ir.TypeInt},
 		{"1.5", ir.TypeFloat},
-		{"'x'", ir.TypeText},
+		{`"x"`, ir.TypeText},
 		{"@2026-09-15", ir.TypeDate},
 		{"true", ir.TypeBool},
 		{"false", ir.TypeBool},

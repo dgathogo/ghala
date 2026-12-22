@@ -1194,7 +1194,7 @@ func scanFStringInterpolationEnd(body string, start int) (int, bool) {
 				return 0, false
 			}
 			i++
-		case '\'', '"':
+		case '"':
 			raw := IsRawStringPrefix(body, i)
 			next, ok := SkipQuotedString(body, i, body[i], raw)
 			if !ok {
@@ -1322,7 +1322,7 @@ func skipQuotedStringMode(s string, start int, q byte, raw, isFString bool, nest
 				return 0, false
 			}
 			i += end + 2
-		case '\'', '"':
+		case '"':
 			next, ok := skipQuotedStringMode(
 				s, i, c, IsRawStringPrefix(s, i), IsFStringPrefix(s, i), nestDepth+1,
 			)
@@ -1354,7 +1354,7 @@ func skipQuotedStringMode(s string, start int, q byte, raw, isFString bool, nest
 					return 0, false
 				}
 				i = next
-			case `"`, `'`:
+			case `"`:
 				nestedF := IsFStringPrefix(s, escStart)
 				nestedRaw := IsRawStringPrefix(s, escStart)
 				next, ok := skipOuterEscapedNestedVerbatim(
@@ -1485,7 +1485,7 @@ func skipOuterEscapedNestedVerbatim(
 			}
 			i = next
 			innerEsc = false
-		case '\'', '"':
+		case '"':
 			if !innerEsc {
 				nestedF := IsFStringPrefix(s, i)
 				nestedRaw := IsRawStringPrefix(s, i)
@@ -1534,7 +1534,7 @@ func skipOuterEscapedNestedVerbatim(
 					i = next
 					innerEsc = false
 					continue
-				case `"`, `'`:
+				case `"`:
 					nestedF := IsFStringPrefix(s, escStart)
 					nestedRaw := IsRawStringPrefix(s, escStart)
 					next, ok := skipOuterEscapedNestedVerbatim(
@@ -1547,7 +1547,7 @@ func skipOuterEscapedNestedVerbatim(
 					innerEsc = false
 					continue
 				}
-			} else if dec == `"` || dec == "'" {
+			} else if dec == `"` {
 				next, ok := skipOuterEscapedNestedVerbatim(
 					s, i, dec[0], false, false, true, nestDepth+1,
 				)

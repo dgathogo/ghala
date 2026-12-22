@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -235,14 +236,12 @@ func writeQuotedString(b *strings.Builder, s string) {
 	b.WriteByte('"')
 }
 
-func writeEscapedByteQuote(b *strings.Builder, c byte, escapeBraces bool, quote byte) {
+func writeEscapedByte(b *strings.Builder, c byte, escapeBraces bool) {
 	switch c {
 	case '\\':
 		b.WriteString(`\\`)
-	case '"', '\'':
-		if c == quote {
-			b.WriteByte('\\')
-		}
+	case '"':
+		b.WriteByte('\\')
 		b.WriteByte(c)
 	case '\n':
 		b.WriteString(`\n`)
@@ -276,7 +275,28 @@ func writeEscapedByteQuote(b *strings.Builder, c byte, escapeBraces bool, quote 
 }
 
 func writeEscapedStringBody(b *strings.Builder, s string, escapeBraces, skipBackticks bool) {
-	writeEscapedStringBodyQuote(b, s, escapeBraces, skipBackticks, '"')
+	for i := 0; i < len(s); {
+		c := s[i]
+		if skipBackticks && c == '"' {
+			// Add an outer backslash escape layer for nested "..." literals inside f-strings.
+			i = writeNestedQuotedString(
+				b, s, i, escapeBraces, c,
+				isIrLiteralPrefix(s, i, 'r'),
+				isIrLiteralPrefix(s, i, 'f'),
+			)
+			continue
+		}
+		if skipBackticks && c == '`' {
+			end := strings.IndexByte(s[i+1:], '`')
+			if end >= 0 {
+				b.WriteString(s[i : i+end+2])
+				i += end + 2
+				continue
+			}
+		}
+		writeEscapedByte(b, c, escapeBraces)
+		i++
+	}
 }
 
 func isIrLiteralPrefix(s string, quoteIdx int, prefix byte) bool {
@@ -303,15 +323,11 @@ func writeNestedQuotedString(
 	s string,
 	start int,
 	escapeBraces bool,
-	outerQuote, nestedQ byte,
+	nestedQ byte,
 	raw, isFString bool,
 ) int {
 	writeByte := func(c byte) {
-		if outerQuote == '"' {
-			writeEscapedByteQuote(b, c, escapeBraces, outerQuote)
-		} else {
-			b.WriteByte(c)
-		}
+		writeEscapedByte(b, c, escapeBraces)
 	}
 	i := start
 	writeByte(nestedQ)
@@ -381,9 +397,9 @@ func writeNestedQuotedString(
 				writeByte(s[k])
 			}
 			i += nl + 1
-		case '\'', '"':
+		case '"':
 			i = writeNestedQuotedString(
-				b, s, i, escapeBraces, outerQuote, sc,
+				b, s, i, escapeBraces, sc,
 				isIrLiteralPrefix(s, i, 'r'),
 				isIrLiteralPrefix(s, i, 'f'),
 			)
@@ -393,32 +409,6 @@ func writeNestedQuotedString(
 		}
 	}
 	return i
-}
-
-func writeEscapedStringBodyQuote(b *strings.Builder, s string, escapeBraces, skipBackticks bool, quote byte) {
-	for i := 0; i < len(s); {
-		c := s[i]
-		if skipBackticks && c == '"' {
-			// When outer quote is '"', add an outer backslash escape layer for nested "..." literals.
-			// When outer quote is '\'', copy nested "..." verbatim so copyNestedStringVerbatim preserves escapes.
-			i = writeNestedQuotedString(
-				b, s, i, escapeBraces, quote, c,
-				isIrLiteralPrefix(s, i, 'r'),
-				isIrLiteralPrefix(s, i, 'f'),
-			)
-			continue
-		}
-		if skipBackticks && c == '`' {
-			end := strings.IndexByte(s[i+1:], '`')
-			if end >= 0 {
-				b.WriteString(s[i : i+end+2])
-				i += end + 2
-				continue
-			}
-		}
-		writeEscapedByteQuote(b, c, escapeBraces, quote)
-		i++
-	}
 }
 
 func formatBlob(b *strings.Builder, bl *BlobLit) error {
@@ -649,52 +639,91 @@ func formatRange(b *strings.Builder, r *Range, minPrec, depth int) error {
 	return nil
 }
 
-func formatFString(b *strings.Builder, fs *FString, depth int) error {
-	return formatFStringWithQuote(b, fs, depth, '"')
-}
-
-func hasUnescapedQuote(s string, q byte) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' && i+1 < len(s) {
-			i++
-			continue
+func exprContainsFString(e Expr, depth int) bool {
+	if e == nil || depth > maxFormatDepth {
+		return false
+	}
+	switch x := e.(type) {
+	case *FString:
+		return true
+	case *Unary:
+		return exprContainsFString(x.Expr, depth+1)
+	case *Binary:
+		return exprContainsFString(x.Left, depth+1) || exprContainsFString(x.Right, depth+1)
+	case *IsNull:
+		return exprContainsFString(x.Expr, depth+1)
+	case *Call:
+		for _, a := range x.Args {
+			if exprContainsFString(a.Value, depth+1) {
+				return true
+			}
 		}
-		if s[i] == q {
-			return true
+	case *Range:
+		return exprContainsFString(x.Start, depth+1) || exprContainsFString(x.End, depth+1)
+	case *Array:
+		return slices.ContainsFunc(x.Items, func(it Expr) bool {
+			return exprContainsFString(it, depth+1)
+		})
+	case *Tuple:
+		for _, f := range x.Fields {
+			if exprContainsFString(f.Value, depth+1) {
+				return true
+			}
+		}
+	case *Case:
+		for _, br := range x.Branches {
+			if exprContainsFString(br.Condition, depth+1) || exprContainsFString(br.Value, depth+1) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-func formatFStringWithQuote(b *strings.Builder, fs *FString, depth int, quote byte) error {
+func maxConsecutiveByte(s string, target byte) int {
+	maxRun := 0
+	cur := 0
+	for i := range len(s) {
+		if s[i] == target {
+			cur++
+			if cur > maxRun {
+				maxRun = cur
+			}
+		} else {
+			cur = 0
+		}
+	}
+	return maxRun
+}
+
+func formatFString(b *strings.Builder, fs *FString, depth int) error {
 	if depth > maxFormatDepth {
 		return errors.New("format: maximum nesting depth exceeded")
 	}
-	b.WriteByte('f')
-	b.WriteByte(quote)
+	hasNestedF := false
 	for _, p := range fs.Parts {
-		if p.Expr == nil {
-			writeEscapedStringBodyQuote(b, p.Text, true, false, quote)
-			continue
+		if p.Expr != nil && exprContainsFString(p.Expr, depth+1) {
+			hasNestedF = true
+			break
 		}
-		b.WriteByte('{')
-		if seg, ok := plainFStringIdent(p.Expr); ok {
-			b.WriteString(seg)
-		} else if nestedFS, ok := p.Expr.(*FString); ok && quote == '"' {
-			var cand strings.Builder
-			if err := formatFStringWithQuote(&cand, nestedFS, depth+1, '\''); err != nil {
-				return err
+	}
+	if !hasNestedF {
+		b.WriteString(`f"`)
+		for _, p := range fs.Parts {
+			if p.Expr == nil {
+				writeEscapedStringBody(b, p.Text, true, false)
+				continue
 			}
-			candStr := cand.String()
-			if !hasUnescapedQuote(candStr[2:len(candStr)-1], '\'') {
-				b.WriteString(candStr)
+			b.WriteByte('{')
+			if seg, ok := plainFStringIdent(p.Expr); ok {
+				b.WriteString(seg)
 			} else {
 				var sub strings.Builder
 				if err := formatExpr(&sub, p.Expr, token.PrecLowest, depth+1); err != nil {
 					return err
 				}
 				var esc strings.Builder
-				writeEscapedStringBodyQuote(&esc, sub.String(), false, true, quote)
+				writeEscapedStringBody(&esc, sub.String(), false, true)
 				escStr := esc.String()
 				if strings.HasPrefix(escStr, "{") {
 					b.WriteByte(' ')
@@ -704,25 +733,64 @@ func formatFStringWithQuote(b *strings.Builder, fs *FString, depth int, quote by
 					b.WriteByte(' ')
 				}
 			}
-		} else {
-			var sub strings.Builder
-			if err := formatExpr(&sub, p.Expr, token.PrecLowest, depth+1); err != nil {
-				return err
-			}
-			var esc strings.Builder
-			writeEscapedStringBodyQuote(&esc, sub.String(), false, true, quote)
-			escStr := esc.String()
-			if strings.HasPrefix(escStr, "{") {
-				b.WriteByte(' ')
-			}
-			b.WriteString(escStr)
-			if strings.HasSuffix(escStr, "}") {
-				b.WriteByte(' ')
-			}
+			b.WriteByte('}')
+		}
+		b.WriteByte('"')
+		return nil
+	}
+
+	// Nested f-string present: use an odd double-quote delimiter longer than any
+	// consecutive `"` run in the formatted interpolations so nested literals copy verbatim.
+	formatted := make([]string, len(fs.Parts))
+	isPlain := make([]bool, len(fs.Parts))
+	maxRun := 1
+	for i, p := range fs.Parts {
+		if p.Expr == nil {
+			continue
+		}
+		if seg, ok := plainFStringIdent(p.Expr); ok {
+			formatted[i] = seg
+			isPlain[i] = true
+			continue
+		}
+		var sub strings.Builder
+		if err := formatExpr(&sub, p.Expr, token.PrecLowest, depth+1); err != nil {
+			return err
+		}
+		s := sub.String()
+		formatted[i] = s
+		if run := maxConsecutiveByte(s, '"'); run > maxRun {
+			maxRun = run
+		}
+	}
+	delim := maxRun + 2
+	if maxRun%2 == 0 {
+		delim = maxRun + 1
+	}
+
+	b.WriteByte('f')
+	for range delim {
+		b.WriteByte('"')
+	}
+	for i, p := range fs.Parts {
+		if p.Expr == nil {
+			writeEscapedStringBody(b, p.Text, true, false)
+			continue
+		}
+		b.WriteByte('{')
+		s := formatted[i]
+		if !isPlain[i] && strings.HasPrefix(s, "{") {
+			b.WriteByte(' ')
+		}
+		b.WriteString(s)
+		if !isPlain[i] && strings.HasSuffix(s, "}") {
+			b.WriteByte(' ')
 		}
 		b.WriteByte('}')
 	}
-	b.WriteByte(quote)
+	for range delim {
+		b.WriteByte('"')
+	}
 	return nil
 }
 

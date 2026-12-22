@@ -19,7 +19,7 @@ const (
 	TokenQuotedIdent // `quoted identifier`
 	TokenParam
 	TokenFString // f"…" interpolated string
-	TokenBlob    // x"…" / x'…' hex byte-string literal
+	TokenBlob    // x"…" hex byte-string literal
 
 	// Punctuation & Delimiters
 	TokenPipe      // |

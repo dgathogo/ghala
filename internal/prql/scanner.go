@@ -261,12 +261,14 @@ func (s *StatementScanner) scanOneStatement() (string, error) {
 			if err := s.scanComment(&st); err != nil {
 				return "", err
 			}
-		case '\'', '"':
+		case '"':
 			next, err := s.scanQuotedString(st.cur, false)
 			if err != nil {
 				return "", err
 			}
 			st.cur = next
+		case '\'':
+			return "", syntax.ErrSingleQuotedString
 		case '`':
 			next, err := s.scanBacktickIdent(st.cur)
 			if err != nil {
@@ -333,7 +335,10 @@ func (s *StatementScanner) scanIdentOrPrefix(st *stmtScanState, firstRune rune, 
 		}
 		if ok && (nr == '\'' || nr == '"') {
 			if firstRune == 's' {
-				return syntax.ErrUnsupportedSyntax
+				return syntax.ErrSStringUnsupported
+			}
+			if nr == '\'' {
+				return syntax.ErrSingleQuotedString
 			}
 			if firstRune == 'x' {
 				next, err := s.scanHexBlob(st.cur + firstSize)
@@ -508,7 +513,9 @@ func (s *StatementScanner) scanFString(pos, nestDepth int) (int, error) {
 			if err != nil {
 				return 0, err
 			}
-		case '\'', '"':
+		case '\'':
+			return 0, syntax.ErrSingleQuotedString
+		case '"':
 			if syntax.IsFStringPrefix(s.buf, pos) {
 				pos, err = s.scanFString(pos, nestDepth+1)
 			} else {
@@ -540,7 +547,9 @@ func (s *StatementScanner) scanFString(pos, nestDepth int) (int, error) {
 				if err != nil {
 					return 0, err
 				}
-			case `"`, `'`:
+			case "'":
+				return 0, syntax.ErrSingleQuotedString
+			case `"`:
 				isFStr := syntax.IsFStringPrefix(s.buf, escStart)
 				isRaw := syntax.IsRawStringPrefix(s.buf, escStart)
 				pos, err = s.scanOuterEscapedNested(
@@ -737,7 +746,9 @@ func (s *StatementScanner) scanOuterEscapedNested(
 				return 0, err
 			}
 			innerEsc = false
-		case '\'', '"':
+		case '\'':
+			return 0, syntax.ErrSingleQuotedString
+		case '"':
 			if r == outerQ {
 				run, runPos, rerr := s.countRunAt(pos, outerQ, outerDelim)
 				if rerr != nil {
@@ -797,7 +808,9 @@ func (s *StatementScanner) scanOuterEscapedNested(
 					}
 					innerEsc = false
 					continue
-				case `"`, `'`:
+				case "'":
+					return 0, syntax.ErrSingleQuotedString
+				case `"`:
 					nestedF := syntax.IsFStringPrefix(s.buf, escStart)
 					nestedRaw := syntax.IsRawStringPrefix(s.buf, escStart)
 					pos, err = s.scanOuterEscapedNested(
@@ -809,7 +822,7 @@ func (s *StatementScanner) scanOuterEscapedNested(
 					innerEsc = false
 					continue
 				}
-			} else if dec == `"` || dec == "'" {
+			} else if dec == `"` {
 				pos, err = s.scanOuterEscapedNested(
 					pos, outerQ, outerDelim, rune(dec[0]), false, false, true, nestDepth+1,
 				)
@@ -818,6 +831,8 @@ func (s *StatementScanner) scanOuterEscapedNested(
 				}
 				innerEsc = false
 				continue
+			} else if dec == "'" {
+				return 0, syntax.ErrSingleQuotedString
 			}
 			innerEsc = !innerEsc && dec == `\`
 		default:

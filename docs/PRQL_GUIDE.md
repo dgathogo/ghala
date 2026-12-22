@@ -221,7 +221,7 @@ create index if not exists idx_stations_name on stations { name }
 create table favorites {
   stationuuid = text primary_key,
   added_at = timestamp default date.now,
-  reason = text default ''
+  reason = text default ""
 }
 
 # Foreign keys: a column may reference another table's column. `on delete`

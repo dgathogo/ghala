@@ -652,7 +652,7 @@ func TestScanTypesAndScanStructNestedDottedAndComposite(t *testing.T) {
 				score = 98.5,
 				active = true,
 				raw = $1,
-				meta = '{"k":"v"}',
+				meta = "{\"k\":\"v\"}",
 				created = $2,
 				location.street = "123 Main",
 				location.zip = 95110

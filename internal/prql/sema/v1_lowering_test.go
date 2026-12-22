@@ -365,7 +365,7 @@ func TestV1BlobLiteralsAndCoercions(t *testing.T) {
 	valid := []string{
 		`from users | filter uid == "550e8400-e29b-41d4-a716-446655440000"`,
 		`from users | filter uid == $1`,
-		`from users | filter meta == '{"ok":true}'`,
+		`from users | filter meta == "{\"ok\":true}"`,
 		`from users | filter meta == $1`,
 		`from users | filter born_on == "2026-09-15"`,
 		`from users | filter wake_at == "12:30:00"`,

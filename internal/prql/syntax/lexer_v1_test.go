@@ -16,9 +16,8 @@ func TestV1HexBlobLiterals(t *testing.T) {
 		want  string
 	}{
 		{"empty double", `x""`, ""},
-		{"empty single", `x''`, ""},
 		{"lowercase double", `x"deadbeef"`, "deadbeef"},
-		{"mixed case single", `x'01aBcD'`, "01aBcD"},
+		{"mixed case double", `x"01aBcD"`, "01aBcD"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -41,7 +40,7 @@ func TestV1HexBlobLiterals(t *testing.T) {
 		t.Fatalf("expected identifier + string, got %+v", toks)
 	}
 
-	for _, bad := range []string{`x"abc"`, `x'a'`, `x"zz"`, `x"dead beef"`, `x"dead\nbeef"`, `x"abc`} {
+	for _, bad := range []string{`x"abc"`, `x"a"`, `x"zz"`, `x"dead beef"`, `x"dead\nbeef"`, `x"abc`} {
 		t.Run("invalid_"+bad, func(t *testing.T) {
 			if _, err := TokenizeAll(bad); err == nil {
 				t.Errorf("TokenizeAll(%s) succeeded, want error", bad)
@@ -233,13 +232,31 @@ func TestLexerNULLinearScansAndFStringEscapes(t *testing.T) {
 		if _, err := TokenizeAll("f\"{\\x23 \\\"}\n1}\""); err != nil {
 			t.Fatalf("TokenizeAll escaped # comment in f-string = %v, want nil", err)
 		}
-		// Triple-quoted f-string with outer-escaped single-quoted string containing a single '"'.
-		toks, err := TokenizeAll(`f"""{\'a"b\'}"""`)
+		// Triple-quoted f-string with nested double-quoted string containing an escaped '"'.
+		toks, err := TokenizeAll(`f"""{"a\"b"}"""`)
 		if err != nil {
-			t.Fatalf("TokenizeAll triple-quoted f-string with nested single quote = %v, want nil", err)
+			t.Fatalf("TokenizeAll triple-quoted f-string with nested double quote = %v, want nil", err)
 		}
 		if len(toks) == 0 || toks[0].Type != token.TokenFString {
 			t.Fatalf("unexpected tokens: %+v", toks)
+		}
+		// Reject all single-quoted string/blob forms with ErrUnsupportedSyntax and a clear message.
+		for _, bad := range []string{
+			`'abc'`,
+			`'''abc'''`,
+			`r'abc'`,
+			`f'abc'`,
+			`x'00'`,
+			`f"{ 'a' }"`,
+			`f"{ r'a' }"`,
+			`f"{ f'a' }"`,
+			`f"{ x'00' }"`,
+			`f"{ \'a\' }"`,
+		} {
+			if _, err := TokenizeAll(bad); !errors.Is(err, ErrUnsupportedSyntax) ||
+				!strings.Contains(err.Error(), "single-quoted strings are not supported; use double quotes") {
+				t.Fatalf("TokenizeAll(%s) err = %v, want ErrUnsupportedSyntax with double-quote hint", bad, err)
+			}
 		}
 	})
 
@@ -248,10 +265,10 @@ func TestLexerNULLinearScansAndFStringEscapes(t *testing.T) {
 			name  string
 			input string
 		}{
-			{"triple_deep", "f\"{f'{f\"{`a\"b`}\"}'}\""},
+			{"triple_deep", "f\"\"\"{f\"\"\"{f\"{`a\"b`}\"}\"\"\"}\"\"\""},
 			{"double_escaped_both_quotes", "f\"{f\\\"{`a\\\"b'c`}\\\"}\""},
-			{"indirect_nested", "f\"{coalesce f\\\"{`a\\\"b`}\\\" 'x'}\""},
-			{"outer_escaped_single_quote_brace", "f\"{f\\\"{'a}b'}\\\"}\""},
+			{"indirect_nested", "f\"\"\"{coalesce f\"{`a\"b`}\" \"x\"}\"\"\""},
+			{"outer_escaped_double_quote_brace", "f\"{f\\\"{\\\"a}b\\\"}\\\"}\""},
 			{"outer_escaped_escaped_quote_brace", "f\"{f\\\"{coalesce(`a`, \\\\\\\"b}c\\\\\\\")}\\\"}\""},
 			{"outer_escaped_brace_backtick", "f\"{f\\\"\\{`a\\\"b`\\}\\\"}\""},
 			{"outer_escaped_comment_with_quote", "f\"{f\\\"{ # don't break \\\"here\\\"\n x }\\\"}\""},
@@ -269,7 +286,7 @@ func TestLexerNULLinearScansAndFStringEscapes(t *testing.T) {
 				if len(toks) != 1 || toks[0].Type != token.TokenFString {
 					t.Fatalf("TokenizeAll(%s) = %+v, want single TokenFString", tc.input, toks)
 				}
-				if tc.name == "outer_escaped_single_quote_brace" ||
+				if tc.name == "outer_escaped_double_quote_brace" ||
 					tc.name == "outer_escaped_escaped_quote_brace" ||
 					tc.name == "outer_escaped_brace_backtick" ||
 					tc.name == "outer_escaped_comment_with_quote" ||

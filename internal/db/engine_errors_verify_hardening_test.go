@@ -194,7 +194,7 @@ func TestEngineVerify_ConcurrentDDLSnapshotConsistency(t *testing.T) {
 	}
 	// Insert a TOASTed row to exercise forEachTableToast and Verify together.
 	big := strings.Repeat("x", 12000)
-	if _, err := eng.Exec(ctx, fmt.Sprintf(`insert base [ { id = 1, body = '%s' } ];`, big)); err != nil {
+	if _, err := eng.Exec(ctx, fmt.Sprintf(`insert base [ { id = 1, body = "%s" } ];`, big)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -339,7 +339,7 @@ func TestLazyVirtualTableProvider(t *testing.T) {
 		t.Fatalf("newExecContext VirtualTables = %T, want *lazyVirtualTableProvider", ectx.VirtualTables)
 	}
 
-	const q = `from information_schema.tables | filter table_name == 'widgets' | select { table_name }`
+	const q = `from information_schema.tables | filter table_name == "widgets" | select { table_name }`
 	rows, err := eng.Query(ctx, q)
 	if err != nil {
 		t.Fatalf("Query information_schema.tables: %v", err)
@@ -354,5 +354,32 @@ func TestLazyVirtualTableProvider(t *testing.T) {
 	}
 	if name != "widgets" {
 		t.Fatalf("table_name = %q, want widgets", name)
+	}
+}
+
+func TestEngine_RejectsSingleQuotedStrings(t *testing.T) {
+	ctx := t.Context()
+	eng := openInternalTestEngine(t, Options{})
+	if _, err := eng.Exec(ctx, `create table t { id = int primary_key, name = text };`); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		`from t | filter name == 'abc'`,
+		`from t | filter name == '''abc'''`,
+		`from t | filter name == r'abc'`,
+		`from t | filter name == f'abc'`,
+		`from t | filter name == x'00'`,
+		`from t | select { v = f"{ 'a' }" }`,
+	} {
+		_, err := eng.Query(ctx, bad)
+		if err == nil {
+			t.Fatalf("Query(%q) succeeded, want error", bad)
+		}
+		if _, ok := errors.AsType[*SyntaxError](err); !ok {
+			t.Fatalf("Query(%q) err = %T (%v), want *SyntaxError", bad, err, err)
+		}
+		if !strings.Contains(err.Error(), "single-quoted strings are not supported; use double quotes") {
+			t.Fatalf("Query(%q) err = %q, missing double-quote guidance", bad, err.Error())
+		}
 	}
 }

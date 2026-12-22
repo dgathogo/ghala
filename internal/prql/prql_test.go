@@ -45,9 +45,9 @@ func TestRenameColumnInExpr(t *testing.T) {
 	}{
 		{"simple", "age >= 0", "age", "years", "years >= 0"},
 		{"repeated", "age >= 0 && age <= 150", "age", "years", "years >= 0 && years <= 150"},
-		{"no match", "name != ''", "age", "years", "name != ''"},
+		{"no match", `name != ""`, "age", "years", `name != ""`},
 		{"other column", "b > age", "age", "years", "b > years"},
-		{"string literal untouched", "name == 'age'", "age", "years", "name == 'age'"},
+		{"string literal untouched", `name == "age"`, "age", "years", `name == "age"`},
 		{"quoted identifier", "`age` >= 0", "age", "years", "years >= 0"},
 		{"case-insensitive", "AGE >= 0", "age", "years", "years >= 0"},
 		{"prefix not matched", "age_limit > 0", "age", "years", "age_limit > 0"},
