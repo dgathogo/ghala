@@ -357,7 +357,7 @@ func planFilterStack(f *LogicalFilter, orderBy []ir.SortField, pctx physCtx) (Ph
 		metas := metasFromColumns(in.Schema(), in)
 		conjuncts := splitConjuncts(f.Predicate)
 		_, emptyIdx := buildColumnBounds(conjuncts, metas, pctx.opts.Folder)
-		if emptyIdx >= 0 && allErrorFreeExprs(conjuncts[:emptyIdx+1]) {
+		if emptyIdx >= 0 && allErrorFreeExprs(conjuncts) {
 			return &PhysicalEmpty{Columns: cloneColumns(f.Schema())}, nil
 		}
 		physIn, err := toPhysical(in, pctx)
@@ -414,7 +414,7 @@ func planTableAccess(
 
 	upstreamNeed := pctx.scanNeeded[scan]
 	candidates, emptyIdx := buildAccessCandidates(scan, conjuncts, orderBy, upstreamNeed, pctx)
-	if emptyIdx >= 0 && allErrorFreeExprs(conjuncts[:emptyIdx+1]) {
+	if emptyIdx >= 0 && allErrorFreeExprs(conjuncts) {
 		return &PhysicalEmpty{Columns: cloneColumns(scan.Columns)}, nil
 	}
 
@@ -425,7 +425,7 @@ func planTableAccess(
 		}
 	}
 
-	if len(conjuncts) > 0 {
+	if len(conjuncts) > 0 && emptyIdx < 0 {
 		if unionNode, unionEmpty, ok := tryPlanIndexUnion(scan, conjuncts, orderBy, best.score, pctx); ok {
 			if unionEmpty {
 				return &PhysicalEmpty{Columns: cloneColumns(scan.Columns)}, nil
@@ -448,8 +448,12 @@ func buildAccessCandidates(
 	metas := metasFromColumns(scan.Columns, scan)
 
 	boundsByCol, emptyIdx := buildColumnBounds(conjuncts, metas, pctx.opts.Folder)
-	if emptyIdx >= 0 && allErrorFreeExprs(conjuncts[:emptyIdx+1]) {
-		return nil, emptyIdx
+	if emptyIdx >= 0 {
+		if allErrorFreeExprs(conjuncts) {
+			return nil, emptyIdx
+		}
+		// Keep an unbounded table scan so fallible trailing conjuncts still evaluate.
+		return []accessCand{{isTable: true, subsumedConjs: make(map[int]bool)}}, emptyIdx
 	}
 
 	var candidates []accessCand
@@ -511,8 +515,11 @@ func buildAccessCandidates(
 			} else {
 				var exprEmptyIdx int
 				bs, exprEmptyIdx = buildExprKeyBound(conjuncts, rk, pctx.opts.Folder)
-				if exprEmptyIdx >= 0 && allErrorFreeExprs(conjuncts[:exprEmptyIdx+1]) && isPureErrorFreeExpr(rk.expr) {
-					return nil, exprEmptyIdx
+				if exprEmptyIdx >= 0 && isPureErrorFreeExpr(rk.expr) {
+					if allErrorFreeExprs(conjuncts) {
+						return nil, exprEmptyIdx
+					}
+					return []accessCand{{isTable: true, subsumedConjs: make(map[int]bool)}}, exprEmptyIdx
 				}
 				hasBound = bs != nil
 			}
@@ -694,7 +701,7 @@ func tryPlanIndexUnion(
 			dConjs := splitConjuncts(d)
 			cands, emptyIdx := buildAccessCandidates(scan, dConjs, nil, nil, pctx)
 			if emptyIdx >= 0 {
-				if allErrorFreeExprs(dConjs) {
+				if allErrorFreeExprs(dConjs) && allErrorFreeExprs(conjuncts) {
 					continue
 				}
 				aborted = true
@@ -767,7 +774,7 @@ func tryPlanIndexUnion(
 			continue
 		}
 		if len(branches) == 0 {
-			if allErrorFreeExprs(conjuncts[:ci+1]) {
+			if allErrorFreeExprs(conjuncts) {
 				return nil, true, true
 			}
 			continue

@@ -297,10 +297,10 @@ func simplifyOuterSide(
 			return ir.JoinInner
 		}
 		if rejRight {
-			return ir.JoinLeft
+			return ir.JoinRight
 		}
 		if rejLeft {
-			return ir.JoinRight
+			return ir.JoinLeft
 		}
 	}
 	return side
@@ -334,10 +334,16 @@ func exprSideUse(e ir.Expr, leftLen int) (usesLeft, usesRight bool) {
 				usesRight = true
 			}
 		case *ir.RowRef:
-			if ex.Offset < leftLen {
+			if ex.Offset < 0 || len(ex.Names) == 0 {
 				usesLeft = true
-			} else {
 				usesRight = true
+			} else {
+				if ex.Offset < leftLen {
+					usesLeft = true
+				}
+				if ex.Offset >= leftLen || len(ex.Names) > leftLen-ex.Offset {
+					usesRight = true
+				}
 			}
 		}
 		return !usesLeft || !usesRight

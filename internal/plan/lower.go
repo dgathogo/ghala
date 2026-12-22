@@ -16,11 +16,16 @@ const maxSubqueryDepth = 64
 // MaxViewExpansionDepth bounds recursive persisted view expansion depth.
 const MaxViewExpansionDepth = 16
 
+// MaxTotalViewExpansions bounds total persisted view expansions per query plan.
+const MaxTotalViewExpansions = 64
+
 type lowerState struct {
-	visited   map[*ir.Pipeline]bool
-	depth     int
-	viewStack []string
-	viewDepth int
+	visited        map[*ir.Pipeline]bool
+	depth          int
+	viewStack      []string
+	viewDepth      int
+	viewExpansions *int
+	compiledViews  map[string]*ir.Pipeline
 }
 
 func lowerPipeline(
@@ -169,16 +174,34 @@ func expandViewSource(v *catalog.ViewDef, alias string, opts OptimizeOptions, st
 	if st.viewDepth >= MaxViewExpansionDepth {
 		return nil, fmt.Errorf("%w: view expansion depth exceeds %d", ErrCyclicPlan, MaxViewExpansionDepth)
 	}
-	vp, err := prql.CompileQuery(v.CanonicalQuery, opts.Catalog)
-	if err != nil {
-		return nil, err
+	if st.viewExpansions == nil {
+		var count int
+		st.viewExpansions = &count
+	}
+	if *st.viewExpansions >= MaxTotalViewExpansions {
+		return nil, fmt.Errorf("%w: total view expansions exceed %d", ErrCyclicPlan, MaxTotalViewExpansions)
+	}
+	*st.viewExpansions++
+	if st.compiledViews == nil {
+		st.compiledViews = make(map[string]*ir.Pipeline)
+	}
+	vp, cached := st.compiledViews[lowerName]
+	if !cached {
+		var err error
+		vp, err = prql.CompileQuery(v.CanonicalQuery, opts.Catalog)
+		if err != nil {
+			return nil, err
+		}
+		st.compiledViews[lowerName] = vp
 	}
 	nextStack := append(slices.Clone(st.viewStack), lowerName)
 	subSt := lowerState{
-		visited:   make(map[*ir.Pipeline]bool),
-		depth:     0,
-		viewStack: nextStack,
-		viewDepth: st.viewDepth + 1,
+		visited:        make(map[*ir.Pipeline]bool),
+		depth:          0,
+		viewStack:      nextStack,
+		viewDepth:      st.viewDepth + 1,
+		viewExpansions: st.viewExpansions,
+		compiledViews:  st.compiledViews,
 	}
 	node, err := lowerPipeline(vp, baseOpts(opts), subSt)
 	if err != nil {

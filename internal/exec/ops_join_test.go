@@ -1128,3 +1128,57 @@ func TestExecJoin_RegressionsCoalesceSemiStructEnumAndFullEmpty(t *testing.T) {
 	}
 	_ = opEnumNLJ.Close()
 }
+
+func TestExecJoin_FullJoinNullRejectingFilters(t *testing.T) {
+	db := buildJoinExecDB(t, 4*1024*1024, 3, false)
+	// Users: 1 (no orders), 2 (2 orders), 3 (no orders).
+	// Orders: 2 for user 2, 2 with user_id=NULL, 1 orphan with user_id=102.
+
+	// (a) Right-only null-rejecting filter simplifies FULL -> RIGHT and preserves unmatched right rows.
+	qRight := `from users | join side:full orders (users.id == orders.user_id) | filter orders.id > 0 | select { users.id, orders.id }`
+	rowsR, _, physR := runQuery(t, db, qRight, nil)
+	if !strings.Contains(physR.Explain(), "side=right") {
+		t.Fatalf("FULL+right filter expected side=right, got:\n%s", physR.Explain())
+	}
+	if len(rowsR) != 5 {
+		t.Fatalf("FULL+right filter got %d rows (%v), want 5", len(rowsR), formatRowsSorted(rowsR))
+	}
+	unmatchedRight := 0
+	for _, r := range rowsR {
+		if r[0].IsNull() && !r[1].IsNull() {
+			unmatchedRight++
+		}
+	}
+	if unmatchedRight != 3 {
+		t.Fatalf("FULL+right filter unmatched right rows = %d, want 3", unmatchedRight)
+	}
+
+	// (b) Left-only null-rejecting filter simplifies FULL -> LEFT and preserves unmatched left rows.
+	qLeft := `from users | join side:full orders (users.id == orders.user_id) | filter users.id > 0 | select { users.id, orders.id }`
+	rowsL, _, physL := runQuery(t, db, qLeft, nil)
+	if !strings.Contains(physL.Explain(), "side=left") {
+		t.Fatalf("FULL+left filter expected side=left, got:\n%s", physL.Explain())
+	}
+	if len(rowsL) != 4 {
+		t.Fatalf("FULL+left filter got %d rows (%v), want 4", len(rowsL), formatRowsSorted(rowsL))
+	}
+	unmatchedLeft := 0
+	for _, r := range rowsL {
+		if !r[0].IsNull() && r[1].IsNull() {
+			unmatchedLeft++
+		}
+	}
+	if unmatchedLeft != 2 {
+		t.Fatalf("FULL+left filter unmatched left rows = %d, want 2", unmatchedLeft)
+	}
+
+	// (c) Both null-rejecting simplifies FULL -> INNER and keeps only matched rows.
+	qInner := `from users | join side:full orders (users.id == orders.user_id) | filter (users.id > 0 && orders.id > 0) | select { users.id, orders.id }`
+	rowsI, _, physI := runQuery(t, db, qInner, nil)
+	if !strings.Contains(physI.Explain(), "side=inner") {
+		t.Fatalf("FULL+both filter expected side=inner, got:\n%s", physI.Explain())
+	}
+	if len(rowsI) != 2 {
+		t.Fatalf("FULL+both filter got %d rows (%v), want 2", len(rowsI), formatRowsSorted(rowsI))
+	}
+}

@@ -8,7 +8,12 @@ func OptimizeQuery(p *ir.Pipeline, opts OptimizeOptions) (*PhysicalPlan, error) 
 		return nil, ErrInvalidPlan
 	}
 
-	logical, err := lowerPipeline(p, opts, lowerState{visited: make(map[*ir.Pipeline]bool)})
+	var viewExp int
+	logical, err := lowerPipeline(p, opts, lowerState{
+		visited:        make(map[*ir.Pipeline]bool),
+		viewExpansions: &viewExp,
+		compiledViews:  make(map[string]*ir.Pipeline),
+	})
 	if err != nil {
 		return nil, err
 	}

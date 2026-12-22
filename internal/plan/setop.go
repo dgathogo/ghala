@@ -364,34 +364,9 @@ func pushFilterIntoSetOp(pred ir.Expr, s *LogicalSetOp) LogicalNode {
 }
 
 func applyPushedSetOpFilter(branch LogicalNode, conjuncts []ir.Expr) LogicalNode {
-	var kept []ir.Expr
-	for _, c := range conjuncts {
-		fc, err := foldExpr(c, nil, 0)
-		if err != nil {
-			kept = append(kept, c)
-			continue
-		}
-		b, isBool, isNull := evalBoolConst(fc)
-		if isNull || (isBool && !b) {
-			if allErrorFreeExprs(kept) {
-				return &LogicalEmpty{Columns: cloneColumns(branch.Schema())}
-			}
-			kept = append(kept, fc)
-			continue
-		}
-		if isBool && b {
-			continue
-		}
-		if simplified, drop, empty := simplifyFilterAtom(fc, branch); empty {
-			if allErrorFreeExprs(kept) {
-				return &LogicalEmpty{Columns: cloneColumns(branch.Schema())}
-			}
-			kept = append(kept, simplified)
-		} else if drop {
-			continue
-		} else {
-			kept = append(kept, simplified)
-		}
+	kept, empty := simplifyFilterConjuncts(conjuncts, branch, true)
+	if empty {
+		return &LogicalEmpty{Columns: cloneColumns(branch.Schema())}
 	}
 	if len(kept) == 0 {
 		return branch

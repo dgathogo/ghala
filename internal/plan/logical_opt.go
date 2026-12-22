@@ -60,30 +60,9 @@ func foldAndSimplify(node LogicalNode, opts OptimizeOptions) (LogicalNode, error
 		if err != nil {
 			return nil, err
 		}
-		conjuncts := splitConjuncts(foldedPred)
-		kept := make([]ir.Expr, 0, len(conjuncts))
-		for _, c := range conjuncts {
-			b, isBool, isNull := evalBoolConst(c)
-			if isNull || (isBool && !b) {
-				if allErrorFreeExprs(kept) {
-					return &LogicalEmpty{Columns: cloneColumns(n.Schema())}, nil
-				}
-				kept = append(kept, c)
-				continue
-			}
-			if isBool && b {
-				continue
-			}
-			if simplified, drop, empty := simplifyFilterAtom(c, in); empty {
-				if allErrorFreeExprs(kept) {
-					return &LogicalEmpty{Columns: cloneColumns(n.Schema())}, nil
-				}
-				kept = append(kept, simplified)
-			} else if drop {
-				continue
-			} else {
-				kept = append(kept, simplified)
-			}
+		kept, empty := simplifyFilterConjuncts(splitConjuncts(foldedPred), in, false)
+		if empty {
+			return &LogicalEmpty{Columns: cloneColumns(n.Schema())}, nil
 		}
 		if len(kept) == 0 {
 			return in, nil
@@ -150,14 +129,64 @@ func foldAndSimplify(node LogicalNode, opts OptimizeOptions) (LogicalNode, error
 	}
 }
 
-func simplifyFilterAtom(e ir.Expr, input LogicalNode) (out ir.Expr, drop, empty bool) {
+func simplifyFilterConjuncts(conjuncts []ir.Expr, input LogicalNode, foldEach bool) ([]ir.Expr, bool) {
+	kept := make([]ir.Expr, 0, len(conjuncts))
+	for i, c := range conjuncts {
+		fc := c
+		if foldEach {
+			folded, err := foldExpr(c, nil, 0)
+			if err != nil {
+				kept = append(kept, c)
+				continue
+			}
+			fc = folded
+		}
+		b, isBool, isNull := evalBoolConst(fc)
+		if isBool && !b {
+			if allErrorFreeExprs(kept) {
+				return nil, true
+			}
+			kept = append(kept, fc)
+			continue
+		}
+		if isNull {
+			if allErrorFreeExprs(kept) && allErrorFreeExprs(conjuncts[i+1:]) {
+				return nil, true
+			}
+			kept = append(kept, fc)
+			continue
+		}
+		if isBool && b {
+			continue
+		}
+		simplified, drop, isFalse, isUnknown := simplifyFilterAtom(fc, input)
+		if isFalse {
+			if allErrorFreeExprs(kept) {
+				return nil, true
+			}
+			kept = append(kept, simplified)
+		} else if isUnknown {
+			if allErrorFreeExprs(kept) && allErrorFreeExprs(conjuncts[i+1:]) {
+				return nil, true
+			}
+			kept = append(kept, simplified)
+		} else if drop {
+			continue
+		} else {
+			kept = append(kept, simplified)
+		}
+	}
+	return kept, false
+}
+
+func simplifyFilterAtom(e ir.Expr, input LogicalNode) (out ir.Expr, drop, isFalse, isUnknown bool) {
 	if isNull, ok := e.(*ir.IsNull); ok {
 		if ref, ok := isNull.Expr.(*ir.ColumnRef); ok && len(ref.Path) == 0 {
 			if nullable, known := columnNullability(input, ref.Index); known && !nullable {
 				if isNull.Not {
-					return e, true, false
+					return e, true, false, false
 				}
-				return e, false, true
+				return e, false, true, false
 			}
 		}
 	}
@@ -166,11 +195,11 @@ func simplifyFilterAtom(e ir.Expr, input LogicalNode) (out ir.Expr, drop, empty 
 			isPureErrorFreeExpr(bin.Left) && isPureErrorFreeExpr(bin.Right) {
 			switch bin.Op {
 			case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
-				return e, false, true
+				return e, false, false, true
 			}
 		}
 	}
-	return e, false, false
+	return e, false, false, false
 }
 
 func isNullLiteralExpr(e ir.Expr) bool {
@@ -280,8 +309,14 @@ func pushFilterDown(pred ir.Expr, input LogicalNode) LogicalNode {
 		cp.Input = pushed
 		return &cp
 	case *LogicalFilter:
-		merged := append(splitConjuncts(in.Predicate), splitConjuncts(pred)...)
-		return pushFilterDown(joinConjuncts(merged), in.Input)
+		if allErrorFreeExprs(splitConjuncts(pred)) {
+			merged := append(splitConjuncts(in.Predicate), splitConjuncts(pred)...)
+			return pushFilterDown(joinConjuncts(merged), in.Input)
+		}
+		return &LogicalFilter{
+			Input:     in,
+			Predicate: pred,
+		}
 	case *LogicalProject:
 		conjuncts := splitConjuncts(pred)
 		var pushable, stay []ir.Expr

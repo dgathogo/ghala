@@ -227,20 +227,8 @@ func TestPlanJoin_OuterToInnerSimplification(t *testing.T) {
 		}
 	}
 
-	// FULL -> LEFT, FULL -> RIGHT, FULL -> INNER.
-	qFullLeft := `from users | join side:full logs (users.id == logs.user_id) | filter logs.tag == "ok"`
-	pFullLeft, err := plan.OptimizeQuery(
-		compilePipeline(t, cat, qFullLeft),
-		plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(pFullLeft.Explain(), "side=left") {
-		t.Fatalf("FULL->LEFT got:\n%s", pFullLeft.Explain())
-	}
-
-	qFullRight := `from users | join side:full logs (users.id == logs.user_id) | filter users.age > 10`
+	// FULL -> RIGHT, FULL -> LEFT, FULL -> INNER.
+	qFullRight := `from users | join side:full logs (users.id == logs.user_id) | filter logs.tag == "ok"`
 	pFullRight, err := plan.OptimizeQuery(
 		compilePipeline(t, cat, qFullRight),
 		plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}},
@@ -250,6 +238,18 @@ func TestPlanJoin_OuterToInnerSimplification(t *testing.T) {
 	}
 	if !strings.Contains(pFullRight.Explain(), "side=right") {
 		t.Fatalf("FULL->RIGHT got:\n%s", pFullRight.Explain())
+	}
+
+	qFullLeft := `from users | join side:full logs (users.id == logs.user_id) | filter users.age > 10`
+	pFullLeft, err := plan.OptimizeQuery(
+		compilePipeline(t, cat, qFullLeft),
+		plan.OptimizeOptions{Catalog: cat, Folder: execFolder{}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(pFullLeft.Explain(), "side=left") {
+		t.Fatalf("FULL->LEFT got:\n%s", pFullLeft.Explain())
 	}
 
 	qFullInner := `from users | join side:full logs (users.id == logs.user_id) | filter (users.age > 10 && logs.tag == "ok")`
