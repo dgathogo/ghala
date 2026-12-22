@@ -30,8 +30,8 @@ func (p *Parser) ParsePipeline() (*PipelineStmt, error) {
 	stmt.Explain = explain
 	stmt.Analyze = analyze
 	// A pipeline ends at a new statement; a single-pipeline entry point must not
-	// silently drop it.
-	p.skipSeparators()
+	// silently drop trailing tokens or stray pipes.
+	p.skipStatementTerminators()
 	if p.cur().Type != token.TokenEOF {
 		return nil, &ParseError{
 			Pos: p.cur().Pos,
