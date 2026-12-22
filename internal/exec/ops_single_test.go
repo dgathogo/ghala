@@ -2530,7 +2530,24 @@ func TestIndexUnionExecutionAndSafety(t *testing.T) {
 
 	// 3. WorkMem exhaustion during IndexUnion RowKey dedup returns ErrMemoryLimitExceeded.
 	cpBig, _ := compileAndBuild(t, db.cat, `from users | filter id <= 50 || org_id == 1 | select { id }`)
-	tinyMem := eval.NewMemoryAccount(1600, nil)
+	var openMemBytes int64
+	if err := db.pager.View(ctx, func(rtx *pager.ReadTx) error {
+		probeMem := eval.NewMemoryAccount(eval.DefaultWorkMemBytes, nil)
+		op, err := cpBig.NewExecution(&exec.ExecContext{PageReader: rtx, Catalog: db.cat, Mem: probeMem})
+		if err != nil {
+			return err
+		}
+		defer func() { _ = op.Close() }()
+		if err := op.Open(ctx); err != nil {
+			return err
+		}
+		openMemBytes = probeMem.Used()
+		return op.Close()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Budget just above Open()'s allocation so Open succeeds and Next triggers dedup OOM.
+	tinyMem := eval.NewMemoryAccount(openMemBytes+8, nil)
 	if err := db.pager.View(ctx, func(rtx *pager.ReadTx) error {
 		op, err := cpBig.NewExecution(&exec.ExecContext{
 			PageReader: rtx,
@@ -2541,13 +2558,14 @@ func TestIndexUnionExecutionAndSafety(t *testing.T) {
 			return err
 		}
 		defer func() { _ = op.Close() }()
-		if err = op.Open(ctx); err == nil {
-			for {
-				var ch *eval.Chunk
-				ch, err = op.Next(ctx)
-				if err != nil || ch == nil {
-					break
-				}
+		if err = op.Open(ctx); err != nil {
+			return fmt.Errorf("expected Open to succeed before dedup OOM, got %w", err)
+		}
+		for {
+			var ch *eval.Chunk
+			ch, err = op.Next(ctx)
+			if err != nil || ch == nil {
+				break
 			}
 		}
 		if !errors.Is(err, eval.ErrMemoryLimitExceeded) {

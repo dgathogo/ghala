@@ -302,6 +302,7 @@ func decodeProjectedRowIntoChunk(
 	recColIdxs []int,
 	rowKeyPos int,
 	maxValBytes uint32,
+	mem *eval.MemoryAccount,
 	valBuf []record.Value,
 	dst *eval.Chunk,
 ) ([]record.Value, error) {
@@ -312,11 +313,41 @@ func decodeProjectedRowIntoChunk(
 		if err != nil {
 			return valBuf, err
 		}
+		var reservedToast int64
+		defer func() {
+			if mem != nil && reservedToast > 0 {
+				mem.Release(reservedToast)
+			}
+		}()
 		for i, colIdx := range recColIdxs {
 			if !vals[i].IsToast() {
 				continue
 			}
-			resolved, err := record.DetoastValue(ctx, r, recSchema.Column(colIdx), vals[i], maxValBytes)
+			ptr := vals[i].Toast()
+			if err := record.ValidateToastPointer(ptr); err != nil {
+				return vals, err
+			}
+			effMax := maxValBytes
+			if effMax == 0 {
+				effMax = record.DefaultMaxValueBytes
+			}
+			if ptr.TotalByteLen > effMax {
+				return vals, fmt.Errorf("%w: TOAST value %d exceeds limit %d",
+					record.ErrValueTooLarge, ptr.TotalByteLen, effMax)
+			}
+			col := recSchema.Column(colIdx)
+			if col.Type == record.TypeStruct && ptr.TotalByteLen > uint32(record.MaxStructBytes) {
+				return vals, fmt.Errorf("%w: TOAST struct %d exceeds limit %d",
+					record.ErrStructTooLarge, ptr.TotalByteLen, record.MaxStructBytes)
+			}
+			est := int64(ptr.TotalByteLen)
+			if mem != nil && est > 0 {
+				if err := mem.Reserve(est); err != nil {
+					return vals, err
+				}
+				reservedToast += est
+			}
+			resolved, err := record.DetoastValue(ctx, r, col, vals[i], maxValBytes)
 			if err != nil {
 				return vals, err
 			}

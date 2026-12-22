@@ -323,21 +323,31 @@ func sortHits(hits []SearchHit) {
 	})
 }
 
-func executeCursor(ctx context.Context, root clauseCursor, topK int) ([]SearchHit, error) {
+func executeCursor(
+	ctx context.Context,
+	root clauseCursor,
+	topK int,
+	reserve func(int) error,
+) ([]SearchHit, error) {
 	switch c := root.(type) {
 	case *orCursor:
 		if topK > 0 {
-			return runOrBMW(ctx, c, topK)
+			return runOrBMW(ctx, c, topK, reserve)
 		}
 	case *andCursor:
 		if topK > 0 {
-			return runAndBMW(ctx, c, topK)
+			return runAndBMW(ctx, c, topK, reserve)
 		}
 	}
-	return runGenericCursor(ctx, root, topK)
+	return runGenericCursor(ctx, root, topK, reserve)
 }
 
-func runGenericCursor(ctx context.Context, c clauseCursor, topK int) ([]SearchHit, error) {
+func runGenericCursor(
+	ctx context.Context,
+	c clauseCursor,
+	topK int,
+	reserve func(int) error,
+) ([]SearchHit, error) {
 	if !c.skipTo(math.MinInt64) {
 		return nil, c.lastErr()
 	}
@@ -379,8 +389,18 @@ func runGenericCursor(ctx context.Context, c clauseCursor, topK int) ([]SearchHi
 		}
 		hit := SearchHit{RowKey: docID, Score: sc}
 		if topK <= 0 {
+			if reserve != nil {
+				if err := reserve(1); err != nil {
+					return nil, err
+				}
+			}
 			allHits = append(allHits, hit)
 		} else {
+			if reserve != nil && len(topHeap) < topK {
+				if err := reserve(1); err != nil {
+					return nil, err
+				}
+			}
 			pushTopHit(&topHeap, topK, docID, sc)
 		}
 
@@ -399,7 +419,7 @@ func runGenericCursor(ctx context.Context, c clauseCursor, topK int) ([]SearchHi
 	return topHeap, nil
 }
 
-func runAndBMW(ctx context.Context, ac *andCursor, topK int) ([]SearchHit, error) {
+func runAndBMW(ctx context.Context, ac *andCursor, topK int, reserve func(int) error) ([]SearchHit, error) {
 	if !ac.evalOrder[0].skipTo(math.MinInt64) {
 		if ac.evalOrder[0].lastErr() != nil {
 			return nil, ac.evalOrder[0].lastErr()
@@ -489,6 +509,11 @@ func runAndBMW(ctx context.Context, ac *andCursor, topK int) ([]SearchHit, error
 		if ac.err != nil {
 			return nil, ac.err
 		}
+		if reserve != nil && len(topHeap) < topK {
+			if err := reserve(1); err != nil {
+				return nil, err
+			}
+		}
 		pushTopHit(&topHeap, topK, cand, sc)
 
 		if !ac.evalOrder[0].next() {
@@ -510,7 +535,7 @@ type indexedClause struct {
 	rk  int64
 }
 
-func runOrBMW(ctx context.Context, oc *orCursor, topK int) ([]SearchHit, error) {
+func runOrBMW(ctx context.Context, oc *orCursor, topK int, reserve func(int) error) ([]SearchHit, error) {
 	active := make([]indexedClause, 0, len(oc.clauses))
 	for i, c := range oc.clauses {
 		if c.skipTo(math.MinInt64) {
@@ -545,7 +570,7 @@ func runOrBMW(ctx context.Context, oc *orCursor, topK int) ([]SearchHit, error) 
 
 		if len(topHeap) < topK {
 			docID := active[0].rk
-			if err := scoreAndAdvanceAt(active, docID, slotScores, slotMatched, &topHeap, topK); err != nil {
+			if err := scoreAndAdvanceAt(active, docID, slotScores, slotMatched, &topHeap, topK, reserve); err != nil {
 				return nil, err
 			}
 			active = compactActive(active)
@@ -635,7 +660,7 @@ func runOrBMW(ctx context.Context, oc *orCursor, topK int) ([]SearchHit, error) 
 			continue
 		}
 
-		if err := scoreAndAdvanceAt(active, pivotDoc, slotScores, slotMatched, &topHeap, topK); err != nil {
+		if err := scoreAndAdvanceAt(active, pivotDoc, slotScores, slotMatched, &topHeap, topK, reserve); err != nil {
 			return nil, err
 		}
 		active = compactActive(active)
@@ -652,6 +677,7 @@ func scoreAndAdvanceAt(
 	slotMatched []bool,
 	topHeap *minHitHeap,
 	topK int,
+	reserve func(int) error,
 ) error {
 	for i := range active {
 		if active[i].rk != docID {
@@ -682,6 +708,11 @@ func scoreAndAdvanceAt(
 		}
 	}
 
+	if reserve != nil && len(*topHeap) < topK {
+		if err := reserve(1); err != nil {
+			return err
+		}
+	}
 	pushTopHit(topHeap, topK, docID, total)
 	return nil
 }

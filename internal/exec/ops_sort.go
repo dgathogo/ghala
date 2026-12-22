@@ -983,10 +983,19 @@ func (o *topNOp) materializeTopN(ctx context.Context) error {
 			&o.colAllNull,
 			func(col int, from, to eval.ColumnType) error {
 				if from.Type == record.TypeInt && to.Type == record.TypeFloat {
+					widened := false
 					for idx := range o.heap {
 						v := o.heap[idx].vals[col]
 						if !v.IsNull() && v.Type() == record.TypeInt {
 							o.heap[idx].vals[col] = record.FloatValue(float64(v.Int64()))
+							widened = true
+						}
+					}
+					if widened && len(o.heap) > 1 {
+						for idx := len(o.heap)/2 - 1; idx >= 0; idx-- {
+							if err := o.siftDown(idx); err != nil {
+								return err
+							}
 						}
 					}
 				}

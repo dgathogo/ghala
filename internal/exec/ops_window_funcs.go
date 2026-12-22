@@ -495,11 +495,26 @@ func (o *windowOp) evalWinCallAtRow(p *winPartition, r, ci int) (record.Value, e
 		spec := &o.tmpl.aggSpecs[call.aggIdx]
 		targetUpTo := r
 		if o.tmpl.frame.Kind == ir.FrameRange {
-			_, pHi, err := o.peerRange(p, r)
-			if err != nil {
-				return record.Value{}, err
+			if o.runningUpTo < r {
+				if len(o.tmpl.orderKeys) == 0 {
+					targetUpTo = len(p.rows) - 1
+				} else {
+					hi := r
+					for hi+1 < len(p.rows) {
+						c, err := o.compareOrderRows(p.rows[hi+1], p.rows[r])
+						if err != nil {
+							return record.Value{}, err
+						}
+						if c != 0 {
+							break
+						}
+						hi++
+					}
+					targetUpTo = hi
+				}
+			} else {
+				targetUpTo = o.runningUpTo
 			}
-			targetUpTo = pHi
 		}
 		for o.runningUpTo < targetUpTo {
 			o.runningUpTo++

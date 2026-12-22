@@ -200,6 +200,18 @@ func (o *ftsSearchOp) Open(ctx context.Context) error {
 	}
 
 	prevReads := o.reader.reads
+	var reserveFn func(int) error
+	if o.mem != nil {
+		reserveFn = func(count int) error {
+			delta := int64(count) * ftsHitMemBytes
+			if err := o.mem.Reserve(delta); err != nil {
+				return err
+			}
+			o.reservedBytes += delta
+			o.stats.AllocBytes += delta
+			return nil
+		}
+	}
 	hits, err := ftsindex.Search(ctx, &o.reader, o.tmpl.textIndex.RootPageID, qVal.Text(), ftsindex.SearchOptions{
 		Mode:          o.tmpl.mode,
 		ColumnNames:   o.tmpl.textIndex.Columns,
@@ -207,36 +219,52 @@ func (o *ftsSearchOp) Open(ctx context.Context) error {
 		Weights:       o.tmpl.weights,
 		TopK:          o.tmpl.topK,
 		Cache:         o.env.ftsCache,
+		Reserve:       reserveFn,
 	})
 	o.stats.PagesRead += o.reader.reads - prevReads
 	if err != nil {
+		o.releaseReserved()
 		return err
 	}
 	if len(hits) == 0 {
+		o.releaseReserved()
 		return nil
 	}
 
 	needMem := int64(len(hits)) * ftsHitMemBytes
-	if needMem > 0 && o.mem != nil {
-		if err := o.mem.Reserve(needMem); err != nil {
+	if needMem > o.reservedBytes && o.mem != nil {
+		delta := needMem - o.reservedBytes
+		if err := o.mem.Reserve(delta); err != nil {
+			o.releaseReserved()
 			return err
 		}
 		o.reservedBytes = needMem
-		o.stats.AllocBytes += needMem
+		o.stats.AllocBytes += delta
 	}
 
 	ch, err := eval.NewChunk(o.outSchema, eval.DefaultBatchSize, o.mem)
 	if err != nil {
-		if o.mem != nil && o.reservedBytes > 0 {
-			o.mem.Release(o.reservedBytes)
-			o.reservedBytes = 0
-		}
+		o.releaseReserved()
 		return err
 	}
 	o.outChunk = ch
 	o.stats.AllocBytes += ch.EstimatedBytes()
 	o.hits = hits
 	return nil
+}
+
+func (o *ftsSearchOp) releaseReserved() {
+	if o.mem != nil && o.reservedBytes > 0 {
+		o.mem.Release(o.reservedBytes)
+		o.reservedBytes = 0
+	}
+}
+
+func (o *trigramScanOp) releaseReserved() {
+	if o.mem != nil && o.reservedBytes > 0 {
+		o.mem.Release(o.reservedBytes)
+		o.reservedBytes = 0
+	}
 }
 
 func (o *ftsSearchOp) Next(ctx context.Context) (*eval.Chunk, error) {
@@ -503,36 +531,38 @@ func (o *trigramScanOp) Open(ctx context.Context) error {
 	}
 
 	prevReads := o.reader.reads
+	var reserveFn func(int) error
+	if o.mem != nil {
+		reserveFn = func(count int) error {
+			delta := int64(count) * trigramRowKeyMemBytes
+			if err := o.mem.Reserve(delta); err != nil {
+				return err
+			}
+			o.reservedBytes += delta
+			o.stats.AllocBytes += delta
+			return nil
+		}
+	}
 	rowKeys, err := ftsindex.IntersectTrigrams(
 		ctx,
 		&o.reader,
 		o.tmpl.textIndex.RootPageID,
 		tris,
-		ftsindex.TrigramOptions{Cache: o.env.ftsCache},
+		ftsindex.TrigramOptions{Cache: o.env.ftsCache, Reserve: reserveFn},
 	)
 	o.stats.PagesRead += o.reader.reads - prevReads
 	if err != nil {
+		o.releaseReserved()
 		return err
 	}
 	if len(rowKeys) == 0 {
+		o.releaseReserved()
 		return nil
-	}
-
-	needMem := int64(len(rowKeys)) * trigramRowKeyMemBytes
-	if needMem > 0 && o.mem != nil {
-		if err := o.mem.Reserve(needMem); err != nil {
-			return err
-		}
-		o.reservedBytes = needMem
-		o.stats.AllocBytes += needMem
 	}
 
 	ch, err := eval.NewChunk(o.outSchema, eval.DefaultBatchSize, o.mem)
 	if err != nil {
-		if o.mem != nil && o.reservedBytes > 0 {
-			o.mem.Release(o.reservedBytes)
-			o.reservedBytes = 0
-		}
+		o.releaseReserved()
 		return err
 	}
 	o.outChunk = ch
@@ -593,7 +623,7 @@ func (o *trigramScanOp) Next(ctx context.Context) (*eval.Chunk, error) {
 		}
 		vb, err := decodeProjectedRowIntoChunk(
 			ctx, &o.reader, rk, rowBytes, o.tmpl.recSchema, o.tmpl.recProjInts,
-			o.tmpl.rowKeyPos, o.env.maxValueBytes, o.valBuf, o.outChunk,
+			o.tmpl.rowKeyPos, o.env.maxValueBytes, o.mem, o.valBuf, o.outChunk,
 		)
 		o.valBuf = vb
 		if err != nil {
@@ -646,7 +676,7 @@ func (o *trigramScanOp) nextFallback(ctx context.Context) (*eval.Chunk, error) {
 			}
 			vb, err := decodeProjectedRowIntoChunk(
 				ctx, &o.reader, k, rowBytes, o.tmpl.recSchema, o.tmpl.recProjInts,
-				o.tmpl.rowKeyPos, o.env.maxValueBytes, o.valBuf, o.outChunk,
+				o.tmpl.rowKeyPos, o.env.maxValueBytes, o.mem, o.valBuf, o.outChunk,
 			)
 			o.valBuf = vb
 			if err != nil {

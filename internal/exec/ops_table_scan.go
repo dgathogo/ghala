@@ -378,7 +378,7 @@ func (o *tableScanOp) Next(ctx context.Context) (*eval.Chunk, error) {
 			prevBytes := o.outChunk.EstimatedBytes()
 			vb, err := decodeProjectedRowIntoChunk(
 				ctx, &o.reader, o.bounds.lower, rowBytes, o.tmpl.recSchema, o.tmpl.recProjInts,
-				o.tmpl.rowKeyPos, o.env.maxValueBytes, o.valBuf, o.outChunk,
+				o.tmpl.rowKeyPos, o.env.maxValueBytes, o.mem, o.valBuf, o.outChunk,
 			)
 			o.valBuf = vb
 			if curBytes := o.outChunk.EstimatedBytes(); curBytes > prevBytes {
@@ -425,7 +425,7 @@ func (o *tableScanOp) Next(ctx context.Context) (*eval.Chunk, error) {
 		}
 		vb, err := decodeProjectedRowIntoChunk(
 			ctx, &o.reader, k, rowBytes, o.tmpl.recSchema, o.tmpl.recProjInts,
-			o.tmpl.rowKeyPos, o.env.maxValueBytes, o.valBuf, o.outChunk,
+			o.tmpl.rowKeyPos, o.env.maxValueBytes, o.mem, o.valBuf, o.outChunk,
 		)
 		o.valBuf = vb
 		if err != nil {

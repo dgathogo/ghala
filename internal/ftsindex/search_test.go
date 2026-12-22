@@ -1237,7 +1237,7 @@ func TestRunOrBMWSkewedFloatSummationOrder(t *testing.T) {
 		c5,
 	})
 
-	hits, err := runOrBMW(t.Context(), oc, 1)
+	hits, err := runOrBMW(t.Context(), oc, 1, nil)
 	if err != nil {
 		t.Fatalf("runOrBMW: %v", err)
 	}
@@ -1259,7 +1259,7 @@ func TestRunOrBMWSkewedFloatSummationOrder(t *testing.T) {
 		newMockClauseCursor(smallDocsNo1, smallBlocks),
 		c5No21,
 	})
-	hits2, err := runOrBMW(t.Context(), oc2, 1)
+	hits2, err := runOrBMW(t.Context(), oc2, 1, nil)
 	if err != nil {
 		t.Fatalf("runOrBMW doc 20: %v", err)
 	}
@@ -1286,7 +1286,7 @@ func TestRunOrBMWSkewedFloatSummationOrder(t *testing.T) {
 		[]mockDocPosting{{10, pSmall}, {20, pSmall}},
 		[]mockBlock{{20, pSmall}},
 	)
-	hits3, err := runOrBMW(t.Context(), newOrCursor(pClauses), 1)
+	hits3, err := runOrBMW(t.Context(), newOrCursor(pClauses), 1, nil)
 	if err != nil {
 		t.Fatalf("runOrBMW pivot order: %v", err)
 	}

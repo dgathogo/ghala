@@ -21,12 +21,16 @@ type SearchOptions struct {
 	Weights       []float64
 	TopK          int
 	Cache         *SegmentCache
+	// Reserve, if non-nil, is called before appending each retained hit.
+	Reserve func(count int) error
 }
 
 // TrigramOptions configures trigram posting intersection and optional segment caching.
 type TrigramOptions struct {
 	Limit int
 	Cache *SegmentCache
+	// Reserve, if non-nil, is called before appending each matching RowKey.
+	Reserve func(count int) error
 }
 
 // SearchHit pairs a matching document RowKey with its BM25F relevance score.
@@ -136,7 +140,7 @@ func searchWithStats(
 		return nil, stats, nil
 	}
 
-	hits, err := executeCursor(ctx, rootCursor, opts.TopK)
+	hits, err := executeCursor(ctx, rootCursor, opts.TopK, opts.Reserve)
 	if err != nil {
 		return nil, stats, err
 	}
@@ -274,6 +278,11 @@ func intersectTrigramsWithStats(
 		}
 		if !aligned {
 			continue
+		}
+		if opts.Reserve != nil {
+			if rerr := opts.Reserve(1); rerr != nil {
+				return nil, stats, rerr
+			}
 		}
 		out = append(out, cand)
 		if limit > 0 && len(out) >= limit {

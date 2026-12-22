@@ -501,21 +501,24 @@ func (c *aggColumn) release(mem memTracker) {
 
 type hashAggOp struct {
 	opBase
-	tmpl        *compiledHashAgg
-	child       Operator
-	memBatch    eval.MemoryBatcher
-	groups      []aggGroupEntry
-	keyCols     []*eval.Vector
-	aggCols     []aggColumn
-	buckets     []int32
-	bucketMask  uint64
-	bucketBytes int64
-	keyColTypes []eval.ColumnType
-	aggDynTypes []eval.ColumnType
-	built       bool
-	emitPos     int
-	childClosed bool
-	outChunk    *eval.Chunk
+	tmpl     *compiledHashAgg
+	child    Operator
+	memBatch eval.MemoryBatcher
+	groups   []aggGroupEntry
+	keyCols  []*eval.Vector
+	// keyExactInts preserves exact >2^53 int64 grouping identity when a mixed
+	// int/float key column widens to homogeneous TypeFloat for emission.
+	keyExactInts []map[int]int64
+	aggCols      []aggColumn
+	buckets      []int32
+	bucketMask   uint64
+	bucketBytes  int64
+	keyColTypes  []eval.ColumnType
+	aggDynTypes  []eval.ColumnType
+	built        bool
+	emitPos      int
+	childClosed  bool
+	outChunk     *eval.Chunk
 }
 
 func (o *hashAggOp) releaseOutChunk() {
@@ -540,6 +543,7 @@ func (o *hashAggOp) releaseStorage() {
 	o.bucketBytes = 0
 	o.groups = nil
 	o.keyCols = nil
+	o.keyExactInts = nil
 	o.aggCols = nil
 	o.buckets = nil
 	o.keyColTypes = nil
@@ -596,29 +600,54 @@ func (o *hashAggOp) growBuckets() error {
 	return nil
 }
 
-func widenHashAggKeyIntToFloat(src *eval.Vector, mem *eval.MemoryAccount) (*eval.Vector, int64, error) {
+const (
+	maxExactFloatInt      int64 = 1 << 53
+	exactKeyIntEntryBytes int64 = 32
+)
+
+func widenHashAggKeyIntToFloat(
+	src *eval.Vector,
+	mem *eval.MemoryAccount,
+	memBatch *eval.MemoryBatcher,
+) (*eval.Vector, map[int]int64, int64, error) {
 	n := src.Len()
 	dst, err := eval.NewVector(eval.ColumnType{Type: record.TypeFloat, Nullable: true}, max(n, 16), mem)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, 0, err
 	}
+	var exact map[int]int64
+	var exactBytes int64
 	ints := src.Ints()
 	for r := range n {
 		if src.IsNull(r) {
 			if err := dst.AppendNull(); err != nil {
 				dst.Close()
-				return nil, 0, err
+				return nil, nil, 0, err
 			}
 			continue
 		}
-		if err := dst.AppendValue(record.FloatValue(float64(ints[r]))); err != nil {
+		iv := ints[r]
+		if iv < -maxExactFloatInt || iv > maxExactFloatInt {
+			if memBatch != nil {
+				if err := memBatch.Reserve(exactKeyIntEntryBytes); err != nil {
+					dst.Close()
+					return nil, nil, 0, err
+				}
+				exactBytes += exactKeyIntEntryBytes
+			}
+			if exact == nil {
+				exact = make(map[int]int64)
+			}
+			exact[r] = iv
+		}
+		if err := dst.AppendValue(record.FloatValue(float64(iv))); err != nil {
 			dst.Close()
-			return nil, 0, err
+			return nil, nil, 0, err
 		}
 	}
-	delta := max(dst.EstimatedBytes()-src.EstimatedBytes(), 0)
+	delta := max(dst.EstimatedBytes()-src.EstimatedBytes(), 0) + exactBytes
 	src.Close()
-	return dst, delta, nil
+	return dst, exact, delta, nil
 }
 
 func (o *hashAggOp) findOrCreateGroup(
@@ -658,7 +687,30 @@ func (o *hashAggOp) findOrCreateGroup(
 					}
 					continue
 				}
-				c, err := eval.CompareVectorRows(o.keyCols[k], int(gIdx), kv, row, valcmp.OrderOptions{
+				var c int
+				var err error
+				if k < len(o.keyExactInts) && o.keyExactInts[k] != nil {
+					if exact, hasExact := o.keyExactInts[k][int(gIdx)]; hasExact {
+						c, err = valcmp.CompareOrder(
+							record.IntValue(exact),
+							kv.GetValue(row),
+							valcmp.OrderOptions{
+								NullsFirst:  true,
+								LeftEnumID:  o.tmpl.keyEnumIDs[k],
+								RightEnumID: o.tmpl.keyEnumIDs[k],
+							},
+						)
+						if err != nil {
+							return -1, err
+						}
+						if c != 0 {
+							matched = false
+							break
+						}
+						continue
+					}
+				}
+				c, err = eval.CompareVectorRows(o.keyCols[k], int(gIdx), kv, row, valcmp.OrderOptions{
 					NullsFirst:  true,
 					LeftEnumID:  o.tmpl.keyEnumIDs[k],
 					RightEnumID: o.tmpl.keyEnumIDs[k],
@@ -720,9 +772,15 @@ func (o *hashAggOp) findOrCreateGroup(
 				return -1, err
 			}
 		} else if dst.Type() == record.TypeInt && kv.Type() == record.TypeFloat {
-			widened, delta, err := widenHashAggKeyIntToFloat(dst, o.mem)
+			widened, exact, delta, err := widenHashAggKeyIntToFloat(dst, o.mem, &o.memBatch)
 			if err != nil {
 				return -1, err
+			}
+			if exact != nil {
+				if o.keyExactInts == nil {
+					o.keyExactInts = make([]map[int]int64, len(o.keyCols))
+				}
+				o.keyExactInts[k] = exact
 			}
 			o.stats.AllocBytes += delta
 			o.keyCols[k] = widened
@@ -733,7 +791,21 @@ func (o *hashAggOp) findOrCreateGroup(
 				return -1, err
 			}
 		} else if dst.Type() == record.TypeFloat && kv.Type() == record.TypeInt {
-			if err := dst.AppendValue(record.FloatValue(float64(kv.Ints()[row]))); err != nil {
+			iv := kv.Ints()[row]
+			if iv < -maxExactFloatInt || iv > maxExactFloatInt {
+				if err := o.memBatch.Reserve(exactKeyIntEntryBytes); err != nil {
+					return -1, err
+				}
+				o.stats.AllocBytes += exactKeyIntEntryBytes
+				if o.keyExactInts == nil {
+					o.keyExactInts = make([]map[int]int64, len(o.keyCols))
+				}
+				if o.keyExactInts[k] == nil {
+					o.keyExactInts[k] = make(map[int]int64)
+				}
+				o.keyExactInts[k][len(o.groups)] = iv
+			}
+			if err := dst.AppendValue(record.FloatValue(float64(iv))); err != nil {
 				return -1, err
 			}
 		} else if kv.Type() == record.TypeNull {
