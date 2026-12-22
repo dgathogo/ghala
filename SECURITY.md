@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-Security fixes are targeted at the current release-candidate branch and upcoming `v1.0.x` series:
+Security fixes are targeted at `main` and tagged `v1.0.0-rc.x` / upcoming `v1.0.x` releases:
 
 | Version | Supported |
 | :--- | :--- |
-| `v1.0.0-rc.1` / `v1.0.x` | Yes |
-| `< v1.0.0-rc.1` (`v0.x` milestones) | No |
+| `v1.0.0-rc.7` (latest `v1.0.0-rc.x`) / `v1.0.x` | Yes |
+| `< v1.0.0-rc.7` (`v0.x` and older RC tags) | No |
 
 ## Reporting a Vulnerability
 

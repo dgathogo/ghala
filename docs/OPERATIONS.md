@@ -109,7 +109,7 @@ Under `process-crash`, a committed transaction becomes durable once a checkpoint
 * **TOASTed value size:** up to `256 MiB` by default (configurable via `WithMaxValueBytes` / `max_value_bytes`).
 * **Index key size:** up to `1,900` bytes (`MaxIndexKeyBytes`; larger keys fail with `ghala.ErrIndexKeyTooLarge`).
 * **File size:** 32-bit page IDs at 8 KiB per page cap a database file at ~`32 TiB`.
-* **Encryption nonce budget & online `VACUUM`:** Encrypted databases track encrypted page writes under the NIST SP 800-38D $2^{32}$-write budget per `(KDFSalt, DBSalt)` (~32 TiB cumulative writes) and return `ghala.ErrKeyRotationRequired` at exhaustion. Run `db.Vacuum(ctx)` or `ghala vacuum` to compact pages and rotate `(KDFSalt, DBSalt)` online under the same master key, resetting the nonce budget to zero.
+* **Encryption nonce budget & online `VACUUM`:** Encrypted databases track encrypted page writes under the NIST SP 800-38D $2^{32}$-write budget per `(KDFSalt, DBSalt)` (~32 TiB cumulative writes) and return `ghala.ErrKeyRotationRequired` at exhaustion. Run `db.Vacuum(ctx)` or `ghala vacuum` to compact pages and rotate `(KDFSalt, DBSalt)` online under the same master key, resetting the nonce budget (leaving only the small count of page writes from compaction itself).
 
 ---
 
@@ -182,8 +182,8 @@ ghala repl --db ./data.ghala
 Operational notes for `cmd/ghala` and `Restore`:
 
 * **CLI `--durability` default:** CLI subcommands default `--durability` to `os-crash` (override with `--durability process-crash` or `--durability power-loss`).
-* **Read-only inspection defaults:** `explain`, `schema`, `stats`, and `dump` default to `--read-only=true` so they inspect live databases via shared locks without waiting for an exclusive lock (pass `--read-only=false` if WAL recovery or write access is needed; `--no-create` is ignored when read-only).
-* **Encryption keys:** Supply keys via `--key-file <path>` (accepts raw 32-byte binary or 64-hex-character files) or `--key-stdin` (when stdin is not used by the command).
+* **Read-only inspection defaults:** `explain`, `schema`, `stats`, and `dump` default to `--read-only=true` so they inspect live databases via shared locks without waiting for an exclusive lock (pass `--read-only=false` if WAL recovery or write access is needed). Explicitly combining `--read-only` and `--no-create` fails with `ghala.ErrInvalidArgument`; `--no-create` is ignored only when `--read-only` is left at its implicit default on a file-backed path for those four commands (on `:memory:`, `--read-only` defaults to `false` so `--no-create` is forwarded).
+* **Encryption keys:** Supply keys via `--key-file <path>` (accepts raw 32-byte binary or 64-hex-character files) or `--key-stdin` (expects a 64-hex-character line; when stdin is not used by the command).
 * **`import-csv` options:** `--commit-every 0` (the default) wraps the entire import in one atomic transaction; pass `--commit-every <N>` to opt into chunked commits on huge datasets, alongside `--delimiter`, `--null-string`, `--no-header`, and `--create=false`.
 * **Large atomic `Restore`:** `DB.Restore` executes the entire dump atomically inside one `WriteTx` so cyclic foreign keys and deferred indexes never expose partial state; keep `WithMaxWALSize(0)` (default unbounded) or size `MaxWALSize` above the restore volume so large restores do not hit `ErrWALSizeLimitExceeded`.
 

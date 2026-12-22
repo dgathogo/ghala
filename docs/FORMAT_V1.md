@@ -1,7 +1,7 @@
 # Ghala Format v1 Specification
 
 > **Status:** Format v1 Architectural Contract & Structural Limits  
-> **Scope:** Defines the on-disk file layout principles, durability invariants, encryption model, and frozen structural limits for Ghala Format v1. Subsystem byte-offset tables (`page`, `pager`, `record`, `btree`, `ftsindex`) are recorded here as each storage subsystem is finalized.
+> **Scope:** Defines the on-disk file layout principles, durability invariants, encryption model, frozen structural limits, and §7 subsystem byte-offset tables (`page`, `pager`, `record`, `btree`, `ftsindex`, and `catalog` / `sys_schema`) for Ghala Format v1.
 
 ---
 
@@ -23,10 +23,10 @@ Given a base database path `<db>`:
 ## 2. Global Constants, Checksums & Encryption Model
 
 - **Page size:** Fixed `8192` bytes (`PageSize = 8192`).
-- **Endianness:** Little-endian everywhere on disk, except memcomparable B+Tree index keys and big-endian `RowKey` suffixes inside index keys.
+- **Endianness:** Little-endian everywhere on disk, except memcomparable B+Tree index key bytes (`internal/record/key.go`).
 - **Checksums:** Hardware-accelerated `CRC32C` (Castagnoli).
 - **PageID domain:** Valid database `PageID`s span `0 .. 0xFFFFFFFE` (`MaxTotalPages = 4,294,967,295` ≈ **32 TiB** maximum base file size), reserving `0xFFFFFFFF` strictly as the WAL control-frame sentinel. Page `0` is the database superblock; B+Tree, catalog, overflow, freelist, and FTS pages start at `PageID = 1`.
-- **Monotonic `uint64` counters:** `LSN`, `TxID`, `WALGeneration`, `MetaSeq`, and `SchemaEpoch` span `0 .. math.MaxUint64 - 1` (`0xFFFFFFFFFFFFFFFF` is rejected by decoders as a wraparound sentinel).
+- **Monotonic `uint64` counters:** `LSN`, `TxID`, `WALGeneration`, `MetaSeq`, and `SchemaEpoch` reject `0xFFFFFFFFFFFFFFFF` as a wraparound sentinel. `MetaSeq`, `WALGeneration`, and `TxID` also reject `0`; only `LSN` (e.g., `CheckpointLSN = 0` at DB creation) and `SchemaEpoch` allow `0`.
 - **Reserved tail & encryption at rest:**
   - `ReservedBytesPerPage` is `0` when plaintext (`UsableSize = 8192`) and `28 .. 256` when encrypted (`7936 <= UsableSize <= 8164`; default encrypted `40`, providing `[Tag:16B][Nonce:24B]` headroom across 96-bit and 192-bit AEAD suites).
   - `CipherSuite` identifies the active page cipher (`0` = none/plaintext, `1` = `AES-256-GCM` for `v1.0`, `2..0x7FFFFFFF` reserved for future `v1.x` built-in suites such as `AES-256-GCM-SIV` and `XChaCha20-Poly1305`, and `0x80000000..0xFFFFFFFF` reserved for custom AEAD providers). For `CipherSuite = 1`, key derivation uses `HKDF-SHA256` (`KDFSalt[0:32] || LE64(DBSalt)`) with domain-separated 256-bit subkeys (`verifierKey` vs. `pageKey`).
@@ -66,7 +66,7 @@ Given a base database path `<db>`:
   - `NullBitmap` tracks NULLs, `EndOffsets` gives `O(1)` column slicing (`len = EndOffsets[i] - start(i)`), compact `0/1/2/4/8`-byte integer/boolean widths are inferred from `len` and schema column types, and `ToastBitmap` marks variable-length columns carrying a 20-byte TOAST pointer (`uint32` byte length + head overflow `PageID` + integrity fields).
   - Iteratively TOASTs variable-length columns `> 20 B` whenever total inline payload exceeds `65535 B` or leaf cell size exceeds `MaxInlineCellSize` (`1900 B`), before falling back to whole-row external overflow. Nested `Struct` columns use Row Format v1 recursively without inner TOAST pointers (`MaxStructBytes = 65535`).
   - Trailing columns (`colIdx >= ColCount`) added via `ALTER TABLE ADD COLUMN` resolve to catalog `initialDefault` in `O(1)`.
-- **Clustered & secondary B+Trees (`internal/btree`):** Single-column `int primary_key` tables cluster directly on the primary key; all other tables cluster on a monotonic signed `int64` `RowKey` with a secondary unique B+Tree for the declared primary key. Unique indexes append big-endian `RowKey` whenever any indexed column is `NULL` so multiple `NULL` tuples can coexist. Secondary B+Trees enforce `MaxIndexKeyBytes = 1900` (guaranteeing interior fanout `>= 4` across all `ReservedBytesPerPage`), support optional `INCLUDE` covering payloads, and merge/rebalance freed pages into the persistent freelist.
+- **Clustered & secondary B+Trees (`internal/btree`):** Single-column `int primary_key` tables cluster directly on the primary key; all other tables cluster on a monotonic signed `int64` `RowKey` with a secondary unique B+Tree for the declared primary key. Index leaf and interior cells store `RowKey` and `SeparatorRowKey` as little-endian `uint64` header fields (§7.8), and unique indexes set `CellFlags` bit `1` (`HasNullKey`, `0x02`) whenever any indexed column is `NULL` so multiple `NULL` tuples can coexist ordered by `(Key, RowKey)`. Secondary B+Trees enforce `MaxIndexKeyBytes = 1900` (guaranteeing interior fanout `>= 4` across all `ReservedBytesPerPage`), support optional `INCLUDE` covering payloads, and merge/rebalance freed pages into the persistent freelist.
 - **Catalog (`sys_schema`):** Stored as a normal B+Tree rooted at `Page0.SchemaRootPageID`, storing canonical DDL text plus minimal metadata so schema changes participate directly in MVCC WAL transactions.
 
 ---

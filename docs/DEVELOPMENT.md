@@ -16,7 +16,7 @@ go test -race -coverpkg=./... -coverprofile=coverage.out -covermode=atomic ./...
 # Replay committed fuzz corpora (executed on every CI run)
 go test -run='^Fuzz' ./...
 
-# Smoke-test package benchmarks (compile + run once)
+# Verify benchmark compile flag (no internal func Benchmark* microbenchmarks remain)
 go test -run='^$' -bench=. -benchtime=1x ./...
 
 # Explore fuzz targets continuously (30s per target by default)
@@ -41,24 +41,22 @@ cd benchmarks/e2e && go run . -suite native -n 5000 -iters 200
 # 12-case external SQLite/FTS5 comparison anchor
 cd benchmarks/e2e && go run . -suite anchor -n 5000 -iters 200
 
-# Full 64-case differential end-to-end smoke check against SQLite
+# Full 78-case differential end-to-end smoke check against SQLite
 cd benchmarks/e2e && go run . -n 1000 -iters 3 -warmup 1 -verify -explain -out -
 
-# Package CPU/memory profiling
-./scripts/profile.sh vfs
-./scripts/profile.sh --all --out perf --suffix latest
+# End-to-end CPU/memory profiling
+cd benchmarks/e2e && go run . -suite native -n 5000 -iters 200 -cpuprofile cpu.prof -memprofile mem.prof
 ```
 
 When comparing runs:
 - Hold `GOMAXPROCS` fixed on an idle machine.
-- Use `for b.Loop()` with `b.ReportAllocs()` when writing Go benchmarks.
-- `./scripts/profile.sh --count N` raises sample counts; `--trace` captures an execution trace.
+- Use `go tool pprof -top <file>` to inspect saved CPU or memory profiles.
 
 ---
 
 ## Releases
 
-Releases follow semantic versioning (`v1.0.0-rc.2`, `v1.x.y`). Pushing a version tag triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml), which runs lint, `-race` coverage, fuzz replay, `proxy.golang.org` verification, and [`.goreleaser.yaml`](../.goreleaser.yaml) to:
+Releases follow semantic versioning (`v1.0.0-rc.7`, `v1.x.y`). Pushing a version tag triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml), which runs lint, `-race` coverage, fuzz replay, `proxy.golang.org` verification, and [`.goreleaser.yaml`](../.goreleaser.yaml) to:
 
 - Cross-compile pure-Go (`CGO_ENABLED=0`) `cmd/ghala` binaries for `darwin`, `linux`, and `windows` (`amd64`/`arm64`, excluding `windows/arm64`) with `-X main.version={{.Tag}}` and `checksums.txt`.
 - Create the GitHub Release (tags containing `-`, such as release candidates, are marked as prereleases).

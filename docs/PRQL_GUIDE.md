@@ -38,7 +38,7 @@ select { id, name, email, location.city }
 sort { id, -created_at }
 take 20
 
-# 1b. Pagination with bound parameters (LIMIT ? OFFSET ?)
+# 1b. Pagination with bound parameters (1-based inclusive range: OFFSET $1 - 1, LIMIT $2 - $1 + 1)
 from users | sort { id } | take $1..$2
 
 # 2. Inline transforms with pipe operators
@@ -49,8 +49,8 @@ from users
 join side:left profiles (id == profiles.user_id)
 select { id, name, profiles.bio }
 
-# 4. Membership with a bound array parameter ([]string, []any, []int, …)
-from stations | filter (stationuuid | in $1)
+# 4. Membership with inline scalar bound parameters (slice parameters like `in $1` are not supported)
+from stations | filter (stationuuid | in [$1, $2, $3])
 
 # 5. Case-insensitive ordering: sort on the lowered key
 from stations | sort { text.lower name } | select { name }
@@ -75,7 +75,7 @@ from stations | filter (name ~ "jazz" || genre ~ "jazz") | select { id }
 
 # 9. Date functions: the whole `date.*` module is available
 from events | derive { month = date.trunc "month" at, label = date.to_text "%Y-%m" at }
-from events | derive { age_days = date.diff day created_at date.now }
+from events | derive { age_days = date.diff "day" created_at date.now }
 
 # 10. Case expressions: the first branch whose condition is true wins
 from users | derive { band = case [age < 18 => "minor", age < 65 => "adult", true => "senior"] }
@@ -187,7 +187,9 @@ create table files {
 }
 
 # UUID: a `uuid` column stores a 16-byte RFC 4122 value. Bind it as a canonical
-# 36-character string or a raw [16]byte; it scans back as its raw 16 bytes.
+# 36-character string (not `[16]byte` via Exec/Query args); Rows.Scan accepts
+# `*[16]byte`, `*[]byte`, `*string`, and `*any` (with `*any`/`*[]byte` yielding
+# raw 16-byte `[]byte`).
 create table sessions {
   id = uuid primary_key,
   user_id = int not_null
@@ -202,6 +204,8 @@ create table bench_docs {
 # Secondary, composite unique, covering (INCLUDE), expression, and FTS indexes
 create index idx_user_zip on users { location.zip }
 create unique index idx_playlist_pos on playlist_items { playlist_id, position }
+create index idx_user_email_cov on users { email } include { name }
+create index idx_user_lower_name on users { (text.lower name) }
 create text index idx_stations_text on stations { name, genre } tokenizer:words
 create text index idx_stations_tri on stations { name } tokenizer:trigram
 
@@ -269,7 +273,8 @@ insert users [ { id = $1, name = "Alice" } ] on conflict id do update { name = e
 # row without error.
 insert users [ { id = $1, name = "Alice" } ] on conflict id do update { name = excluded.name } filter name != excluded.name
 
-# The conflict target may be a primary key or a single-column unique index.
+# The conflict target may be a primary key, a single-column unique index, or a
+# composite unique target (`on conflict { col1, col2 } ...`).
 insert users [ { id = $1, email = "a@x" } ] on conflict email do nothing
 
 # Pipeline-driven Update and Delete
@@ -287,7 +292,7 @@ from users | filter id == $1 | update { status = "inactive" } | returning { id, 
 from users | filter id == $1 | delete | returning { id }
 ```
 
-Bulk writes are the fast path: a single multi-row `insert` (or upsert) indexes primary-key collisions once per statement.
+Bulk writes are the fast path: a single multi-row `insert` (or upsert) amortizes statement parsing, planning, and transaction overhead across all rows while checking constraints and conflict targets per row.
 
 ---
 
@@ -305,7 +310,7 @@ rollback to sp1
 release sp1
 ```
 
-`backup to <path>` writes a consistent snapshot: it freezes writers, checkpoints so every committed page is durable in the base file, then copies the base file. The destination opens as a normal database. It requires a file-backed database and must run outside a transaction.
+`backup to <path>` writes a consistent online MVCC snapshot without blocking writers: it opens a read snapshot, streams each page from the WAL or base file into `<path>.bkp.tmp`, rewrites Page 0 with `CheckpointLSN`, syncs, and atomically renames the temp file into place. It works for both file-backed and `:memory:` databases and must run outside a transaction.
 
 ---
 
@@ -331,7 +336,7 @@ The parser accepts the core PRQL grammar; the engine executes the documented cor
 * **Scalar functions:** `as` and `tuple_*` (`tuple_reduce`, `tuple_map`, `tuple_zip`, `tuple_uniq`, `tuple_reverse`) return `ErrUnimplemented`; `math.*`, `text.*`, `date.*`, and `json.get` are implemented.
 * **Bindings:** `let` bindings (including `let name = func ...`, which inlines at call sites; parameterized defaults return `ErrUnimplemented`) are executed, while `module`, `import`, and `into` are removed in `v1.0` and rejected at parse time (`*ghala.SyntaxError`).
 * **s-strings:** Removed in `v1.0` (`s"..."` is rejected at lex time; use `f"..."` for interpolated text).
-* **`alter table`:** `add <col> = <type> [not_null default <expr> | unique | check (<expr>) | references ...]`, `drop column <col>`, `rename to <new>`, `rename column <c> to <new>`, and `restart <col> = <n>` (`n >= 1`, sets the next generated `autoincrement` value) are supported. Adding a `not_null` column requires a non-null `default` even on an empty table; `unique`, `check`, and `references` constraints are validated against existing rows when adding to a populated table. Dropped columns must not be keyed, unique, identity, indexed, or foreign-key columns. Column renames rewrite index definitions, foreign-key references, and `CHECK` predicates.
+* **`alter table`:** `add <col> = <type> [not_null default <expr> | unique | check (<expr>) | references ...]`, `drop column <col>`, `rename to <new>`, `rename column <c> to <new>`, and `restart <col> = <n>` (`n >= 1`, sets the next generated `autoincrement` value) are supported. Adding a `not_null` column requires a non-null `default` even on an empty table; `unique`, `check`, and `references` constraints are validated against existing rows when adding to a populated table. Dropped columns must not be PK-backing, composite/covering/expression/text-indexed, view-exposed, check-referenced, or foreign-key columns; single-column non-PK, non-`INCLUDE`, non-expression secondary and unique indexes on a dropped column are dropped automatically with the column. Column renames rewrite index definitions, foreign-key references, and `CHECK` predicates.
 * **Foreign keys:** Single-column `references <table>(<col>) [on delete cascade | restrict | set null | no action]` is enforced; `on update` actions and composite foreign keys are not supported.
 
 ---
@@ -352,4 +357,4 @@ Comparing across families (such as `int == text` or `timestamp == date` between 
 ## Identity & `LastInsertId`
 
 * **`autoincrement` is opt-in.** Plain `primary_key` is a uniqueness constraint only; `id = int primary_key autoincrement` generates sequential IDs for omitted columns.
-* **`LastInsertId` reports the generated identity or `0`.** `sql.Result.LastInsertId` returns the generated `autoincrement` ID (never an implicit physical rowid). Use `| returning { ... }` to project caller-supplied or non-integer keys back from inserts, updates, or deletes.
+* **`LastInsertId` reports the internal row key or clustered primary key.** `sql.Result.LastInsertId` returns the generated `autoincrement` ID, the explicit clustered `int primary_key`, the implicit sequence row key on tables without a clustered integer PK, or the updated row key on `on conflict ... do update`. Use `| returning { ... }` to project application keys back from inserts, updates, or deletes.

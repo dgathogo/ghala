@@ -1,6 +1,6 @@
 # Ghala Roadmap to v1.0
 
-> **Updated:** 2026-12-07 · **Baseline:** `v0.3.0`  
+> **Updated:** 2026-12-21 · **Baseline:** `v0.3.0`  
 > **Scope:** Clean-sheet `v1-core` architecture and milestone roadmap from `v0.4.0` to `v1.0.0`. No backwards compatibility with `v0.2`/`v0.3` alpha internals, on-disk formats, or legacy syntax warts is preserved.
 
 Ghala is a pure-Go (`CGO_ENABLED=0`), zero-dependency, embedded relational database engine powered by **PRQL**. Milestones focus on crash safety, bounded memory, predictable performance, and operational tooling.
@@ -31,9 +31,9 @@ Ghala is a pure-Go (`CGO_ENABLED=0`), zero-dependency, embedded relational datab
 4. **Cohesive PRQL Grammar and Canonical-DDL `sys_schema` B+Tree Catalog (`internal/prql`, `internal/catalog`)**
    - PRQL-native grammar: `filter` everywhere (replacing SQL `where`), piped `| returning { ... }`, `=` strictly for assignments vs. `:` strictly for named options, `primary_key { ... }`, `join side:(inner|left|right|full|semi|anti)`, and removal of `flush` and unexecuted `module`/`import`/`internal`/`into`/`s"..."`.
    - Canonical DDL lives in a single `sys_schema` B+Tree parsed into an immutable `*Catalog` snapshot via `atomic.Pointer[Catalog]` for transactional DDL and lock-free schema reads.
-5. **Logical Optimizer, Vectorized Execution, and Per-Query `WorkMem` (`internal/plan`, `internal/exec`)**
+5. **Logical Optimizer, Vectorized Execution, and Per-Query `WorkMem` (`internal/plan`, `internal/eval`, `internal/exec`)**
    - `prql.Pipeline` lowers into relational logical algebra (`internal/plan`) optimized via view expansion, `side:semi`/`side:anti` and anti-join recognition, predicate pushdown, `OR`-union planning, column pruning, covering and scalar expression index selection, and join ordering.
-   - Physical execution (`internal/exec`) uses typed columnar `Chunk` vectors, uniform operator traits (`Children()`, `Explain()`, `Stats()`, `Rebind()`), and a per-query working-memory budget (`MemoryAccount` / `WithWorkMem`), returning `ErrMemoryLimitExceeded` instead of OOMing on large unindexed sorts, joins, or aggregations.
+   - Vectorized execution pairs `internal/eval`'s typed columnar `Chunk` vectors and per-query `MemoryAccount` (`WorkMem` cap) with `internal/exec`'s uniform operator traits (`Children()`, `Explain()`, `Stats()`, `Rebind()`), returning `ErrMemoryLimitExceeded` instead of OOMing on large unindexed sorts, joins, or aggregations.
 6. **Native `*ghala.DB` Go API and `database/sql` Adapter (`ghala`, `internal/db`, `internal/driver`)**
    - `*ghala.DB` (`ghala.Open(path, opts...)`) is the primary public Go API with typed functional `Option`s (`WithDurability`, `WithCacheSize`, `WithWorkMem`, `WithMaxWALSize`, `WithReadOnly`, `WithFS`, `WithEncryption`, `WithTraceHooks`), zero-allocation `rows.ScanStruct(&u)`, lock diagnostics, and explicit instance ownership.
    - `database/sql` support sits on top via `ghala.OpenSQL` / `db.SQLDB()` / `driver.Connector`.
@@ -50,19 +50,19 @@ Ghala is a pure-Go (`CGO_ENABLED=0`), zero-dependency, embedded relational datab
 - `internal/vfs` (`OSFS`, `MemFS`, `FSAdapter`, `ReaderAtFile`) and `internal/vfs/simvfs` (3-tier durability, parent-tracked `SyncDir` pruning, sector-granular torn writes, `CrashProcess`/`CrashOS`/`CrashPowerLoss`, fault injection, virtual `Clock`).
 
 ### `v0.5.0` — Format v1 Page/WAL Codecs, Encryption & Core MVCC Pager (`internal/page`, `internal/pager`)
-- Page 0 superblock (128 B immutable prefix + dual 4 KiB-isolated 512 B ping-pong mutable slots), 32-byte universal page envelope, `CRC32C`, AES-256-GCM + HKDF-SHA256 (`[Tag:16B][Nonce:12B]` tails, `EncryptedPageWrites` counter & $2^{32}$ nonce-exhaustion guard), `KindFreeListTrunk`, and 8192 B dual 4 KiB-isolated ping-pong WAL header + 48 B frame codecs.
+- Page 0 superblock (widened to 256 B immutable prefix + dual 4 KiB-isolated 512 B ping-pong mutable slots in Format v1 hardening), 32-byte universal page envelope, `CRC32C`, AES-256-GCM + HKDF-SHA256 (`[Tag:16B][Nonce:12B]` tails, `EncryptedPageWrites` counter & $2^{32}$ nonce-exhaustion guard), `KindFreeListTrunk`, and 8192 B dual 4 KiB-isolated ping-pong WAL header + 48 B frame codecs.
 - Core `internal/pager`: 32 MiB Clock buffer pool with ticketed MVCC `versionLSN` pin isolation, SWMR non-blocking `ReadTx` + single `WriteTx`, `WALIndex`, savepoints (`Savepoint`/`RollbackTo`/`ReleaseSavepoint`), unbounded transaction spilling with in-place uncommitted WAL slot reuse, crash recovery, and zero-write `ReadOnly` / `OpenReaderAt`.
 
 ### `v0.6.0` — Pager Lifecycle: Transactional Freelist, Checkpointer, Group Commit & Backup (`internal/pager`)
 - Two-chain transactional freelist (`availFree` vs. `pendingFree`, gap-free newly extended freed pages, `VerifyFreeList`).
 - Incremental `CheckpointPassive` & `CheckpointRestart` (two-stage reader drain, `SyncFull` barrier, in-place ping-pong WAL reset, background auto-checkpointer, `OldestReaderAge`/`WALSizeBytes` stats, and optional `MaxWALSizeBytes` writer backpressure).
-- Pipelined group commit (`Pager.Update`) and streaming pool-bypassing online `Pager.Backup`.
+- Pipelined group commit (`Pager.Update`) and streaming pool-bypassing online `Pager.BackupTo`.
 
 ### `v0.7.0` — Row Format v1, Memcomparable Keys & Per-Column TOAST (`internal/record`)
 - Header-lean Row Format v1 (`NullBitmap + optional ToastBitmap + EndOffsets`), `O(1)` column projection, compact integer widths, trailing `initialDefault` resolution, nested binary `Struct` values (`MaxStructBytes = 65535`), per-column TOAST chains on `Pager` (`MaxValueBytes = 256 MiB` allocation cap), and composite/NULL memcomparable key encoding/decoding (`MaxIndexKeyBytes = 1900`).
 
 ### `v0.8.0` — Clustered & Secondary B+Trees (`internal/btree`)
-- Clustered `int64` table B+Tree, secondary/unique/covering B+Trees (`NULL`-tuple `RowKey` suffix disambiguation), whole-row external overflow fallback, split/merge/rebalance into `Pager` freelist, forward/reverse range cursors, batch-sorted bulk loader, and structural `btree.Verify`.
+- Clustered `int64` table B+Tree, secondary/unique/covering B+Trees (`HasNullKey` flag disambiguation for `NULL` tuples, little-endian `uint64` `RowKey` header field), whole-row external overflow fallback, split/merge/rebalance into `Pager` freelist, forward/reverse range cursors, batch-sorted bulk loader, and structural `btree.Verify`.
 
 ### `v0.9.0` — PRQL `v1.0` Grammar Cleanup & Canonical DDL Normalizer (`internal/prql`)
 - Cohesive `v1.0` PRQL grammar (`filter`, piped `| returning`, `=` vs. `:`, single-form `create type`/`create enum`, `primary_key { ... }`, `join side:semi`/`side:anti`, `create view`, index `include`/exprs, `create text index tokenizer:`, `search`, `vacuum`, removal of `flush` and unexecuted `module`/`import`/`internal`/`into`/`s"..."`) and idempotent canonical DDL emitter.
@@ -70,8 +70,8 @@ Ghala is a pure-Go (`CGO_ENABLED=0`), zero-dependency, embedded relational datab
 ### `v0.10.0` — Transactional `sys_schema` Catalog & DDL Engine (`internal/catalog`)
 - `sys_schema` B+Tree storage on `internal/btree`, immutable `*Catalog` snapshots published via `atomic.Pointer[Catalog]`, transactional `create`/`alter`/`drop` (tables, indexes, composite types, enums, views), and persistent sequence/autoincrement watermarks.
 
-### `v0.11.0` — Typed Columnar `Chunk` Runtime, Scalar Evaluator & `WorkMem` (`internal/exec`)
-- Typed columnar `Chunk` vectors (`[]int64`, `[]float64`, `[]bool`, flat `[]byte` + offsets, validity bitmaps, selection vectors), 3VL/NULL/mixed-numeric/NaN/enum comparison semantics, vectorized scalar expression evaluator (math, text, temporal, JSONB, nested struct paths, enums), and `exec.MemoryAccount` (`WorkMem` byte-budget accounting + `ErrMemoryLimitExceeded`).
+### `v0.11.0` — Typed Columnar `Chunk` Runtime, Scalar Evaluator & `WorkMem` (`internal/eval`)
+- Typed columnar `Chunk` vectors (`[]int64`, `[]float64`, `[]bool`, flat `[]byte` + offsets, validity bitmaps, selection vectors), 3VL/NULL/mixed-numeric/NaN/enum comparison semantics, vectorized scalar expression evaluator (math, text, temporal, JSONB, nested struct paths, enums), and `eval.MemoryAccount` (`WorkMem` byte-budget accounting + `ErrMemoryLimitExceeded`).
 
 ### `v0.12.0` — Core Logical Planner & Single-Table Vectorized Operators (`internal/plan`, `internal/exec`)
 - Core `internal/plan` relational logical algebra, single-table passes (predicate pushdown, schema-narrowing column pruning, PK/secondary range index selection), and physical `TableScan`, `IndexScan`, `Values`, `Filter`, `Project`, `Sort`/`TopN` (`WorkMem`-bounded), and `Limit` with uniform operator traits (`Children()`, `Explain()`, `Stats()`, `Rebind()`).
@@ -82,8 +82,8 @@ Ghala is a pure-Go (`CGO_ENABLED=0`), zero-dependency, embedded relational datab
 ### `v0.14.0` — Transactional DML, Constraints & CSV Bulk Import (`internal/stmt`)
 - `insert`, `on conflict ... filter ...`, `update`, `delete`, `| returning { ... }`, foreign keys (`cascade`/`restrict`/`set null`), `CHECK` constraints, `ALTER TABLE` data validation/backfill, CSV bulk-load (`from_csv`/`from_text`), and batch-sorted secondary index maintenance (with `create text index` error hints when `ErrIndexKeyTooLarge` occurs on `text` columns).
 
-### `v0.15.0` — Public `*ghala.DB`, `database/sql` Driver & Engine Cutover (`ghala`, `internal/db`, `internal/informationschema`, `internal/driver`)
-- `internal/db` and root `package ghala` (`*ghala.DB`, `WithDurability`, `WithCacheSize`, `WithWorkMem`, `WithMaxWALSize`, `WithReadOnly`, `WithFS`, `WithEncryption`, `WithTraceHooks`, zero-alloc `(*Rows).ScanStruct`, full-page-coverage `VerifyFile`, actionable cross-process `ErrLocked` diagnostics), `internal/informationschema`, thin `internal/driver` (`database/sql` `driver.Connector`), E2E/golden migration, and `go test` differential SQLite oracle (`oracle_test.go`).
+### `v0.15.0` — Public `*ghala.DB`, `database/sql` Driver & Engine Cutover (`ghala`, `internal/db`, `internal/catalog`, `internal/driver`)
+- `internal/db` and root `package ghala` (`*ghala.DB`, `WithDurability`, `WithCacheSize`, `WithWorkMem`, `WithMaxWALSize`, `WithReadOnly`, `WithFS`, `WithEncryption`, `WithTraceHooks`, steady-state scalar zero-alloc `(*Rows).ScanStruct`, full-page-coverage `VerifyFile`, actionable cross-process `ErrLocked` diagnostics), `information_schema.*` virtual tables (`internal/catalog/virtual.go`, `internal/db/information_schema.go`; originally prototyped in `internal/informationschema`), thin `internal/driver` (`database/sql` `driver.Connector`), E2E/golden migration, and `go test` differential SQLite oracle (`oracle_test.go`).
 
 ### `v0.16.0` — Views & Advanced Relational Optimizer (`internal/plan`)
 - Persisted view expansion (`create [or replace] view`), covering index-only scans (`include { ... }`), deterministic single-row scalar expression indexes (`{ location.zip }`, `{ (text.lower name) }`, `{ (json.get "$.kind" meta) }`), and `OR` index union planning.
@@ -104,8 +104,8 @@ Ghala is a pure-Go (`CGO_ENABLED=0`), zero-dependency, embedded relational datab
 ### `v1.0.0` — Fuzzing Campaign, Workload Benchmarks & Format/API Freeze
 - **Dedicated Fuzzing Campaign:** Continuous fuzzing across PRQL parser/lowerer, `record`/B+Tree/FTS binary codecs, MVCC WAL recovery, and differential SQLite query oracle fuzzing.
 - **End-to-End Workload Benchmark Suite:** Primary native `*ghala.DB` workload suite (`Query`, `ScanStruct`, `ReadTx`/`WriteTx`, MVCC reader-under-writer latency, constrained 32 MiB pool, large-tx bounded WAL/RAM, FTS, struct/enum columns, `driver_overhead`) + compact ~12-case external SQLite/FTS5 anchor (`pk_point`, `index_range`, `ycsb`, `autocommit_insert`, `batch_insert_1k`, `upsert_batch`, `scan_filter_project`, `group_agg`, `hash_join`, `jsonb_extract_filter`, `fts_bm25_top_k`, `churn_space_amp`), followed by targeted metric hillclimbing.
-- **Pre-Freeze Format v1 Hardening:** Widen Page 0's immutable creation prefix to `256 B` (within 512 B sector 0) with a `CipherSuite` ID (`0` = none, `1` = `AES-256-GCM`, reserving future built-in suites such as `AES-256-GCM-SIV` / `XChaCha20-Poly1305` and custom AEAD ranges) and `64 B` key-verifier headroom; add `DynamicReadCompatFlags` + `DynamicWriteCompatFlags` (`uint64` each) in the `512 B` ping-pong mutable slot with a `40 B` `SlotAEADTail` and strict non-zero rejection on unused `ReservedMutable` bytes; raise the encrypted default `ReservedBytesPerPage` to `40 B` (`[Tag:16B][Nonce:24B]` headroom). Clarify in `docs/FORMAT_V1.md` that new `sys_schema` DDL syntax or `SysRowKind`s use `ReadCompatFlags` (reserving `WriteCompatFlags` for read-transparent storage/write-path extensions), and add complete §7 byte-offset tables for `Row Format v1` and `sys_schema` v1.
-- **Pre-Freeze Release Candidate (`v1.0.0-rc.1`):** Before permanently locking Format v1 and the public Go API, cut a `v1.0.0-rc.1` pre-freeze candidate for cross-platform validation (`linux`/`darwin`/`windows`, `amd64`/`arm64`, WASM `MemFS`), clean-checkout verification, and real-application dogfood soak.
+- **Pre-Freeze Format v1 Hardening *(Shipped)*:** Widened Page 0's immutable creation prefix to `256 B` (within 512 B sector 0) with a `CipherSuite` ID (`0` = none, `1` = `AES-256-GCM`, reserving future built-in suites such as `AES-256-GCM-SIV` / `XChaCha20-Poly1305` and custom AEAD ranges) and `64 B` key-verifier headroom; added `DynamicReadCompatFlags` + `DynamicWriteCompatFlags` (`uint64` each) in the `512 B` ping-pong mutable slot with a `40 B` `SlotAEADTail` and strict non-zero rejection on unused `ReservedMutable` bytes; raised the encrypted default `ReservedBytesPerPage` to `40 B` (`[Tag:16B][Nonce:24B]` headroom). Documented in `docs/FORMAT_V1.md` that new `sys_schema` DDL syntax or `SysRowKind`s use `ReadCompatFlags` (reserving `WriteCompatFlags` for read-transparent storage/write-path extensions), with complete §7 byte-offset tables including §7.10 (`Row Format v1`) and §7.11 (`sys_schema` v1).
+- **Pre-Freeze Release Candidates (`v1.0.0-rc.1`–`v1.0.0-rc.7`):** Release candidates through `v1.0.0-rc.7` validate cross-platform builds (`linux`/`darwin`/`windows`, `amd64`/`arm64`), clean-checkout verification, and soak testing ahead of permanently locking Format v1 and the public Go API.
 - **Format & API Freeze:** Lock Format v1 and public Go API, commit golden cross-version `.ghala` compatibility fixtures in CI, run chaos and `-race` soak validation, sync all documentation, and tag **`v1.0.0`**.
 
 ---
@@ -157,4 +157,4 @@ Ghala is a pure-Go (`CGO_ENABLED=0`), zero-dependency, embedded relational datab
 | **`v0.18.0`** | PRQL `search` & `~` FTS integration | Shipped | Transactional text index DML, `search` & `~` planning, Top-K pushdown |
 | **`v0.19.0`** | Online `VACUUM` & `Dump`/`Restore` | Shipped | Online compaction, WAL/base truncation, AES-GCM key-salt rotation, `Dump`/`Restore` |
 | **`v0.20.0`** | CLI/REPL, export & API audit | Shipped | `cmd/ghala` CLI/REPL, streaming CSV/JSON export, `v1.0` API/error surface audit |
-| **`v1.0.0`** | Fuzzing, workload bench & GA | RC (`v1.0.0-rc.1`) | Fuzzers, native `*ghala.DB` + SQLite/FTS5 anchor benchmarks, CI fixtures, `v1.0.0-rc.1` |
+| **`v1.0.0`** | Fuzzing, workload bench & GA | RC (`v1.0.0-rc.7`) | Fuzzers, native `*ghala.DB` + SQLite/FTS5 anchor benchmarks, CI fixtures, `v1.0.0-rc.7` |

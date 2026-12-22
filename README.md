@@ -11,7 +11,7 @@
 
 Ghala is a zero-dependency, embedded relational and full-text database engine written in pure Go (`CGO_ENABLED=0`). It uses **PRQL (Pipelined Relational Query Language)** with declarative DDL/DML extensions, provides both a native Go API (`*ghala.DB` with zero-alloc `ScanStruct`) and a standard `database/sql` driver, and stores data on an 8 KiB B+Tree + MVCC WAL engine (Format v1) with optional AES-256-GCM encryption at rest.
 
-> **Status: `v1.0.0-rc.2` (Release Candidate).** Format v1 and the public Go API are in pre-freeze validation ahead of the `v1.0.0` freeze.
+> **Status: `v1.0.0-rc.7` (Release Candidate).** Format v1 and the public Go API are in pre-freeze validation ahead of the `v1.0.0` freeze.
 
 > **AI Development Notice:** Ghala has been developed using generative AI tooling alongside deterministic simulation tests (`simvfs`), continuous fuzzing, differential SQLite oracle checks, and `-race` verification.
 
@@ -20,7 +20,7 @@ Ghala is a zero-dependency, embedded relational and full-text database engine wr
 ## Features
 
 - Pure Go (`CGO_ENABLED=0`) on the Go 1.27+ standard library with zero external dependencies.
-- Format v1 storage with 8 KiB B+Tree pages, a 256 B ping-pong Page 0 superblock prefix with compatibility flags, Castagnoli CRC32C checksums, optional AES-256-GCM page encryption with online key-salt rotation (`VACUUM`), Row Format v1 with `O(1)` column projection, and per-column TOAST overflow chains.
+- Format v1 storage with 8 KiB B+Tree pages, a Page 0 superblock separating a 256 B immutable creation prefix from two 4 KiB-isolated 512 B ping-pong mutable slots with compatibility flags, Castagnoli CRC32C checksums, optional AES-256-GCM page encryption with online key-salt rotation (`VACUUM`), Row Format v1 with `O(1)` column projection, and per-column TOAST overflow chains.
 - MVCC WAL with concurrent snapshot readers and one serialized writer, configurable commit durability (`process-crash`, `os-crash`, `power-loss`), savepoints, incremental checkpointing, online `Backup`, and `Dump`/`Restore`.
 - PRQL pipelines (`from` → `filter` → `derive` → `select` → `take`), nested struct types, typed enums, foreign keys, `CHECK` constraints, secondary/covering (`INCLUDE`)/expression indexes, persisted views, JSONB (`json.get`), and CSV bulk loading.
 - Full-text `words` (`search`) and `trigram` (`~`) indexes using BM25F scoring and Block-Max WAND Top-K pushdown.
@@ -146,7 +146,7 @@ ghala repl --db ./data.ghala
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Engine layering, MVCC concurrency model, storage invariants |
 | [`docs/FORMAT_V1.md`](docs/FORMAT_V1.md) | Format v1 Page 0, WAL, Row v1, TOAST, B+Tree, and FTS binary layouts |
 | [`docs/PRQL_GRAMMAR.md`](docs/PRQL_GRAMMAR.md) | Formal lexical/syntactic grammar and DDL limits |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Milestone tracker (`v0.5.0`–`v1.0.0`) and stabilization scope |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Milestone tracker (`v0.4.0`–`v1.0.0`) and stabilization scope |
 
 ---
 

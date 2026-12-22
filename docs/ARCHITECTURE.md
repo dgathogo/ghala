@@ -7,7 +7,24 @@
 Dependencies are unidirectional: a lower layer never imports a higher one (enforced by `depguard` in `.golangci.yml`):
 
 ```
-cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/stmt → internal/exec → internal/{eval,plan} → internal/{catalog,prql} → internal/{btree,valcmp,record} → internal/{pager,page,vfs}
+cmd/ghala ──► ghala (root)
+diag      ──► ghala (root)
+ghala (root) ──► internal/{driver,db,record,pager,page,vfs}
+internal/driver ──► internal/{db,vfs}
+internal/db ──► internal/{stmt,exec,plan,eval,catalog,prql,prql/ir,prql/token,btree,fts,ftsindex,jsonb,valcmp,record,pager,page,vfs}
+internal/stmt ──► internal/{exec,plan,eval,catalog,prql,prql/ir,prql/token,btree,fts,ftsindex,jsonb,valcmp,record,pager,page,vfs}
+internal/exec ──► internal/{plan,eval,catalog,prql/ir,prql/token,btree,fts,ftsindex,jsonb,valcmp,record,pager,page}
+internal/plan ──► internal/{catalog,prql,prql/ir,prql/token,fts,valcmp,record,page}
+internal/eval ──► internal/{prql/ir,prql/token,jsonb,valcmp,record}
+internal/catalog ──► internal/{prql,prql/ir,prql/token,btree,record,pager,page}
+internal/prql ──► internal/prql/{sema,syntax,ir,token}          (storage-free & I/O-free)
+internal/valcmp ──► internal/{record,jsonb}
+internal/ftsindex ──► internal/{fts,pager,page}
+internal/btree ──► internal/{record,pager,page}
+internal/record ──► internal/{jsonb,pager,page}
+internal/pager ──► internal/{page,vfs}
+internal/vfs/simvfs ──► internal/vfs
+Leaf packages (stdlib only): internal/vfs, internal/page, internal/jsonb, internal/fts
 ```
 
 | Package | Responsibility |
@@ -17,7 +34,7 @@ cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/st
 | `internal/pager` | Clock buffer pool, SWMR MVCC WAL, two-chain freelist, checkpoints, and streaming `Backup` |
 | `internal/record` | Row Format v1 codec, `O(1)` column projection, per-column TOAST (`KindOverflow`), and memcomparable keys |
 | `internal/valcmp` | Three-valued logic, exact mixed-numeric (`2^53`) comparators, and index bound normalization |
-| `internal/btree` | Clustered `int64` Table B+Trees, secondary/unique/`INCLUDE` Index B+Trees, `BulkLoader`, and `Verify` |
+| `internal/btree` | Clustered `int64` Table B+Trees, secondary/unique/`INCLUDE` Index B+Trees, `TableBulkLoader`/`IndexBulkLoader`, and `Verify` |
 | `internal/catalog` | `sys_schema` B+Tree, immutable MVCC `*Catalog` snapshots, and DDL catalog mutations |
 | `internal/prql` | PRQL front-end: `token`, `syntax`, `ir`, `sema`, and the `prql` facade |
 | `internal/plan` | Logical/physical query planner, constant folding, filter pushdown, index selection, and join ordering |
@@ -29,6 +46,7 @@ cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/st
 | `ghala` *(root)* | Public `*ghala.DB` API, `Open`, `OpenReaderAt`, `OpenSQL`, `(*DB).SQLDB`, `Option`s, `(*Rows).ScanStruct`, `VerifyFile`, and sentinel errors |
 | `internal/jsonb` | Stdlib-only leaf package for binary JSONB codecs |
 | `internal/fts`, `internal/ftsindex` | Text tokenizers, BM25F scoring, and paged full-text index primitives |
+| `diag` | Strictly read-only HTTP-over-Unix-socket diagnostics handler and server (`NewHandler`, `StartUnix`, `ListenUnix`) importing only `$gostd` and root `ghala.dev` |
 | `cmd/ghala` | Zero-internal-import CLI and interactive REPL importing only `$gostd` and root `ghala.dev` |
 
 ## Front-end boundary
@@ -58,11 +76,11 @@ cmd/ghala → ghala *(root)* → internal/driver → internal/db → internal/st
 - **Cross-process vs. in-process concurrency:** Within a single Go process, unlimited non-blocking MVCC `ReadTx` snapshots run concurrently with one serialized `WriteTx`. Across OS processes, `<db>` uses whole-file advisory locks (`1 rw` process **or** `N ro` processes; contended opens return `ErrLocked`). Use `DB.Backup` or `ghala backup` from the owning process for live external inspection.
 - **Memory & buffer pool bounds:** The Clock buffer pool (`WithCacheSize`, `32 MiB` / `4,096` frames default) returns `ErrBufferPoolExhausted` only if all eligible frames are pinned simultaneously; operator memory (`sort`, `hash join`, `group`) is bounded by `WithWorkMem` (`64 MiB` default, returning `ErrMemoryLimitExceeded`).
 - **Structural bounds:** `MaxTotalPages = 2^32 - 1` (`4,294,967,295` pages, ~32 TiB base file), `MaxColumns = 2,048`, `MaxStructBytes = 65,535 B`, `MaxIndexKeyBytes = 1,900 B`, `MaxValueBytes = 256 MiB` default, and optional WAL growth backpressure via `WithMaxWALSize` (`ErrWALSizeLimitExceeded`).
-- **AES-256-GCM nonce budget & rotation:** Each `(KDFSalt, DBSalt)` allows at most $2^{32}$ encrypted page writes (~32 TiB cumulative writes) before returning `ErrKeyRotationRequired`. Calling `DB.Vacuum(ctx)` or `ghala vacuum` rebuilds a compacted image online with rotated `(KDFSalt, DBSalt)` under the caller's existing encryption key to reset the write budget to zero without blocking concurrent readers.
+- **AES-256-GCM nonce budget & rotation:** Each `(KDFSalt, DBSalt)` allows at most $2^{32}$ encrypted page writes (~32 TiB cumulative writes) before returning `ErrKeyRotationRequired`. Calling `DB.Vacuum(ctx)` or `ghala vacuum` rebuilds a compacted image online with rotated `(KDFSalt, DBSalt)` under the caller's existing encryption key to reset the write budget (leaving only the small count of page writes performed during compaction) without blocking concurrent readers.
 
 ## Package boundaries (enforced by `depguard` in `.golangci.yml`)
 
-- Every internal package uses strict unidirectional `depguard` allow-lists (`token-layering`, `syntax-layering`, `ir-layering`, `sema-layering`, `vfs-stdlib-only`, `page-stdlib-only`, `pager-layering`, `record-layering`, `btree-layering`, `catalog-layering`, `valcmp-layering`, `plan-layering`, `eval-layering`, `exec-layering`, `stmt-layering`, `db-layering`, `driver-layering`, `ghala-layering`, `cmd-ghala-public-only`).
+- Every internal and top-level package uses strict unidirectional `depguard` allow-lists (`token-layering`, `syntax-layering`, `ir-layering`, `sema-layering`, `vfs-stdlib-only`, `simvfs-stdlib-plus-vfs`, `page-stdlib-only`, `pager-layering`, `record-layering`, `btree-layering`, `catalog-layering`, `valcmp-layering`, `jsonb-layering`, `fts-layering`, `ftsindex-layering`, `plan-layering`, `eval-layering`, `exec-layering`, `stmt-layering`, `db-layering`, `driver-layering`, `ghala-layering`, `diag-layering`, `cmd-ghala-public-only`).
 - `internal/driver` imports only `$gostd`, `ghala.dev/internal/vfs`, and `ghala.dev/internal/db` (never root `ghala.dev`).
 - All JSON encoding/decoding uses `encoding/json/v2` / `encoding/json/jsontext` (`json-v2-only`).
 

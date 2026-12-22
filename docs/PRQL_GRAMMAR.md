@@ -22,14 +22,14 @@
     - **Positional parameters:** `$1`, `$2`, ... (all ASCII digits, integer value `>= 1`), bound 1-based by numeric index.
     - **Named parameters:** `$name` (at least one non-digit identifier-part character, e.g., `$id`, `$user_name`), assigned sequential 1-based slots by first distinct appearance in the statement (repeated occurrences of the same `$name` share one slot) and bound via `ghala.NamedParam` (with optional leading `$` stripped on the Go API side) or positionally in first-appearance order.
     - **Mixing rule:** Positional (`$1`) and named (`$name`) parameters cannot be mixed within a single statement (rejected at parse time), and callers cannot mix positional arguments with `ghala.NamedParam` arguments in one call.
-- **Comments, separators & input limits:** `#` starts a line comment; `;` and newlines separate top-level statements; an optional leading `prql ...` header is skipped. Interactive query/script compilation enforces a default `1 MiB` input cap (`MaxQueryBytes`), while streaming dump/restore statement scanning scales its per-statement ceiling with `MaxValueBytes` to accommodate TOASTed literals.
+- **Comments, separators & input limits:** `#` starts a line comment; `;` and newlines separate top-level statements. Leading `prql ...` header pragmas are not supported (only the `prql.version` stdlib function exists). Interactive query/script compilation enforces a default `1 MiB` input cap (`MaxQueryBytes`), while streaming dump/restore statement scanning scales its per-statement ceiling with `MaxValueBytes` to accommodate TOASTed literals.
 
 ---
 
 ## 2. Top-Level Statements
 
 ```ebnf
-script         ::= [ prql_header ] { sep } [ statement { sep statement } ] { sep } ;
+script         ::= { sep } [ statement { sep statement } ] { sep } ;
 statement      ::= ddl_stmt
                  | dml_stmt
                  | explain_stmt

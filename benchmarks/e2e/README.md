@@ -54,7 +54,7 @@ reports.
 
 1. **Lookups & writes (`lookup`):** `pk_point`, `pk_point_miss`, `unique_point`, `prepared_repeat`, `index_range`, `insert_one`, `batch_insert`, `bulk_insert_stmt`, `commit_latency`, `update_commit`, `update_overflow_grow`, `delete_commit`, `upsert_conflict_update`, `upsert_no_conflict`, `fk_delete_cascade`, `savepoint_rollback`, `shape_composite_range_sort`, `shape_wide_update_non_indexed`, `shape_wide_update_indexed`.
 2. **Scans & projections (`scan`):** `scan_small`, `scan_wide`, `scan_projected`, `filter_selective`, `filter_in_list`, `prefix_starts_with`, `offset_paginate`, `sort_top_n`, `sort_full`, `filter_text_contains`, `case_derive`.
-3. **Aggregates & joins (`aggregate`):** `facet_tags`, `distinct_country`, `group_high_card`, `count_star`, `count_distinct_pk`, `agg_multi`, `agg_composite_expr`, `window_rank_top_per_group`, `window_rolling`, `window_lag_diff`, `cte_join`, `set_append`, `set_remove`, `set_intersect`, `hash_join`, `join_left`, `join_right`, `join_full`, `join_compound`, `join_multi_column`, `join_range`, `join_range_indexed`, `join_filtered_outer`, `join_multiway`, `join_cross`, `join_driving_leaf_flip`, `shape_null_heavy_filter_join`, `shape_correlated_exists_cte`.
+3. **Aggregates & joins (`aggregate`):** `facet_tags`, `distinct_country`, `group_high_card`, `count_star`, `count_distinct_pk`, `agg_multi`, `agg_composite_expr`, `window_rank_top_per_group`, `window_rolling`, `window_lag_diff`, `cte_join`, `set_append`, `set_remove`, `set_intersect`, `hash_join`, `join_left`, `join_right`, `join_full`, `join_compound`, `join_multi_column`, `join_range`, `join_range_indexed`, `join_filtered_outer`, `join_multiway`, `join_cross`, `join_driving_leaf_flip`, `shape_null_heavy_filter_join`, `shape_correlated_exists_cte`, `anti_join_facet_empty`, `anti_join_facet_nonempty`.
 4. **Features & lifecycle (`feature`):** `fts_text_search` *(Ghala only)*, `fts_indexed_search` *(Ghala only)*, `docs_text_small_and_large`, `jsonb_extract_and_filter`, `rich_types_scan` *(Ghala only)*, `overflow_pool_evict`, `mixed_rw_concurrent`, `cold_query_cache_miss` *(Ghala only)*, `checkpoint_dirty` *(Ghala only)*, `backup_snapshot` *(Ghala only)*, `recovery_reopen` *(Ghala only)*, `csv_import_bulk`, `scan_struct_composite_enum` *(Ghala only)*, `scan_flat_composite_enum` *(Ghala only)*, `ddl_create_index_populated`, `ddl_create_fts_populated` *(Ghala only)*, `ddl_alter_table_add_drop`, `telemetry_query_overhead` *(Ghala only)*.
 
 ## Evaluation Suites (`-suite`)
@@ -65,7 +65,7 @@ go run . -suite native -n 5000 -iters 200          # primary native *ghala.DB wo
 go run . -suite anchor -n 5000 -iters 200          # 12-case SQLite/FTS5 comparison anchor
 ```
 
-Note: `-suite=native` and `-suite=anchor` honor `-filter`, `-out`, `-compare`, `-cpuprofile`, `-membase`, and `-memprofile`, and all non-default `-suite` modes focus on suite-specific tables and ignore `-verify`, `-explain`, and `-concurrency`.
+Note: `-suite=native` and `-suite=anchor` honor `-filter`, `-out`, `-compare`, `-cpuprofile`, `-membase`, and `-memprofile`, and all non-default `-suite` modes focus on suite-specific tables and ignore `-verify`, `-explain`, and `-concurrency` (`-suite=native` also ignores `-engine` and `-sqlite-sync`).
 
 ## Verification and measurement
 
