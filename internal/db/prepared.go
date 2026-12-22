@@ -163,7 +163,10 @@ func (ps *PreparedStmt) compileLockedForCatalog(
 			ps.epoch = 0
 			return nil
 		}
-		spec := collectStmtParams(s)
+		spec, serr := collectStmtParams(s)
+		if serr != nil {
+			return serr
+		}
 		physPlan, err := ps.optimizePreparedPipeline(ctx, s.Pipeline, cat, r)
 		if err != nil {
 			if errors.Is(err, catalog.ErrNotFound) || errors.Is(err, ErrNotFound) {
@@ -204,7 +207,10 @@ func (ps *PreparedStmt) compileLockedForCatalog(
 			}
 			return NormalizeQueryError(err, ps.query)
 		}
-		spec := collectStmtParams(lowered)
+		spec, serr := collectStmtParams(lowered)
+		if serr != nil {
+			return serr
+		}
 		ps.rawFallback = false
 		ps.epoch = cat.Epoch()
 		ps.compiled = nil

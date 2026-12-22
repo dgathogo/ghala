@@ -11,6 +11,13 @@ import (
 	"ghala.dev/internal/prql/syntax"
 )
 
+// CollectQueryParamTokens scans input (including f-string interpolations) and
+// returns the set of named parameter identifiers, whether any numeric
+// positional parameter token ($1, $2, ...) appears, and any tokenization error.
+func CollectQueryParamTokens(input string) (map[string]bool, bool, error) {
+	return syntax.CollectParamTokens(input)
+}
+
 // SchemaProvider gives the front-end access to table column names, types, and
 // declared enum definitions for semantic resolution. Re-exported from sema.
 type SchemaProvider = sema.SchemaProvider

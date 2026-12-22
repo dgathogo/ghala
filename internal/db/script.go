@@ -3,7 +3,6 @@ package db
 import (
 	"context"
 	"fmt"
-	"sync/atomic"
 
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/pager"
@@ -285,7 +284,10 @@ func (e *Engine) runStatelessScript(
 					if cerr != nil {
 						return nil, ExecResult{}, NormalizeQueryError(cerr, query)
 					}
-					spec := collectStmtParams(lowered)
+					spec, serr := collectStmtParams(lowered)
+					if serr != nil {
+						return nil, ExecResult{}, serr
+					}
 					var (
 						outRows *Rows
 						outRes  ExecResult
@@ -358,6 +360,13 @@ func (e *Engine) runStatelessScript(
 		return nil, ExecResult{}, nil
 	}
 
+	// Pre-validate named parameters across the full script before any write or admin call.
+	if len(parsed) > 1 && pa.isNamed {
+		if err := precheckMultiStmtNamedArgs(query, pa, false); err != nil {
+			return nil, ExecResult{}, err
+		}
+	}
+
 	// Execute remaining script via segments: contiguous DML/DDL/Pipeline segments
 	// run atomically inside Engine.Update, while read-only segments run in ReadTx and
 	// admin/vacuum statements run outside Update.
@@ -417,7 +426,10 @@ func (e *Engine) runStatelessScript(
 				continue
 			case *ir.AdminStmt:
 				closeLastRows()
-				spec := collectStmtParams(s)
+				spec, serr := collectStmtParams(s)
+				if serr != nil {
+					return nil, ExecResult{}, serr
+				}
 				if len(parsed) > 1 && pa.isNamed {
 					markUsedNamed(spec, usedNamed)
 				}
@@ -435,14 +447,17 @@ func (e *Engine) runStatelessScript(
 		}
 
 		// Collect contiguous mutating/query segment up to next admin/tx/vacuum statement.
-		segEnd, segRows, segRes, uerr := e.execAutocommitWriteSegment(
-			ctx, query, parsed, idx, wantRows, nil, nil, nil, nil, pa, usedNamed,
+		segEnd, segRows, segRes, segComp, uerr := e.execAutocommitWriteSegment(
+			ctx, query, parsed, idx, wantRows, nil, nil, compiler, &hasLets, pa, false, usedNamed,
 		)
 		if uerr != nil {
 			if lastRows != nil {
 				_ = lastRows.Close()
 			}
 			return nil, ExecResult{}, uerr
+		}
+		if segComp != nil {
+			compiler = segComp
 		}
 		if lastRows != nil {
 			_ = lastRows.Close()
@@ -540,7 +555,7 @@ func (e *Engine) tryRunReadOnlyScript(
 			if isLastPipe {
 				onClose = rtx.Close
 			}
-			allowCache := len(stmts) == 1 && !hasLets && !s.Pipeline.Explain
+			allowCache := !allowUnusedNamed && len(stmts) == 1 && !hasLets && !s.Pipeline.Explain
 			r, rerr := e.execLoweredInReadTx(
 				ctx, query, s, rtx, cat, onClose, pa,
 				allowUnusedNamed, allowCache, wantRows, isLastPipe, usedNamed,
@@ -562,37 +577,6 @@ func (e *Engine) tryRunReadOnlyScript(
 	return true, outRows, runCompiler, hasLets, nil
 }
 
-func (e *Engine) rollbackBatchSavepoint(
-	batch *activeBatch,
-	spName string,
-	spRolledBack, settled *bool,
-	spRollbacks *atomic.Int64,
-	fromCallbackErr bool,
-) {
-	if fromCallbackErr {
-		*settled = true
-	}
-	if !*spRolledBack {
-		*spRolledBack = true
-		e.telemetry.RecordSavepointRollback()
-		spRollbacks.Add(1)
-	}
-	if !fromCallbackErr {
-		if *settled {
-			return
-		}
-		*settled = true
-	}
-	if batch.lastSP == spName {
-		batch.lastSP = ""
-	}
-	clean := batch.wcat.RollbackTo(spName)
-	rel := batch.wcat.ReleaseSavepoint(spName)
-	if clean != nil || rel != nil {
-		e.invalidateBatch(batch)
-	}
-}
-
 func (e *Engine) execAutocommitWriteSegment(
 	ctx context.Context,
 	query string,
@@ -604,24 +588,18 @@ func (e *Engine) execAutocommitWriteSegment(
 	compiler *prql.Compiler,
 	hasLets *bool,
 	pa parsedArgs,
+	allowBegin bool,
 	usedNamed map[string]bool,
-) (int, *Rows, ExecResult, error) {
+) (int, *Rows, ExecResult, *prql.Compiler, error) {
 	if e.readOnly {
-		return segStart, nil, ExecResult{}, ErrReadOnly
+		return segStart, nil, ExecResult{}, nil, ErrReadOnly
 	}
 	segEnd := len(parsed)
 	var segRows *Rows
 	var segRes ExecResult
+	var nextCompiler *prql.Compiler
 	err := e.Update(ctx, func(wtx *WriteTx) error {
-		segCompiler := compiler
-		if segCompiler == nil {
-			segCompiler = prql.NewCompiler()
-			for j := range segStart {
-				if _, lerr := segCompiler.Lower(parsed[j], wtx.wcat.Current()); lerr != nil {
-					continue
-				}
-			}
-		}
+		segCompiler := compiler.Clone()
 		var prevRows *Rows
 		for k := segStart; k < len(parsed); k++ {
 			var curLowered ir.Statement
@@ -648,9 +626,21 @@ func (e *Engine) execAutocommitWriteSegment(
 					_ = prevRows.Close()
 				}
 				return ErrTxState
-			case *ir.VacuumStmt, *ir.BeginStmt:
+			case *ir.BeginStmt:
+				if !allowBegin {
+					if prevRows != nil {
+						_ = prevRows.Close()
+					}
+					return ErrTxState
+				}
 				segEnd = k
 				segRows = prevRows
+				nextCompiler = segCompiler
+				return nil
+			case *ir.VacuumStmt:
+				segEnd = k
+				segRows = prevRows
+				nextCompiler = segCompiler
 				return nil
 			case *ir.AdminStmt:
 				switch s.Kind {
@@ -662,6 +652,7 @@ func (e *Engine) execAutocommitWriteSegment(
 				default:
 					segEnd = k
 					segRows = prevRows
+					nextCompiler = segCompiler
 					return nil
 				}
 			}
@@ -670,7 +661,7 @@ func (e *Engine) execAutocommitWriteSegment(
 				prevRows = nil
 			}
 			isLast := k == len(parsed)-1
-			wantStmtRows := wantRows && isLast && (compiler == nil || curLowered.ReturnsRows())
+			wantStmtRows := wantRows && isLast && (!allowBegin || curLowered.ReturnsRows())
 			r, res, xerr := e.execLoweredInWriteTx(
 				ctx, query, curLowered, pa, wtx.tx, wtx.wcat,
 				wantStmtRows, true, len(parsed) > 1, false, usedNamed,
@@ -685,15 +676,16 @@ func (e *Engine) execAutocommitWriteSegment(
 			prevRows = r
 		}
 		segRows = prevRows
+		nextCompiler = segCompiler
 		return nil
 	})
 	if err != nil {
 		if segRows != nil {
 			_ = segRows.Close()
 		}
-		return segStart, nil, ExecResult{}, err
+		return segStart, nil, ExecResult{}, nil, err
 	}
-	return segEnd, segRows, segRes, nil
+	return segEnd, segRows, segRes, nextCompiler, nil
 }
 
 func (e *Engine) execLoweredInReadTx(
@@ -707,7 +699,13 @@ func (e *Engine) execLoweredInReadTx(
 	allowUnusedNamed, allowCache, wantRows, isLast bool,
 	usedNamed map[string]bool,
 ) (*Rows, error) {
-	spec := collectStmtParams(s)
+	spec, err := collectStmtParams(s)
+	if err != nil {
+		if onClose != nil {
+			_ = onClose()
+		}
+		return nil, err
+	}
 	if allowUnusedNamed && pa.isNamed {
 		markUsedNamed(spec, usedNamed)
 	}
@@ -748,7 +746,26 @@ func (e *Engine) runStatelessAdmin(
 	case "backup":
 		dstPath := s.Name
 		if s.ParamIndex > 0 {
-			spec := collectStmtParams(s)
+			if s.ParamIndex > prql.MaxParamIndex {
+				return nil, ExecResult{}, fmt.Errorf(
+					"%w: backup parameter index $%d exceeds maximum %d",
+					ErrInvalidArgument,
+					s.ParamIndex,
+					prql.MaxParamIndex,
+				)
+			}
+			if !pa.isNamed && s.ParamIndex > len(pa.positional) {
+				return nil, ExecResult{}, fmt.Errorf(
+					"%w: query requires %d parameters, got %d",
+					ErrInvalidArgument,
+					s.ParamIndex,
+					len(pa.positional),
+				)
+			}
+			spec, serr := collectStmtParams(s)
+			if serr != nil {
+				return nil, ExecResult{}, serr
+			}
 			params, err := bindStmtParams(spec, pa, false)
 			if err != nil {
 				return nil, ExecResult{}, err

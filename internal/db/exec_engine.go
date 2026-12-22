@@ -63,7 +63,13 @@ func (e *Engine) executePipelineStmt(
 	materialize bool,
 	allowCache bool,
 ) (*Rows, error) {
-	spec := collectStmtParams(&ir.PipelineStmt{Pipeline: p})
+	spec, serr := collectStmtParams(&ir.PipelineStmt{Pipeline: p})
+	if serr != nil {
+		if onClose != nil {
+			_ = onClose()
+		}
+		return nil, serr
+	}
 	var compileReg *trace.Region
 	if trace.IsEnabled() {
 		compileReg = trace.StartRegion(ctx, "ghala.query_compile")
@@ -241,7 +247,10 @@ func (e *Engine) execLoweredInWriteTx(
 ) (*Rows, ExecResult, error) {
 	switch s := lowered.(type) {
 	case *ir.PipelineStmt:
-		spec := collectStmtParams(s)
+		spec, serr := collectStmtParams(s)
+		if serr != nil {
+			return nil, ExecResult{}, serr
+		}
 		stmtPA := pa
 		if allowUnusedNamed && pa.isNamed {
 			markUsedNamed(spec, usedNamed)
@@ -259,7 +268,10 @@ func (e *Engine) execLoweredInWriteTx(
 		return rows, ExecResult{}, nil
 
 	case *ir.InsertStmt, *ir.UpdateStmt, *ir.DeleteStmt:
-		spec := collectStmtParams(s)
+		spec, serr := collectStmtParams(s)
+		if serr != nil {
+			return nil, ExecResult{}, serr
+		}
 		if allowUnusedNamed && pa.isNamed {
 			markUsedNamed(spec, usedNamed)
 		}

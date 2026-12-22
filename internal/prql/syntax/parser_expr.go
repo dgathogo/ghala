@@ -181,8 +181,8 @@ func (p *Parser) paramIndex(name string) (int, error) {
 		}
 		p.numericParam = true
 		n, err := strconv.Atoi(name)
-		if err != nil || n < 1 {
-			return 0, fmt.Errorf("invalid parameter id %q", name)
+		if err != nil || n < 1 || n > MaxParamIndex {
+			return 0, fmt.Errorf("invalid parameter id %q (must be in 1..%d)", name, MaxParamIndex)
 		}
 		return n, nil
 	}
@@ -196,6 +196,9 @@ func (p *Parser) paramIndex(name string) (int, error) {
 	}
 	if idx, ok := p.params[name]; ok {
 		return idx, nil
+	}
+	if p.nextParam >= MaxParamIndex {
+		return 0, fmt.Errorf("too many parameters (maximum %d)", MaxParamIndex)
 	}
 	p.nextParam++
 	p.params[name] = p.nextParam
@@ -1031,6 +1034,82 @@ func (p *Parser) parseFStringParts(body string, pos token.Pos, kind string) ([]F
 	}
 	flush()
 	return parts, nil
+}
+
+// CollectParamTokens scans input (including f-string interpolation spans) and
+// returns the set of named parameter identifiers, whether any numeric
+// positional parameter token ($1, $2, ...) appears, and any tokenization error.
+func CollectParamTokens(input string) (map[string]bool, bool, error) {
+	var named map[string]bool
+	var hasPos bool
+	var interpBytes int
+	if err := collectParamTokensRec(input, 0, &interpBytes, &named, &hasPos); err != nil {
+		return nil, false, err
+	}
+	return named, hasPos, nil
+}
+
+func collectParamTokensRec(
+	input string,
+	depth int,
+	interpBytes *int,
+	named *map[string]bool,
+	hasPos *bool,
+) error {
+	if depth > maxFStringDepth {
+		return errors.New("maximum f-string nesting depth exceeded")
+	}
+	toks, err := TokenizeAllWithLimit(input, len(input)+1)
+	if err != nil {
+		return err
+	}
+	for _, tok := range toks {
+		switch tok.Type {
+		case token.TokenParam:
+			lit := tok.Literal
+			if lit == "" {
+				continue
+			}
+			if isAllDigits(lit) {
+				*hasPos = true
+				continue
+			}
+			if *named == nil {
+				*named = make(map[string]bool)
+			}
+			(*named)[lit] = true
+		case token.TokenFString:
+			body := tok.Literal
+			for i := 0; i < len(body); {
+				if body[i] != '{' {
+					i++
+					continue
+				}
+				if i+1 < len(body) && body[i+1] == '{' {
+					i += 2
+					continue
+				}
+				endIdx, ok := scanFStringInterpolationEnd(body, i+1)
+				if !ok {
+					break
+				}
+				inner := body[i+1 : endIdx]
+				if IsPlainInterpIdent(inner) {
+					i = endIdx + 1
+					continue
+				}
+				if *interpBytes+len(inner) > maxTotalInterpBytes {
+					return errors.New("maximum cumulative f-string interpolation size exceeded")
+				}
+				*interpBytes += len(inner)
+				if err := collectParamTokensRec(inner, depth+1, interpBytes, named, hasPos); err != nil {
+					return err
+				}
+				i = endIdx + 1
+			}
+		}
+	}
+	return nil
 }
 
 func (p *Parser) parseInterpolatedExpr(inner string, pos token.Pos) (Expr, error) {

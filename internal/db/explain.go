@@ -101,7 +101,10 @@ func (e *Engine) Explain(ctx context.Context, query string, opts ExplainOptions)
 		}
 		compileDur := max(e.now().Sub(compileStart), 0)
 
-		spec := collectStmtParams(ps)
+		spec, serr := collectStmtParams(ps)
+		if serr != nil {
+			return serr
+		}
 		params, bperr := bindStmtParams(spec, pa, false)
 		if bperr != nil {
 			return bperr

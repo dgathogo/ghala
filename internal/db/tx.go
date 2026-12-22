@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -22,6 +23,13 @@ const (
 	txStateCommitted
 	txStateRolledBack
 )
+
+const batchSavepointPrefix = "__ghala_batch_"
+
+func isReservedBatchSavepoint(name string) bool {
+	return len(name) >= len(batchSavepointPrefix) &&
+		strings.EqualFold(name[:len(batchSavepointPrefix)], batchSavepointPrefix)
+}
 
 var batchSavepointSeq atomic.Uint64
 
@@ -253,7 +261,7 @@ func (e *Engine) Update(ctx context.Context, fn func(*WriteTx) error) error {
 			_ = batch.wcat.ReleaseSavepoint(batch.lastSP)
 			batch.lastSP = ""
 		}
-		spName := "__ghala_batch_" + strconv.FormatUint(batchSavepointSeq.Add(1), 10)
+		spName := batchSavepointPrefix + strconv.FormatUint(batchSavepointSeq.Add(1), 10)
 		if err := batch.wcat.Savepoint(spName); err != nil {
 			return err
 		}
@@ -343,6 +351,12 @@ func (e *Engine) acquireBatchForWriter(ctx context.Context, rw pager.PageReadWri
 		if cur != nil && cur.Epoch() == sb.SchemaEpoch && cur.SchemaRootPageID() == sb.SchemaRootPageID {
 			return e.activeBatch, nil
 		}
+		old := e.activeBatch
+		old.superseded.Store(true)
+		e.activeBatch = nil
+		if old.settled.CompareAndSwap(false, true) {
+			e.telemetry.DecActiveTx()
+		}
 	}
 
 	wcat, err := e.catMgr.BeginWrite(ctx, rw)
@@ -373,8 +387,40 @@ func (e *Engine) invalidateBatch(batch *activeBatch) {
 	e.batchMu.Unlock()
 }
 
+func (e *Engine) rollbackBatchSavepoint(
+	batch *activeBatch,
+	spName string,
+	spRolledBack, settled *bool,
+	spRollbacks *atomic.Int64,
+	_ bool,
+) {
+	if !*spRolledBack {
+		*spRolledBack = true
+		e.telemetry.RecordSavepointRollback()
+		spRollbacks.Add(1)
+	}
+	if *settled {
+		return
+	}
+	*settled = true
+	if batch.lastSP == spName {
+		batch.lastSP = ""
+	}
+	clean := batch.wcat.RollbackTo(spName)
+	rel := batch.wcat.ReleaseSavepoint(spName)
+	if clean != nil || rel != nil {
+		batch.superseded.Store(true)
+		e.invalidateBatch(batch)
+	}
+}
+
 func (e *Engine) onBatchCommitted(batch *activeBatch) {
 	if !batch.settled.CompareAndSwap(false, true) {
+		return
+	}
+	if batch.superseded.Load() {
+		e.invalidateBatch(batch)
+		e.telemetry.DecActiveTx()
 		return
 	}
 	curCat := batch.wcat.Current()
@@ -398,7 +444,9 @@ func (e *Engine) onBatchAborted(batch *activeBatch) {
 	}
 	e.invalidateBatch(batch)
 	e.telemetry.DecActiveTx()
-	e.telemetry.RecordTxAborted()
+	if !batch.superseded.Load() {
+		e.telemetry.RecordTxAborted()
+	}
 }
 
 // ReadTx is a non-blocking MVCC read-only database transaction.
@@ -538,6 +586,11 @@ func (tx *ReadTx) execStatements(
 	hasLets := false
 	usedNamed := make(map[string]bool)
 	var lastRows *Rows
+	if len(parsed) > 1 && pa.isNamed {
+		if err := precheckMultiStmtNamedArgs(query, pa, false); err != nil {
+			return nil, err
+		}
+	}
 
 	for i, ps := range parsed {
 		lowered, err := compiler.Lower(ps, tx.cat)
@@ -720,6 +773,14 @@ func (tx *WriteTx) Savepoint(ctx context.Context, name string) error {
 	if err := tx.checkActive(); err != nil {
 		return err
 	}
+	if isReservedBatchSavepoint(name) {
+		return fmt.Errorf(
+			"%w: savepoint name %q uses reserved prefix %q",
+			ErrInvalidArgument,
+			name,
+			batchSavepointPrefix,
+		)
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -740,6 +801,14 @@ func (tx *WriteTx) RollbackTo(ctx context.Context, name string) error {
 	if err := tx.checkActive(); err != nil {
 		return err
 	}
+	if isReservedBatchSavepoint(name) {
+		return fmt.Errorf(
+			"%w: savepoint name %q uses reserved prefix %q",
+			ErrInvalidArgument,
+			name,
+			batchSavepointPrefix,
+		)
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -759,6 +828,14 @@ func (tx *WriteTx) RollbackTo(ctx context.Context, name string) error {
 func (tx *WriteTx) ReleaseSavepoint(name string) error {
 	if err := tx.checkActive(); err != nil {
 		return err
+	}
+	if isReservedBatchSavepoint(name) {
+		return fmt.Errorf(
+			"%w: savepoint name %q uses reserved prefix %q",
+			ErrInvalidArgument,
+			name,
+			batchSavepointPrefix,
+		)
 	}
 	if err := tx.tx.ReleaseSavepoint(name); err != nil {
 		return NormalizeError(err)
@@ -913,6 +990,11 @@ func (tx *WriteTx) execStatements(
 	usedNamed := make(map[string]bool)
 	var totalRes ExecResult
 	var lastRows *Rows
+	if len(parsed) > 1 && pa.isNamed {
+		if err := precheckMultiStmtNamedArgs(query, pa, false); err != nil {
+			return nil, ExecResult{}, err
+		}
+	}
 
 	for i, ps := range parsed {
 		lowered, err := compiler.Lower(ps, tx.wcat.Current())

@@ -74,12 +74,13 @@ type Options struct {
 }
 
 type activeBatch struct {
-	txID      uint64
-	wcat      *catalog.WriteCatalog
-	baseEpoch uint64
-	startTime time.Time
-	settled   atomic.Bool
-	lastSP    string
+	txID       uint64
+	wcat       *catalog.WriteCatalog
+	baseEpoch  uint64
+	startTime  time.Time
+	settled    atomic.Bool
+	superseded atomic.Bool
+	lastSP     string
 }
 
 // Engine coordinates storage, catalog snapshots, plan caching, query/statement

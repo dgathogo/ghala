@@ -8,6 +8,7 @@ import (
 // Re-exported front-end limits from syntax and sema.
 const (
 	MaxQueryBytes       = syntax.MaxQueryBytes
+	MaxParamIndex       = syntax.MaxParamIndex
 	MaxColumns          = sema.MaxColumns
 	MaxEnumMembers      = sema.MaxEnumMembers
 	MaxIndexKeys        = sema.MaxIndexKeys

@@ -18,6 +18,9 @@ const (
 	MaxQueryBytes = 1 << 20
 	// MaxIdentBytes is the maximum decoded UTF-8 byte length of an identifier.
 	MaxIdentBytes = 128
+	// MaxParamIndex is the maximum 1-based parameter index permitted for
+	// positional ($N) or named ($name) parameters.
+	MaxParamIndex = 65535
 )
 
 var (

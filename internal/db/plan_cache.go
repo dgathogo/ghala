@@ -11,6 +11,7 @@ import (
 
 	"ghala.dev/internal/eval"
 	"ghala.dev/internal/exec"
+	"ghala.dev/internal/prql"
 	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/stmt"
@@ -164,9 +165,12 @@ type stmtParamSpec struct {
 	hasNamed bool
 }
 
-func (s *stmtParamSpec) record(idx int, name string) {
+func (s *stmtParamSpec) record(idx int, name string) error {
 	if idx <= 0 {
-		return
+		return nil
+	}
+	if idx > prql.MaxParamIndex {
+		return fmt.Errorf("%w: parameter index $%d exceeds maximum %d", ErrInvalidArgument, idx, prql.MaxParamIndex)
 	}
 	if idx > s.maxIndex {
 		s.maxIndex = idx
@@ -187,6 +191,7 @@ func (s *stmtParamSpec) record(idx int, name string) {
 	if s.names[idx] == "" && name != "" {
 		s.names[idx] = name
 	}
+	return nil
 }
 
 func isAllASCIIDigits(s string) bool {
@@ -201,157 +206,239 @@ func isAllASCIIDigits(s string) bool {
 	return true
 }
 
-func collectStmtParams(s ir.Statement) stmtParamSpec {
+func collectStmtParams(s ir.Statement) (stmtParamSpec, error) {
 	var spec stmtParamSpec
+	var err error
 	switch v := s.(type) {
 	case *ir.PipelineStmt:
-		collectPipelineParams(v.Pipeline, &spec)
+		err = collectPipelineParams(v.Pipeline, &spec)
 	case *ir.InsertStmt:
-		collectPipelineParams(v.Source, &spec)
+		err = collectPipelineParams(v.Source, &spec)
 		for _, row := range v.Rows {
+			if err != nil {
+				break
+			}
 			for _, ex := range row {
-				collectExprParams(ex, &spec)
+				if err = collectExprParams(ex, &spec); err != nil {
+					break
+				}
 			}
 		}
-		if v.Conflict != nil {
+		if err == nil && v.Conflict != nil {
 			for _, a := range v.Conflict.Assignments {
-				collectExprParams(a.Value, &spec)
+				if err = collectExprParams(a.Value, &spec); err != nil {
+					break
+				}
 			}
-			collectExprParams(v.Conflict.Filter, &spec)
+			if err == nil {
+				err = collectExprParams(v.Conflict.Filter, &spec)
+			}
 		}
-		for _, a := range v.Returning {
-			collectExprParams(a.Value, &spec)
+		if err == nil {
+			for _, a := range v.Returning {
+				if err = collectExprParams(a.Value, &spec); err != nil {
+					break
+				}
+			}
 		}
 	case *ir.UpdateStmt:
-		collectPipelineParams(v.Pipeline, &spec)
-		for _, a := range v.Assignments {
-			collectExprParams(a.Value, &spec)
+		err = collectPipelineParams(v.Pipeline, &spec)
+		if err == nil {
+			for _, a := range v.Assignments {
+				if err = collectExprParams(a.Value, &spec); err != nil {
+					break
+				}
+			}
 		}
-		for _, a := range v.Returning {
-			collectExprParams(a.Value, &spec)
+		if err == nil {
+			for _, a := range v.Returning {
+				if err = collectExprParams(a.Value, &spec); err != nil {
+					break
+				}
+			}
 		}
 	case *ir.DeleteStmt:
-		collectPipelineParams(v.Pipeline, &spec)
-		for _, a := range v.Returning {
-			collectExprParams(a.Value, &spec)
+		err = collectPipelineParams(v.Pipeline, &spec)
+		if err == nil {
+			for _, a := range v.Returning {
+				if err = collectExprParams(a.Value, &spec); err != nil {
+					break
+				}
+			}
 		}
 	case *ir.AdminStmt:
 		if v.ParamIndex > 0 {
-			spec.record(v.ParamIndex, v.ParamName)
+			err = spec.record(v.ParamIndex, v.ParamName)
 		}
 	}
-	return spec
+	return spec, err
 }
 
-func collectPipelineParams(p *ir.Pipeline, spec *stmtParamSpec) {
+func collectPipelineParams(p *ir.Pipeline, spec *stmtParamSpec) error {
 	if p == nil {
-		return
+		return nil
 	}
 	if p.Relation != nil {
 		for _, row := range p.Relation.Rows {
 			for _, ex := range row {
-				collectExprParams(ex, spec)
+				if err := collectExprParams(ex, spec); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	collectPipelineParams(p.Subquery, spec)
+	if err := collectPipelineParams(p.Subquery, spec); err != nil {
+		return err
+	}
 	for _, tr := range p.Transforms {
 		switch t := tr.(type) {
 		case *ir.Filter:
-			collectExprParams(t.Predicate, spec)
+			if err := collectExprParams(t.Predicate, spec); err != nil {
+				return err
+			}
 		case *ir.Select:
 			for _, f := range t.Fields {
-				collectExprParams(f, spec)
+				if err := collectExprParams(f, spec); err != nil {
+					return err
+				}
 			}
 		case *ir.Derive:
 			for _, a := range t.Assignments {
-				collectExprParams(a.Value, spec)
+				if err := collectExprParams(a.Value, spec); err != nil {
+					return err
+				}
 			}
 		case *ir.Sort:
 			for _, sf := range t.Fields {
-				collectExprParams(sf.Expr, spec)
+				if err := collectExprParams(sf.Expr, spec); err != nil {
+					return err
+				}
 			}
 		case *ir.Take:
-			collectExprParams(t.Start, spec)
-			collectExprParams(t.End, spec)
+			if err := collectExprParams(t.Start, spec); err != nil {
+				return err
+			}
+			if err := collectExprParams(t.End, spec); err != nil {
+				return err
+			}
 		case *ir.Join:
-			collectPipelineParams(t.Relation, spec)
-			collectExprParams(t.On, spec)
+			if err := collectPipelineParams(t.Relation, spec); err != nil {
+				return err
+			}
+			if err := collectExprParams(t.On, spec); err != nil {
+				return err
+			}
 		case *ir.Aggregate:
 			for _, a := range t.Assignments {
-				collectExprParams(a.Value, spec)
+				if err := collectExprParams(a.Value, spec); err != nil {
+					return err
+				}
 			}
 		case *ir.Group:
 			for _, k := range t.Keys {
-				collectExprParams(k.Value, spec)
+				if err := collectExprParams(k.Value, spec); err != nil {
+					return err
+				}
 			}
 			switch b := t.Body.(type) {
 			case *ir.Aggregate:
 				for _, a := range b.Assignments {
-					collectExprParams(a.Value, spec)
+					if err := collectExprParams(a.Value, spec); err != nil {
+						return err
+					}
 				}
 			case *ir.Window:
 				for _, a := range b.Assignments {
-					collectExprParams(a.Value, spec)
+					if err := collectExprParams(a.Value, spec); err != nil {
+						return err
+					}
 				}
 				for _, sf := range b.Order {
-					collectExprParams(sf.Expr, spec)
+					if err := collectExprParams(sf.Expr, spec); err != nil {
+						return err
+					}
 				}
 			}
 		case *ir.SetOp:
-			collectPipelineParams(t.Relation, spec)
+			if err := collectPipelineParams(t.Relation, spec); err != nil {
+				return err
+			}
 		case *ir.Window:
 			for _, a := range t.Assignments {
-				collectExprParams(a.Value, spec)
+				if err := collectExprParams(a.Value, spec); err != nil {
+					return err
+				}
 			}
 			for _, sf := range t.Order {
-				collectExprParams(sf.Expr, spec)
+				if err := collectExprParams(sf.Expr, spec); err != nil {
+					return err
+				}
 			}
 		case *ir.SearchTransform:
-			collectExprParams(t.Query, spec)
+			if err := collectExprParams(t.Query, spec); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
-func collectExprParams(e ir.Expr, spec *stmtParamSpec) {
+func collectExprParams(e ir.Expr, spec *stmtParamSpec) error {
 	if e == nil {
-		return
+		return nil
 	}
 	switch ex := e.(type) {
 	case *ir.Param:
-		spec.record(ex.Index, ex.Name)
+		return spec.record(ex.Index, ex.Name)
 	case *ir.Unary:
-		collectExprParams(ex.Expr, spec)
+		return collectExprParams(ex.Expr, spec)
 	case *ir.Binary:
-		collectExprParams(ex.Left, spec)
-		collectExprParams(ex.Right, spec)
+		if err := collectExprParams(ex.Left, spec); err != nil {
+			return err
+		}
+		return collectExprParams(ex.Right, spec)
 	case *ir.IsNull:
-		collectExprParams(ex.Expr, spec)
+		return collectExprParams(ex.Expr, spec)
 	case *ir.Call:
 		for _, a := range ex.Args {
-			collectExprParams(a.Value, spec)
+			if err := collectExprParams(a.Value, spec); err != nil {
+				return err
+			}
 		}
 	case *ir.FString:
 		for _, part := range ex.Parts {
-			collectExprParams(part.Expr, spec)
+			if err := collectExprParams(part.Expr, spec); err != nil {
+				return err
+			}
 		}
 	case *ir.Array:
 		for _, item := range ex.Items {
-			collectExprParams(item, spec)
+			if err := collectExprParams(item, spec); err != nil {
+				return err
+			}
 		}
 	case *ir.Tuple:
 		for _, f := range ex.Fields {
-			collectExprParams(f.Value, spec)
+			if err := collectExprParams(f.Value, spec); err != nil {
+				return err
+			}
 		}
 	case *ir.Range:
-		collectExprParams(ex.Start, spec)
-		collectExprParams(ex.End, spec)
+		if err := collectExprParams(ex.Start, spec); err != nil {
+			return err
+		}
+		return collectExprParams(ex.End, spec)
 	case *ir.Case:
 		for _, br := range ex.Branches {
-			collectExprParams(br.Condition, spec)
-			collectExprParams(br.Value, spec)
+			if err := collectExprParams(br.Condition, spec); err != nil {
+				return err
+			}
+			if err := collectExprParams(br.Value, spec); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
 type parsedArgs struct {
@@ -458,10 +545,8 @@ func bindStmtParams(spec stmtParamSpec, pa parsedArgs, allowUnusedNamed bool) (e
 		used[name] = true
 	}
 	if !allowUnusedNamed {
-		for k := range pa.named {
-			if !used[k] {
-				return nil, fmt.Errorf("%w: unknown NamedParam %q", ErrInvalidArgument, k)
-			}
+		if err := validateNamedArgsUsed(pa, used); err != nil {
+			return nil, err
 		}
 	}
 	return params, nil
@@ -506,14 +591,33 @@ func toRecordValue(v any) (record.Value, error) {
 	}
 }
 
-func validateNamedArgsUsed(pa parsedArgs, used map[string]bool) error {
-	if !pa.isNamed {
+func precheckMultiStmtNamedArgs(query string, pa parsedArgs, hasPriorLets bool) error {
+	if !pa.isNamed || hasPriorLets || len(pa.named) == 0 {
 		return nil
 	}
+	inQuery, hasPos, err := prql.CollectQueryParamTokens(query)
+	if err != nil {
+		return NormalizeQueryError(err, query)
+	}
+	if hasPos && len(pa.named) == 1 {
+		return nil
+	}
+	return validateNamedArgsUsed(pa, inQuery)
+}
+
+func validateNamedArgsUsed(pa parsedArgs, used map[string]bool) error {
+	if !pa.isNamed || len(pa.named) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(pa.named))
 	for k := range pa.named {
 		if !used[k] {
-			return fmt.Errorf("%w: unknown NamedParam %q", ErrInvalidArgument, k)
+			keys = append(keys, k)
 		}
+	}
+	if len(keys) > 0 {
+		slices.Sort(keys)
+		return fmt.Errorf("%w: unknown NamedParam %q", ErrInvalidArgument, keys[0])
 	}
 	return nil
 }

@@ -162,6 +162,11 @@ func (s *Session) executeParsed(
 	var lastRows *Rows
 	usedNamed := make(map[string]bool)
 	multiStmt := len(parsed) > 1
+	if multiStmt && pa.isNamed {
+		if err := precheckMultiStmtNamedArgs(query, pa, s.hasLets); err != nil {
+			return nil, ExecResult{}, err
+		}
+	}
 
 	idx := 0
 	for idx < len(parsed) {
@@ -270,15 +275,19 @@ func (s *Session) stepInWriteTx(
 		switch st.Kind {
 		case "commit":
 			if err := s.wtx.Commit(ctx); err != nil {
+				if s.wtx.state != txStateActive {
+					s.wtx = nil
+				}
 				return idx, nil, ExecResult{}, err
 			}
 			s.wtx = nil
 			return idx + 1, nil, ExecResult{}, nil
 		case "rollback":
-			if err := s.wtx.Rollback(); err != nil {
+			err := s.wtx.Rollback()
+			s.wtx = nil
+			if err != nil {
 				return idx, nil, ExecResult{}, err
 			}
-			s.wtx = nil
 			return idx + 1, nil, ExecResult{}, nil
 		case "savepoint":
 			if err := s.wtx.Savepoint(ctx, st.Name); err != nil {
@@ -337,7 +346,10 @@ func (s *Session) stepInReadTx(
 			return idx, nil, ErrReadOnly
 		}
 	case *ir.PipelineStmt:
-		spec := collectStmtParams(st)
+		spec, serr := collectStmtParams(st)
+		if serr != nil {
+			return idx, nil, serr
+		}
 		if multiStmt && pa.isNamed {
 			markUsedNamed(spec, usedNamed)
 		}
@@ -403,7 +415,10 @@ func (s *Session) stepIdle(
 		}
 		return idx + 1, nil, ExecResult{}, nil
 	case *ir.AdminStmt:
-		spec := collectStmtParams(st)
+		spec, serr := collectStmtParams(st)
+		if serr != nil {
+			return idx, nil, ExecResult{}, serr
+		}
 		if multiStmt && pa.isNamed {
 			markUsedNamed(spec, usedNamed)
 		}
@@ -458,7 +473,11 @@ func (s *Session) stepIdle(
 	}
 
 	// Multi-statement idle segment: run atomically in Engine.Update until tx-control or admin boundary.
-	return s.engine.execAutocommitWriteSegment(
-		ctx, query, parsed, idx, true, latest, lowered, s.compiler, &s.hasLets, pa, usedNamed,
+	segEnd, segRows, segRes, nextComp, err := s.engine.execAutocommitWriteSegment(
+		ctx, query, parsed, idx, true, latest, lowered, s.compiler, &s.hasLets, pa, true, usedNamed,
 	)
+	if err == nil && nextComp != nil {
+		s.compiler = nextComp
+	}
+	return segEnd, segRows, segRes, err
 }
