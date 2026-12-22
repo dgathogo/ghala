@@ -28,7 +28,7 @@ func validateAllowedFormat(format string, allowed []string) error {
 }
 
 func writeRows(rows *ghala.Rows, format string, w io.Writer) error {
-	if err := validateAllowedFormat(format, []string{"table", "csv", "json", "jsonl"}); err != nil {
+	if err := validateAllowedFormat(format, queryFormats); err != nil {
 		return err
 	}
 	cols := rows.Columns()
@@ -46,10 +46,8 @@ func writeRows(rows *ghala.Rows, format string, w io.Writer) error {
 		return writeRowsCSV(rows, cols, colTypes, vals, ptrs, w)
 	case "json":
 		return writeRowsJSON(rows, cols, colTypes, vals, ptrs, w, false)
-	case "jsonl":
-		return writeRowsJSON(rows, cols, colTypes, vals, ptrs, w, true)
 	default:
-		return fmt.Errorf("unsupported format %q", format)
+		return writeRowsJSON(rows, cols, colTypes, vals, ptrs, w, true)
 	}
 }
 
@@ -67,9 +65,12 @@ func writeRowsTable(
 		return rows.Err()
 	}
 	bw := bufio.NewWriter(w)
+	displayCols := make([]string, len(cols))
 	maxWidths := make([]int, len(cols))
 	for i, c := range cols {
-		maxWidths[i] = utf8.RuneCountInString(c)
+		dc := sanitizeTableCell(c)
+		displayCols[i] = dc
+		maxWidths[i] = utf8.RuneCountInString(dc)
 	}
 	batch := make([][]string, 0, streamBatchSize)
 	firstBatch := true
@@ -80,11 +81,11 @@ func writeRowsTable(
 		}
 		rec := make([]string, len(cols))
 		for i, v := range vals {
-			rec[i] = formatTextCell(v, typeNameAt(colTypes, i), "NULL")
+			rec[i] = sanitizeTableCell(formatTextCell(v, colTypeAt(colTypes, i), "NULL"))
 		}
 		batch = append(batch, rec)
 		if len(batch) >= streamBatchSize {
-			if err := flushTableBatch(bw, cols, batch, maxWidths, firstBatch); err != nil {
+			if err := flushTableBatch(bw, displayCols, batch, maxWidths, firstBatch); err != nil {
 				return err
 			}
 			firstBatch = false
@@ -95,7 +96,7 @@ func writeRowsTable(
 		return err
 	}
 	if len(batch) > 0 || firstBatch {
-		if err := flushTableBatch(bw, cols, batch, maxWidths, firstBatch); err != nil {
+		if err := flushTableBatch(bw, displayCols, batch, maxWidths, firstBatch); err != nil {
 			return err
 		}
 	}
@@ -174,7 +175,7 @@ func writeRowsCSV(
 			return err
 		}
 		for i, v := range vals {
-			rec[i] = formatTextCell(v, typeNameAt(colTypes, i), "")
+			rec[i] = formatTextCell(v, colTypeAt(colTypes, i), "")
 		}
 		if err := cw.Write(rec); err != nil {
 			return err
@@ -223,7 +224,7 @@ func writeRowsJSON(
 			if err := enc.WriteToken(jsontext.String(col)); err != nil {
 				return err
 			}
-			cell := normalizeJSONCell(vals[i], typeNameAt(colTypes, i))
+			cell := normalizeJSONCell(vals[i], colTypeAt(colTypes, i))
 			if err := json.MarshalEncode(enc, cell); err != nil {
 				return err
 			}
@@ -245,14 +246,45 @@ func writeRowsJSON(
 		if err := enc.WriteToken(jsontext.EndArray); err != nil {
 			return err
 		}
-		if err := bw.WriteByte('\n'); err != nil {
-			return err
-		}
 	}
 	return bw.Flush()
 }
 
-func normalizeJSONCell(v any, typeName string) any {
+func sanitizeTableCell(s string) string {
+	needsEscape := false
+	for _, r := range s {
+		if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
+			needsEscape = true
+			break
+		}
+	}
+	if !needsEscape {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	for _, r := range s {
+		switch r {
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\x1b':
+			b.WriteString(`\x1b`)
+		default:
+			if r < 0x20 || (r >= 0x7f && r <= 0x9f) {
+				fmt.Fprintf(&b, `\x%02x`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	return b.String()
+}
+
+func normalizeJSONCell(v any, ct ghala.ColumnType) any {
 	switch x := v.(type) {
 	case nil:
 		return nil
@@ -268,10 +300,10 @@ func normalizeJSONCell(v any, typeName string) any {
 		}
 		return x
 	case []byte:
-		if typeName == "json" {
+		if ct.TypeName == "json" {
 			return jsontext.Value(x)
 		}
-		if typeName == "uuid" && len(x) == 16 {
+		if ct.TypeName == "uuid" && len(x) == 16 {
 			return formatUUIDBytes(x)
 		}
 		return x
@@ -282,7 +314,11 @@ func normalizeJSONCell(v any, typeName string) any {
 	case []any:
 		out := make([]any, len(x))
 		for i, el := range x {
-			out[i] = normalizeJSONCell(el, "")
+			var childCT ghala.ColumnType
+			if i < len(ct.Fields) {
+				childCT = ct.Fields[i]
+			}
+			out[i] = normalizeJSONCell(el, childCT)
 		}
 		return out
 	default:
@@ -290,7 +326,7 @@ func normalizeJSONCell(v any, typeName string) any {
 	}
 }
 
-func formatTextCell(v any, typeName, nullStr string) string {
+func formatTextCell(v any, ct ghala.ColumnType, nullStr string) string {
 	switch x := v.(type) {
 	case nil:
 		return nullStr
@@ -303,10 +339,10 @@ func formatTextCell(v any, typeName, nullStr string) string {
 	case string:
 		return x
 	case []byte:
-		if typeName == "json" {
+		if ct.TypeName == "json" {
 			return string(x)
 		}
-		if typeName == "uuid" && len(x) == 16 {
+		if ct.TypeName == "uuid" && len(x) == 16 {
 			return formatUUIDBytes(x)
 		}
 		return `x"` + hex.EncodeToString(x) + `"`
@@ -317,7 +353,7 @@ func formatTextCell(v any, typeName, nullStr string) string {
 	case time.Duration:
 		return x.String()
 	default:
-		b, err := json.Marshal(normalizeJSONCell(v, typeName))
+		b, err := json.Marshal(normalizeJSONCell(v, ct))
 		if err != nil {
 			return fmt.Sprint(v)
 		}
@@ -325,11 +361,11 @@ func formatTextCell(v any, typeName, nullStr string) string {
 	}
 }
 
-func typeNameAt(colTypes []ghala.ColumnType, idx int) string {
+func colTypeAt(colTypes []ghala.ColumnType, idx int) ghala.ColumnType {
 	if idx >= 0 && idx < len(colTypes) {
-		return colTypes[idx].TypeName
+		return colTypes[idx]
 	}
-	return ""
+	return ghala.ColumnType{}
 }
 
 func formatUUIDBytes(b []byte) string {

@@ -38,6 +38,9 @@ func (r *Rows) ColumnTypes() []ColumnType {
 		if typeName, nullable, ok := r.rows.ColumnTypeInfo(i); ok {
 			out[i].TypeName = typeName
 			out[i].Nullable = nullable
+			if sf := r.rows.ColumnStructFields(i); len(sf) > 0 {
+				out[i].Fields = convertEvalStructFields(sf)
+			}
 		}
 	}
 	for i := len(names); ; i++ {
@@ -45,10 +48,29 @@ func (r *Rows) ColumnTypes() []ColumnType {
 		if !ok {
 			break
 		}
-		out = append(out, ColumnType{TypeName: typeName, Nullable: nullable})
+		ct := ColumnType{TypeName: typeName, Nullable: nullable}
+		if sf := r.rows.ColumnStructFields(i); len(sf) > 0 {
+			ct.Fields = convertEvalStructFields(sf)
+		}
+		out = append(out, ct)
 	}
 	if len(out) == 0 {
 		return nil
+	}
+	return out
+}
+
+func convertEvalStructFields(fields []db.ColumnFieldType) []ColumnType {
+	if len(fields) == 0 {
+		return nil
+	}
+	out := make([]ColumnType, len(fields))
+	for i, f := range fields {
+		out[i] = ColumnType{
+			TypeName: f.TypeName,
+			Nullable: f.Nullable,
+			Fields:   convertEvalStructFields(f.Fields),
+		}
 	}
 	return out
 }

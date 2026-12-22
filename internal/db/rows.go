@@ -246,6 +246,36 @@ func (r *Rows) ColumnTypeInfo(index int) (typeName string, nullable, ok bool) {
 	return r.colTypes[index].Type.String(), r.colTypes[index].Nullable, true
 }
 
+// ColumnFieldType describes a nested struct field's type metadata without exposing internal/eval.
+type ColumnFieldType struct {
+	TypeName string
+	Nullable bool
+	Fields   []ColumnFieldType
+}
+
+// ColumnStructFields returns the nested field types for a struct column.
+func (r *Rows) ColumnStructFields(index int) []ColumnFieldType {
+	if r == nil || index < 0 || index >= len(r.colTypes) || len(r.colTypes[index].StructFields) == 0 {
+		return nil
+	}
+	return convertColumnFieldTypes(r.colTypes[index].StructFields)
+}
+
+func convertColumnFieldTypes(fields []eval.ColumnType) []ColumnFieldType {
+	if len(fields) == 0 {
+		return nil
+	}
+	out := make([]ColumnFieldType, len(fields))
+	for i, f := range fields {
+		out[i] = ColumnFieldType{
+			TypeName: f.Type.String(),
+			Nullable: f.Nullable,
+			Fields:   convertColumnFieldTypes(f.StructFields),
+		}
+	}
+	return out
+}
+
 // PRQLColumnsRef returns the read-only PRQL column metadata slice without cloning.
 func (r *Rows) PRQLColumnsRef() []ir.Column {
 	if r == nil {

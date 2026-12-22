@@ -14,6 +14,17 @@ import (
 	"ghala.dev"
 )
 
+func closeDB(d *ghala.DB, retErr *error) {
+	if d == nil {
+		return
+	}
+	if cerr := d.Close(); cerr != nil {
+		if retErr != nil {
+			*retErr = errors.Join(*retErr, cerr)
+		}
+	}
+}
+
 func readInputOrArg(rest []string, stdin io.Reader) (string, error) {
 	if len(rest) > 0 {
 		return strings.Join(rest, " "), nil
@@ -105,15 +116,19 @@ func prepareExplainQuery(queryText string, analyze bool) string {
 
 	prefix := queryText[:consumed]
 	body := queryText[consumed:]
+	if strings.TrimSpace(body) == "" {
+		return ""
+	}
 	fields := strings.Fields(body)
 	if len(fields) > 0 && strings.EqualFold(fields[0], "explain") {
-		if analyze {
-			afterExplain := strings.TrimLeftFunc(body[len("explain"):], unicode.IsSpace)
-			if len(fields) < 2 || !strings.EqualFold(fields[1], "analyze") {
-				return prefix + "explain analyze " + afterExplain
+		afterExplain := strings.TrimLeftFunc(body[len("explain"):], unicode.IsSpace)
+		if analyze || (len(fields) >= 2 && strings.EqualFold(fields[1], "analyze")) {
+			if len(fields) >= 2 && strings.EqualFold(fields[1], "analyze") {
+				afterExplain = strings.TrimLeftFunc(afterExplain[len("analyze"):], unicode.IsSpace)
 			}
+			return prefix + "explain analyze " + afterExplain
 		}
-		return queryText
+		return prefix + "explain " + afterExplain
 	}
 	if analyze {
 		return prefix + "explain analyze " + body

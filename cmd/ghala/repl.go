@@ -17,6 +17,8 @@ import (
 	"ghala.dev"
 )
 
+const maxREPLPendingBytes = 1 << 20 // 1 MiB, matching PRQL MaxQueryBytes
+
 func runREPL(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	fs, cf := newFlagSet("repl", queryFormats, false, stderr)
 	opts, rest, err := parseCommonFlags(fs, cf, args, false, stdin, stdinAlways)
@@ -30,32 +32,42 @@ func runREPL(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		return errors.New("no stdin reader provided for repl")
 	}
 
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt)
+	loopCtx, loopCancel := context.WithCancel(ctx)
+	defer loopCancel()
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, shutdownSignals()...)
 	defer signal.Stop(sigCh)
 
-	var inExec atomic.Bool
-	notifyCh := make(chan struct{}, 1)
+	var activeCancel atomic.Pointer[context.CancelFunc]
 	doneSig := make(chan struct{})
 	defer close(doneSig)
 	go func() {
 		for {
 			select {
-			case <-sigCh:
-				if inExec.Load() {
-					select {
-					case notifyCh <- struct{}{}:
-					default:
+			case sig := <-sigCh:
+				if sig == os.Interrupt {
+					if fn := activeCancel.Load(); fn != nil {
+						(*fn)()
 					}
+					continue
 				}
+				// Stop catching signals so a second SIGTERM terminates immediately
+				// even if blocked in stdin.Read, while active work rolls back cleanly.
+				signal.Stop(sigCh)
+				loopCancel()
+				if fn := activeCancel.Load(); fn != nil {
+					(*fn)()
+				}
+				return
 			case <-doneSig:
 				return
 			}
 		}
 	}()
 
-	return runREPLLoopWithOptions(
-		ctx, cf.dbPath, opts, cf.format, stdin, stdout, stderr, notifyCh, &inExec, isTTY(stdin),
+	return runREPLLoopWithCancel(
+		loopCtx, cf.dbPath, opts, cf.format, stdin, stdout, stderr, nil, &activeCancel, isTTY(stdin),
 	)
 }
 
@@ -77,7 +89,7 @@ type replState struct {
 	interactive bool
 }
 
-func runREPLLoopWithOptions(
+func runREPLLoopWithCancel(
 	ctx context.Context,
 	dbPath string,
 	opts []ghala.Option,
@@ -85,9 +97,9 @@ func runREPLLoopWithOptions(
 	stdin io.Reader,
 	stdout, stderr io.Writer,
 	notifyCh <-chan struct{},
-	inExec *atomic.Bool,
+	activeCancel *atomic.Pointer[context.CancelFunc],
 	interactive bool,
-) error {
+) (retErr error) {
 	if err := validateAllowedFormat(initialFormat, queryFormats); err != nil {
 		return err
 	}
@@ -101,7 +113,7 @@ func runREPLLoopWithOptions(
 		}
 		return err
 	}
-	defer func() { _ = db.Close() }()
+	defer closeDB(db, &retErr)
 
 	session := db.NewSession()
 	defer func() { _ = session.Close() }()
@@ -113,8 +125,12 @@ func runREPLLoopWithOptions(
 	scanner := bufio.NewScanner(stdin)
 	scanner.Buffer(make([]byte, 0, 4096), 4*1024*1024)
 	var pending strings.Builder
+	var lineScan replLineScanner
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if state.interactive {
 			if pending.Len() == 0 {
 				_, _ = io.WriteString(stdout, "ghala> ")
@@ -125,6 +141,9 @@ func runREPLLoopWithOptions(
 		if !scanner.Scan() {
 			break
 		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		line := scanner.Text()
 		trimmed := strings.TrimSpace(line)
 
@@ -133,9 +152,18 @@ func runREPLLoopWithOptions(
 				continue
 			}
 			if strings.HasPrefix(trimmed, ".") {
-				quit, derr := handleDotCommand(ctx, db, session, trimmed, state, stdout)
+				var quit bool
+				derr := withREPLInterrupt(ctx, activeCancel, notifyCh, func(cmdCtx context.Context) error {
+					var herr error
+					quit, herr = handleDotCommand(cmdCtx, db, session, trimmed, state, stdout)
+					return herr
+				})
 				if derr != nil {
-					_, _ = fmt.Fprintf(stderr, "error: %v\n", derr)
+					if errors.Is(derr, context.Canceled) && ctx.Err() == nil {
+						_, _ = fmt.Fprintln(stderr, "interrupted: command canceled")
+					} else {
+						_, _ = fmt.Fprintf(stderr, "error: %v\n", derr)
+					}
 				}
 				if quit {
 					return nil
@@ -144,15 +172,26 @@ func runREPLLoopWithOptions(
 			}
 		}
 
+		extra := len(line)
+		if pending.Len() > 0 {
+			extra++
+		}
+		if pending.Len()+extra > maxREPLPendingBytes {
+			pending.Reset()
+			lineScan = replLineScanner{}
+			_, _ = fmt.Fprintf(stderr, "error: statement exceeds maximum size of %d bytes\n", maxREPLPendingBytes)
+			continue
+		}
 		if pending.Len() > 0 {
 			pending.WriteByte('\n')
 		}
 		pending.WriteString(line)
 
-		if endsWithStatementSemicolon(pending.String()) {
+		if lineScan.feedLine(line) {
 			stmtText := strings.TrimSpace(pending.String())
 			pending.Reset()
-			execREPLStatement(ctx, session, stmtText, state, stdout, stderr, notifyCh, inExec)
+			lineScan = replLineScanner{}
+			execREPLStatement(ctx, session, stmtText, state, stdout, stderr, notifyCh, activeCancel)
 		}
 	}
 	if state.interactive {
@@ -161,10 +200,47 @@ func runREPLLoopWithOptions(
 	if err := scanner.Err(); err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if rem := strings.TrimSpace(pending.String()); rem != "" {
-		execREPLStatement(ctx, session, rem, state, stdout, stderr, notifyCh, inExec)
+		execREPLStatement(ctx, session, rem, state, stdout, stderr, notifyCh, activeCancel)
 	}
 	return nil
+}
+
+func withREPLInterrupt(
+	ctx context.Context,
+	activeCancel *atomic.Pointer[context.CancelFunc],
+	notifyCh <-chan struct{},
+	fn func(execCtx context.Context) error,
+) error {
+	execCtx, cancel := context.WithCancel(ctx)
+	if activeCancel != nil {
+		activeCancel.Store(&cancel)
+		defer activeCancel.Store(nil)
+	}
+	done := make(chan struct{})
+	if notifyCh != nil {
+		// Drain any pending pre-signal synchronously so cancellation is deterministic.
+		select {
+		case <-notifyCh:
+			cancel()
+		default:
+		}
+		go func() {
+			select {
+			case <-notifyCh:
+				cancel()
+			case <-done:
+			}
+		}()
+	}
+	defer func() {
+		close(done)
+		cancel()
+	}()
+	return fn(execCtx)
 }
 
 func handleDotCommand(
@@ -238,16 +314,26 @@ func handleDotCommand(
 				return false, errors.New("usage: .explain [analyze] <prql-query>")
 			}
 		}
-		if hasMultiplePRQLStatements(rest) {
+		stmts, serr := ghala.SplitStatements(rest)
+		if serr != nil {
+			return false, serr
+		}
+		if len(stmts) == 0 {
+			return false, errors.New("usage: .explain [analyze] <prql-query>")
+		}
+		if len(stmts) > 1 {
 			return false, errors.New(".explain only accepts a single statement")
 		}
-		prepared := prepareExplainQuery(rest, analyze)
+		prepared := prepareExplainQuery(stmts[0], analyze)
+		if prepared == "" {
+			return false, errors.New("usage: .explain [analyze] <prql-query>")
+		}
 		rows, _, qerr := session.Execute(ctx, prepared)
 		if qerr != nil {
 			return false, qerr
 		}
 		if rows == nil {
-			return false, nil
+			return false, errors.New(".explain requires a query that returns an explain plan")
 		}
 		defer func() { _ = rows.Close() }()
 		if state.mode == "json" || state.mode == "jsonl" {
@@ -305,7 +391,7 @@ func execREPLStatement(
 	state *replState,
 	stdout, stderr io.Writer,
 	notifyCh <-chan struct{},
-	inExec *atomic.Bool,
+	activeCancel *atomic.Pointer[context.CancelFunc],
 ) {
 	start := time.Now()
 	defer func() {
@@ -313,135 +399,120 @@ func execREPLStatement(
 			_, _ = fmt.Fprintf(stderr, "Time: %s\n", time.Since(start).Round(time.Microsecond))
 		}
 	}()
-	if inExec != nil {
-		inExec.Store(true)
-	}
-	execCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	if notifyCh != nil {
-		// Drain any pending pre-signal synchronously so cancellation is deterministic.
-		select {
-		case <-notifyCh:
-			cancel()
-		default:
+	err := withREPLInterrupt(ctx, activeCancel, notifyCh, func(execCtx context.Context) error {
+		rows, res, eerr := session.Execute(execCtx, stmtText)
+		if eerr != nil {
+			return eerr
 		}
-		go func() {
-			select {
-			case <-notifyCh:
-				cancel()
-			case <-done:
-			}
-		}()
-	}
-	defer func() {
-		if inExec != nil {
-			inExec.Store(false)
-			select {
-			case <-notifyCh:
-			default:
-			}
+		if rows != nil {
+			defer func() { _ = rows.Close() }()
+			return writeRows(rows, state.mode, stdout)
 		}
-		close(done)
-		cancel()
-	}()
-
-	rows, res, err := session.Execute(execCtx, stmtText)
+		if res.RowsAffected > 0 || res.LastInsertID > 0 {
+			_, _ = fmt.Fprintf(stdout, "rows_affected=%d last_insert_id=%d\n", res.RowsAffected, res.LastInsertID)
+		}
+		return nil
+	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) && ctx.Err() == nil {
 			_, _ = fmt.Fprintln(stderr, "interrupted: statement canceled")
 			return
 		}
 		_, _ = fmt.Fprintf(stderr, "error: %v\n", err)
-		return
-	}
-	if rows != nil {
-		defer func() { _ = rows.Close() }()
-		if werr := writeRows(rows, state.mode, stdout); werr != nil {
-			if errors.Is(werr, context.Canceled) && ctx.Err() == nil {
-				_, _ = fmt.Fprintln(stderr, "interrupted: statement canceled")
-				return
-			}
-			_, _ = fmt.Fprintf(stderr, "error: %v\n", werr)
-		}
-		return
-	}
-	if res.RowsAffected > 0 || res.LastInsertID > 0 {
-		_, _ = fmt.Fprintf(stdout, "rows_affected=%d last_insert_id=%d\n", res.RowsAffected, res.LastInsertID)
 	}
 }
 
-func hasMultiplePRQLStatements(s string) bool {
-	sawSemicolon := false
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if sawSemicolon {
-			switch c {
-			case ' ', '\t', '\r', '\n':
+// replLineScanner tracks PRQL statement-termination state incrementally across lines
+// in O(len(line)) time per line.
+type replLineScanner struct {
+	quote      byte
+	delim      int
+	raw        bool
+	inBacktick bool
+	escaped    bool
+	lastSig    byte
+}
+
+func (sc *replLineScanner) feedLine(line string) bool {
+	i := 0
+	for i < len(line) {
+		if sc.inBacktick {
+			end := strings.IndexByte(line[i:], '`')
+			if end < 0 {
+				return false
+			}
+			sc.inBacktick = false
+			sc.lastSig = '`'
+			i += end + 1
+			continue
+		}
+		if sc.quote != 0 {
+			if sc.raw && (line[i] == '\n' || line[i] == '\r') {
+				sc.quote, sc.delim, sc.raw, sc.escaped = 0, 0, false, false
+				i++
 				continue
-			case '#':
-				nl := strings.IndexByte(s[i:], '\n')
-				if nl < 0 {
-					return false
+			}
+			if !sc.raw && sc.escaped {
+				sc.escaped = false
+				i++
+				continue
+			}
+			if !sc.raw && line[i] == '\\' {
+				sc.escaped = true
+				i++
+				continue
+			}
+			if line[i] == sc.quote {
+				run := countRunBytesUpTo(line, i, sc.quote, sc.delim)
+				if run == sc.delim {
+					i += sc.delim
+					sc.quote, sc.delim, sc.raw, sc.escaped = 0, 0, false, false
+					continue
 				}
-				i += nl
+				i += run
 				continue
-			default:
-				return true
 			}
+			i++
+			continue
 		}
+		c := line[i]
 		switch c {
 		case '\'', '"':
-			raw := isRawStringPrefix(s, i)
-			i = skipPRQLString(s, i, c, raw) - 1
+			raw := isRawStringPrefix(line, i)
+			delim := countRunBytes(line, i, c)
+			if delim%2 == 0 {
+				delim = 1
+			}
+			sc.quote = c
+			sc.delim = delim
+			sc.raw = raw
+			sc.escaped = false
+			sc.lastSig = c
+			i += delim
 		case '`':
-			end := strings.IndexByte(s[i+1:], '`')
+			sc.lastSig = '`'
+			end := strings.IndexByte(line[i+1:], '`')
 			if end < 0 {
+				sc.inBacktick = true
 				return false
 			}
-			i += end + 1
+			i += end + 2
 		case '#':
-			nl := strings.IndexByte(s[i:], '\n')
-			if nl < 0 {
-				return false
-			}
-			i += nl
-		case ';':
-			sawSemicolon = true
-		}
-	}
-	return false
-}
-
-func endsWithStatementSemicolon(s string) bool {
-	lastSig := byte(0)
-
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch c {
-		case '\'', '"':
-			raw := isRawStringPrefix(s, i)
-			nextIdx := skipPRQLString(s, i, c, raw)
-			lastSig = c
-			i = nextIdx - 1
-		case '`':
-			end := strings.IndexByte(s[i+1:], '`')
-			lastSig = '`'
-			if end < 0 {
-				return false
-			}
-			i += end + 1
-		case '#':
-			nl := strings.IndexByte(s[i:], '\n')
-			if nl < 0 {
-				return lastSig == ';'
-			}
-			i += nl
+			return sc.lastSig == ';'
 		case ' ', '\t', '\r', '\n':
+			i++
 		default:
-			lastSig = c
+			sc.lastSig = c
+			i++
 		}
 	}
-	return lastSig == ';'
+	// A trailing backslash escapes the implicit newline between lines, never line N+1.
+	sc.escaped = false
+	if sc.raw {
+		// Raw strings never span past a newline.
+		sc.quote, sc.delim, sc.raw = 0, 0, false
+	}
+	return sc.quote == 0 && !sc.inBacktick && sc.lastSig == ';'
 }
 
 func isRawStringPrefix(s string, quoteIdx int) bool {
@@ -463,27 +534,10 @@ func countRunBytes(s string, idx int, target byte) int {
 	return n
 }
 
-func skipPRQLString(s string, start int, quote byte, raw bool) int {
-	delim := countRunBytes(s, start, quote)
-	if delim%2 == 0 {
-		delim = 1
+func countRunBytesUpTo(s string, idx int, target byte, limit int) int {
+	n := 0
+	for n < limit && idx+n < len(s) && s[idx+n] == target {
+		n++
 	}
-	i := start + delim
-	for i < len(s) {
-		c := s[i]
-		if raw && (c == '\n' || c == '\r') {
-			return i + 1
-		}
-		if c == quote && countRunBytes(s, i, quote) >= delim {
-			return i + delim
-		}
-		if !raw && c == '\\' {
-			i++
-			if i >= len(s) {
-				return len(s)
-			}
-		}
-		i++
-	}
-	return len(s)
+	return n
 }

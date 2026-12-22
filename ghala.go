@@ -16,6 +16,15 @@ import (
 	"ghala.dev/internal/pager"
 )
 
+// SplitStatements splits src into trimmed, non-empty PRQL statements using the canonical scanner.
+func SplitStatements(src string) ([]string, error) {
+	stmts, err := db.SplitStatements(src)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	return stmts, nil
+}
+
 // DB is the primary handle to an open Ghala database.
 type DB struct {
 	eng    *db.Engine

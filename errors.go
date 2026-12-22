@@ -223,6 +223,7 @@ type ColumnType struct {
 	Name     string
 	TypeName string
 	Nullable bool
+	Fields   []ColumnType
 }
 
 func mapError(err error) error {

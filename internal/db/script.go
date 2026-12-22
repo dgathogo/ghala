@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"ghala.dev/internal/catalog"
 	"ghala.dev/internal/pager"
@@ -11,6 +12,21 @@ import (
 	"ghala.dev/internal/record"
 	"ghala.dev/internal/stmt"
 )
+
+// SplitStatements splits src into trimmed, non-empty PRQL statements using the canonical scanner.
+func SplitStatements(src string) ([]string, error) {
+	sc := prql.NewStatementScanner(strings.NewReader(src), prql.MaxQueryBytes)
+	var out []string
+	for sc.Scan() {
+		if s := strings.TrimSpace(sc.Text()); s != "" {
+			out = append(out, s)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, NormalizeQueryError(err, src)
+	}
+	return out, nil
+}
 
 // Query executes a row-producing query (pipeline, EXPLAIN, or DML | returning) autocommitted.
 func (e *Engine) Query(ctx context.Context, query string, args ...any) (rowsOut *Rows, errOut error) {

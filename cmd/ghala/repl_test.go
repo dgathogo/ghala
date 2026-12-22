@@ -75,7 +75,7 @@ func TestREPL_InterruptCancelsQueryWithoutExiting(t *testing.T) {
 	intrCh <- struct{}{} // Pre-signal interrupt for the next active query context.
 
 	var out, errBuf bytes.Buffer
-	err := runREPLLoopWithOptions(
+	err := runREPLLoopWithCancel(
 		context.Background(),
 		dbPath,
 		nil,
@@ -169,7 +169,7 @@ func TestREPL_InteractivePromptsTimerExplainExamplesAndLockHint(t *testing.T) {
 
 	// 2. Interactive TTY prompt rendering ("ghala> " + "  ...> " multiline continuation).
 	var pOut, pErr bytes.Buffer
-	err := runREPLLoopWithOptions(
+	err := runREPLLoopWithCancel(
 		context.Background(),
 		dbPath,
 		nil,
