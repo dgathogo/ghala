@@ -656,10 +656,6 @@ func StdBinaryOp(fn string) (token.Type, bool) {
 	return op, ok
 }
 
-// -------------------------------------------------------------------------
-// Statements
-// -------------------------------------------------------------------------
-
 // Statement is a resolved top-level statement. It is the sema ↔ exec seam: the
 // front-end lowers every statement the engine can execute into one of these.
 type Statement interface {

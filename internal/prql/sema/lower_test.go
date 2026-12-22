@@ -200,7 +200,7 @@ func TestLowerAlterRestart(t *testing.T) {
 	}
 }
 
-// TestLowerCreateTableCompositePrimaryKey covers a table-level `primary key`
+// TestLowerCreateTableCompositePrimaryKey covers a table-level `primary_key`
 // constraint: it folds into the named columns and validates them.
 func TestLowerCreateTableCompositePrimaryKey(t *testing.T) {
 	out, ok := lower(

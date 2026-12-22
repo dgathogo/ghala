@@ -511,7 +511,7 @@ func TestV1LetInliningViewsJoinsSetOpsWindowsAndLimits(t *testing.T) {
 		strings.Contains(cv.CanonicalQuery, "top_users") || strings.Contains(cv.CanonicalQuery, "min_id") {
 		t.Errorf("CreateViewStmt.CanonicalQuery not populated/inlined: %q", cv.CanonicalQuery)
 	}
-	// Window expression inlining produced an *ir.Window!
+	// Window expression inlining produces an *ir.Window.
 	hasWin := false
 	for _, tr := range cv.Pipeline.Transforms {
 		if _, ok := tr.(*ir.Window); ok {

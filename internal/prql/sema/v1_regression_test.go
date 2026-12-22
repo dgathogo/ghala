@@ -22,7 +22,7 @@ func (e *errorSchemaProvider) Schema(name string) ([]ir.Column, error) {
 	return e.v1Provider.Schema(name)
 }
 
-// Regression test for exponential DAG expansion in AST/IR macro inlining.
+// Exponential DAG expansion in AST/IR macro inlining is bounded.
 func TestRegressionExponentialMacroDAGBounded(t *testing.T) {
 	prov := richV1Provider()
 	env := NewEnv()
@@ -60,7 +60,7 @@ func TestRegressionExponentialMacroDAGBounded(t *testing.T) {
 	}
 }
 
-// Regression tests for composite window & aggregate expressions.
+// Composite window and aggregate expressions.
 func TestRegressionCompositeWindowAndAggregateTyping(t *testing.T) {
 	prov := richV1Provider()
 
@@ -121,7 +121,7 @@ func TestRegressionCompositeWindowAndAggregateTyping(t *testing.T) {
 	}
 }
 
-// Regression tests for coalesce type-family enforcement.
+// Coalesce type-family enforcement.
 func TestRegressionCoalesceTypeFamily(t *testing.T) {
 	prov := richV1Provider()
 	for _, bad := range []string{
@@ -135,7 +135,7 @@ func TestRegressionCoalesceTypeFamily(t *testing.T) {
 	}
 }
 
-// Regression tests for insert, on conflict do update, and update type identity & coercion.
+// Insert, on conflict do update, and update type identity and coercion.
 func TestRegressionDMLTypeIdentityAndCompositeConflict(t *testing.T) {
 	prov := richV1Provider()
 
@@ -194,7 +194,7 @@ func TestRegressionDMLTypeIdentityAndCompositeConflict(t *testing.T) {
 	}
 }
 
-// Regression tests for create index key/include validation & text index TypeText check.
+// Create index key/include validation and text index TypeText check.
 func TestRegressionCreateIndexValidation(t *testing.T) {
 	prov := richV1Provider()
 
@@ -226,7 +226,7 @@ func TestRegressionCreateIndexValidation(t *testing.T) {
 	}
 }
 
-// Regression tests for expandUserFuncsAST coverage & nested pipeline root calls.
+// expandUserFuncsAST coverage and nested pipeline root calls.
 func TestRegressionExpandUserFuncsAndNestedPipelineRoot(t *testing.T) {
 	prov := richV1Provider()
 	env := NewEnv()
@@ -271,7 +271,7 @@ func TestRegressionExpandUserFuncsAndNestedPipelineRoot(t *testing.T) {
 	}
 }
 
-// Regression tests for multi-segment subquery/table joins & quoted dot preservation.
+// Multi-segment subquery/table joins and quoted dot preservation.
 func TestRegressionJoinMultiSegmentSubqueryAndTable(t *testing.T) {
 	prov := richV1Provider()
 	prov.tables["information_schema.tables"] = []ir.Column{
@@ -318,7 +318,7 @@ func TestRegressionJoinMultiSegmentSubqueryAndTable(t *testing.T) {
 	}
 }
 
-// Regression tests for case branch validation and coercion.
+// Case branch validation and coercion.
 func TestRegressionCaseBranchTypesAndCoercion(t *testing.T) {
 	prov := richV1Provider()
 
@@ -348,7 +348,7 @@ func TestRegressionCaseBranchTypesAndCoercion(t *testing.T) {
 	}
 }
 
-// Regression tests for alter table add check constraint validation.
+// Alter table add check constraint validation.
 func TestRegressionAlterTableAddCheckValidation(t *testing.T) {
 	prov := richV1Provider()
 
@@ -375,7 +375,7 @@ func TestRegressionAlterTableAddCheckValidation(t *testing.T) {
 	}
 }
 
-// Regression tests for discrete segment preservation, select exclusions, and relation/default checks.
+// Discrete segment preservation, select exclusions, and relation/default checks.
 func TestRegressionSegmentsSelectExcludeAndMinors(t *testing.T) {
 	prov := richV1Provider()
 
@@ -458,7 +458,7 @@ func TestRegressionSegmentsSelectExcludeAndMinors(t *testing.T) {
 		t.Errorf("multi-segment search weight succeeded, want error")
 	}
 
-	// Ensure CreateIndexStmt deduplicated IsText (compile-time check).
+	// Compile-time check that CreateIndexStmt exposes IsText.
 	_ = (&ir.CreateIndexStmt{IsText: true}).IsText
 	_ = (&syntax.CreateTableStmt{}).Name
 }

@@ -10,9 +10,8 @@ import (
 
 // Contract: `aggregate { … }` lowers to an ir.Aggregate whose assignments are
 // aggregate function calls, and `group { … } (aggregate { … })` lowers to an
-// ir.Group carrying the named keys and the aggregate body. Only `count` is
-// implemented in this slice; every other aggregate function and every
-// non-aggregate group body is gated as ErrUnimplemented.
+// ir.Group carrying the named keys and the aggregate body. Unimplemented
+// aggregate functions and unsupported group bodies are gated as ErrUnimplemented.
 
 func TestResolveAggregateCount(t *testing.T) {
 	for _, query := range []string{

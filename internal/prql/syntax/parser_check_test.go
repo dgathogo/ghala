@@ -7,7 +7,7 @@ import (
 	"ghala.dev/internal/prql/token"
 )
 
-// Contract tests for a column-level `check <expr>` constraint: the predicate
+// Contract tests for a column-level `check (<expr>)` constraint: the predicate
 // parses into an AST expression, its source text is captured verbatim, and an
 // attribute after the predicate still parses.
 

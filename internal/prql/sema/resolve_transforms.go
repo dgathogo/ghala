@@ -9,10 +9,6 @@ import (
 	"ghala.dev/internal/prql/token"
 )
 
-// resolveJoin resolves a join against the combined schema. The joined
-// relation's columns are prefixed with the relation's alias (or its table name
-// when unaliased), matching the executor's combined schema, so `on` and later
-// transforms can address them unambiguously.
 // resolveJoin resolves a `join` call against the combined schema. The joined
 // relation's columns are prefixed with the relation's alias (or its table name
 // when unaliased), matching the executor's combined schema, so the condition and
@@ -763,9 +759,8 @@ func mergeColumns(left, right []ir.Column) []ir.Column {
 	return merged
 }
 
-// resolveAggregateExpr lowers an expression in aggregate position, supporting
-// aggregate calls (and bare zero-arg names such as `count`) and composite
-// arithmetic/case expressions containing nested aggregate calls.
+// resolveAggregateExpr lowers a direct aggregate call (or bare zero-arg name
+// such as `count`) in aggregate position.
 func (s *scope) resolveAggregateExpr(e syntax.Expr) (ir.Expr, error) {
 	switch ex := e.(type) {
 	case *syntax.CallExpr:

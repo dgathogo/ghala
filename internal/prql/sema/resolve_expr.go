@@ -111,8 +111,7 @@ func (s *scope) resolveExpr(e syntax.Expr) (ir.Expr, error) {
 		return s.resolveBinaryWith(ex, s.resolveExpr)
 
 	case *syntax.CallExpr:
-		// A user-defined function is inlined at its call site before stdlib
-		// resolution, so a user function may shadow a stdlib name.
+		// Inline user-defined functions at the call site before stdlib resolution.
 		if !s.isShadowedFunc(ex.Func) {
 			if uf, ok := s.env.lookupUserFunc(ex.Func); ok {
 				return s.inlineFunc(ex.Func, uf, ex)
@@ -413,7 +412,7 @@ func dateDiffUnit(e syntax.Expr) (ir.Expr, error) {
 	)
 }
 
-// resolveMathCall resolves a math function call, checking arity and assigning
+// resolveMathCallWith resolves a math function call, checking arity and assigning
 // the result type. A typ of TypeUnknown means "the argument's type", used by
 // `abs`, which preserves the argument's integer or float kind.
 func (s *scope) resolveMathCallWith(

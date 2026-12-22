@@ -232,8 +232,8 @@ func TestLowerInsert_OnConflictDoUpdate(t *testing.T) {
 	}
 }
 
-// TestLowerInsert_OnConflictDoUpdateWhere covers the optional `where` guard on
-// a `do update` clause: it lowers into Conflict.Where, must be boolean, and may
+// TestLowerInsert_OnConflictDoUpdateWhere covers the optional `filter` guard on
+// a `do update` clause: it lowers into Conflict.Filter, must be boolean, and may
 // reference `excluded.<col>`.
 func TestLowerInsert_OnConflictDoUpdateWhere(t *testing.T) {
 	tests := []struct {

@@ -8,7 +8,7 @@ import (
 	"ghala.dev/internal/prql/token"
 )
 
-// ParseDDL parses a DDL statement string into a ast.Statement AST node.
+// ParseDDL parses a DDL statement string into a Statement AST node.
 func ParseDDL(input string) (Statement, error) {
 	tokens, bufp, err := acquireTokens(input)
 	if err != nil {
@@ -30,7 +30,7 @@ func ParseDDL(input string) (Statement, error) {
 	return stmt, nil
 }
 
-// ParseDDL parses a DDL statement starting with `create` or `drop`.
+// ParseDDL parses a DDL statement starting with `create`, `drop`, or `alter`.
 func (p *Parser) ParseDDL() (Statement, error) {
 	p.skipSeparators()
 	if p.cur().Type == token.TokenEOF {

@@ -392,7 +392,7 @@ func (s *scope) lowerWindowCall(fn Func, args []syntax.CallArg) (ir.Expr, error)
 	}
 }
 
-// resolveWindow lowers the `window` transform. A frame (`rows:`, `range:`,
+// resolveWindowMulti lowers the `window` transform. A frame (`rows:`, `range:`,
 // `rolling:`, or `expanding:`) selects the rows each aggregate sees; without a
 // frame the aggregate is broadcast over the whole partition.
 func (s *scope) resolveWindowMulti(call *syntax.CallExpr) ([]ir.Transform, *scope, error) {

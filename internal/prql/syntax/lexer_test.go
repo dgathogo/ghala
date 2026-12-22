@@ -628,7 +628,7 @@ func TestLexerEdgeCases(t *testing.T) {
 		t.Errorf("expected token.TokenIllegal for '&', got %v, err: %v", toks, err)
 	}
 
-	// Single '$' without digits is illegal
+	// Bare '$' without a parameter name is illegal.
 	toks, err = TokenizeAll("$")
 	if err != nil || len(toks) != 1 || toks[0].Type != token.TokenIllegal {
 		t.Errorf("expected token.TokenIllegal for '$', got %v, err: %v", toks, err)

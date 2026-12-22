@@ -61,9 +61,8 @@ const (
 )
 
 // Pos describes a source position (1-based line and column, 0-based byte offset).
-// The fields are int32 so a Pos fits in 12 bytes. This assumes the source is
-// under 2 GiB (int32's range); the lexer does not currently enforce that bound,
-// so a larger input would overflow the offset.
+// The fields are int32 so a Pos fits in 12 bytes; the lexer clamps input size
+// to math.MaxInt32 so offsets never overflow.
 type Pos struct {
 	Offset int32
 	Line   int32

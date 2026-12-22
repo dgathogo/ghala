@@ -542,7 +542,6 @@ func (l *Lexer) skipWhitespace() {
 }
 
 func (l *Lexer) skipComment() {
-	// Skip until end of line or EOF
 	for l.ch != '\n' && !l.eof {
 		l.readRune()
 	}

@@ -10,7 +10,7 @@ import (
 //   - create type bodies follow PRQL (`{ … }`, `=` separators) and case-fold names
 //   - drop type and drop enum statements with case-folding
 //   - create table rejection of dotted column names
-//   - is null and is not null expressions with proper precedence
+//   - `== null` and `!= null` null-check expressions with proper precedence
 
 func TestParseCreateTypeBody(t *testing.T) {
 	stmt, err := ParseDDL(`

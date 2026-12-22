@@ -7,7 +7,7 @@ import (
 	"ghala.dev/internal/prql/token"
 )
 
-// ParsePipeline parses a PRQL pipeline query into a ast.PipelineStmt AST node.
+// ParsePipeline parses a PRQL pipeline query into a *PipelineStmt AST node.
 func ParsePipeline(input string) (*PipelineStmt, error) {
 	tokens, bufp, err := acquireTokens(input)
 	if err != nil {
@@ -61,9 +61,9 @@ func (p *Parser) consumeExplain() (explain, analyze bool) {
 // parsePipeline parses a pipeline: a sequence of expressions separated by pipes
 // or newlines. Transform names are resolved by sema, not by the parser.
 //
-// stopDML makes the parser stop before a trailing `update`/`delete`, which are
-// DML statement keywords rather than pipeline transforms; the caller consumes
-// them. It is set only when parsing a statement that may be DML.
+// stopDML makes the parser stop before a trailing `insert`/`update`/`delete`,
+// which are DML statement keywords rather than pipeline transforms; the caller
+// consumes them. It is set only when parsing a statement that may be DML.
 func (p *Parser) parsePipeline(stop token.Type, stopDML bool) (*PipelineStmt, error) {
 	p.depth++
 	if p.depth > p.maxASTDepth() {

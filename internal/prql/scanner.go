@@ -979,7 +979,7 @@ func (s *StatementScanner) scanHexBlob(pos int) (int, error) {
 }
 
 func (s *StatementScanner) scanBacktickIdent(pos int) (int, error) {
-	return s.scanBacktickIdentBody(pos + 1) // skip opening '`'
+	return s.scanBacktickIdentBody(pos + 1)
 }
 
 func (s *StatementScanner) scanBacktickIdentBody(pos int) (int, error) {

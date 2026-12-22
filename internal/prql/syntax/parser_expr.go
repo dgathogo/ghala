@@ -226,7 +226,7 @@ func (p *Parser) resetParams() {
 	p.namedParam = false
 }
 
-// ParseExpr parses a PRQL expression string into an ast.Expr AST node.
+// ParseExpr parses a PRQL expression string into an Expr AST node.
 func ParseExpr(input string) (Expr, error) {
 	tokens, bufp, err := acquireTokens(input)
 	if err != nil {

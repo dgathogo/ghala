@@ -72,7 +72,7 @@ insert users [
 
 // TestParseInsertTakesRelationLiteral locks in the decision that `insert`'s row
 // list is a PRQL relation literal: an array of row tuples, written exactly as
-// the rows of `from [ … ]`. A field is separated from its value by `=` (or `:`).
+// the rows of `from [ … ]`. A field is separated from its value by `=`.
 func TestParseInsertTakesRelationLiteral(t *testing.T) {
 	const rows = `{ id = 1, name = "Alice" }, { id = 2, name = "Bob" }`
 
@@ -400,7 +400,6 @@ func TestParseDeletePipeline(t *testing.T) {
 }
 
 func TestParseStatementUnified(t *testing.T) {
-	// DDL
 	stmt, err := ParseStatement("create table users { id = int64 }")
 	if err != nil || stmt == nil {
 		t.Fatalf("expected DDL stmt, got %v, err: %v", stmt, err)
@@ -409,7 +408,6 @@ func TestParseStatementUnified(t *testing.T) {
 		t.Errorf("expected *ast.CreateTableStmt, got %T", stmt)
 	}
 
-	// Insert
 	stmt, err = ParseStatement(`insert users [ { id = 1 } ]`)
 	if err != nil || stmt == nil {
 		t.Fatalf("expected Insert stmt, got %v, err: %v", stmt, err)
@@ -418,7 +416,6 @@ func TestParseStatementUnified(t *testing.T) {
 		t.Errorf("expected *ast.InsertStmt, got %T", stmt)
 	}
 
-	// Update
 	stmt, err = ParseStatement(`from users | filter id == 1 | update { status = "active" }`)
 	if err != nil || stmt == nil {
 		t.Fatalf("expected Update stmt, got %v, err: %v", stmt, err)
@@ -427,7 +424,6 @@ func TestParseStatementUnified(t *testing.T) {
 		t.Errorf("expected *ast.UpdateStmt, got %T", stmt)
 	}
 
-	// Delete
 	stmt, err = ParseStatement(`from users | filter id == 1 | delete`)
 	if err != nil || stmt == nil {
 		t.Fatalf("expected Delete stmt, got %v, err: %v", stmt, err)
@@ -436,7 +432,6 @@ func TestParseStatementUnified(t *testing.T) {
 		t.Errorf("expected *ast.DeleteStmt, got %T", stmt)
 	}
 
-	// Query
 	stmt, err = ParseStatement(`from users | select { id } | take 5`)
 	if err != nil || stmt == nil {
 		t.Fatalf("expected Pipeline stmt, got %v, err: %v", stmt, err)

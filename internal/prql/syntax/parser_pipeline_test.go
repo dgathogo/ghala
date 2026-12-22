@@ -12,7 +12,7 @@ import (
 // A pipeline is a sequence of call expressions, so these tests assert on the
 // call shape rather than on dedicated transform nodes.
 
-// calls returns the pipeline's calls as *ast.CallExpr, failing if any element is
+// calls returns the pipeline's calls as *CallExpr, failing if any element is
 // not a call.
 func calls(t *testing.T, stmt *PipelineStmt) []*CallExpr {
 	t.Helper()

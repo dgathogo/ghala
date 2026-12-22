@@ -12,9 +12,10 @@ import (
 // creates one Env and passes it to every LowerStatementEnv call, so a binding
 // declared by one statement resolves in the ones that follow.
 //
-// A binding is either a scalar expression (`let min_id = 2`) or a relation
-// (`let adults = (from users | filter id > 1)`). It is compile-time only; the
-// engine never executes a binding.
+// A binding is a scalar expression (`let min_id = 2`), a relation
+// (`let adults = (from users | filter id > 1)`), or a user-defined function
+// (`let double = x -> x * 2`). It is compile-time only; the engine never
+// executes a binding.
 type Env struct {
 	scalars   map[string]ir.Expr
 	relations map[string]*ir.Pipeline

@@ -151,7 +151,7 @@ func TestParseFStringExpressions(t *testing.T) {
 		}
 	}
 
-	// Literal keywords {true}, {false}, {null} must parse as LiteralExpr, not IdentExpr!
+	// Literal keywords {true}, {false}, {null} must parse as LiteralExpr, not IdentExpr.
 	for _, kw := range []string{"true", "false", "null"} {
 		expr, err := ParseExpr(`f"{` + kw + `}"`)
 		if err != nil {

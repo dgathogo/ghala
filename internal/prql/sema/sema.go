@@ -3,7 +3,7 @@
 //
 // It handles semantic analysis: name resolution, scoping,
 // null normalization, stdlib resolution, and type checking. It depends only on
-// the front-end packages (ast, ir, token) and never on storage.
+// the front-end packages (ir, syntax, token) and never on storage.
 package sema
 
 import (
@@ -463,7 +463,7 @@ func describeExpr(e syntax.Expr) string {
 	}
 }
 
-// resolveRelation lowers an inline relation literal (`from [{a=1}, {a=2}]`) into
+// resolveRelationWithCount lowers an inline relation literal (`from [{a=1}, {a=2}]`) into
 // an ir.Relation. Rows must be tuples with the same named fields in the same
 // order; field values are resolved against an empty scope, so they may be
 // literals or parameters but not column references.

@@ -45,7 +45,7 @@ func seamSchema() prql.SchemaProvider {
 }
 
 // TestCompile_LowersScript confirms that Compile parses and lowers a multi-statement
-// PRQL script into resolved prql.Statement IR values in order.
+// PRQL script into resolved ir.Statement values in order.
 func TestCompile_LowersScript(t *testing.T) {
 	stmts, err := prql.Compile(`
 create table users { id = int primary_key, name = text }

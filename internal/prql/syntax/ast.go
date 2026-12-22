@@ -32,10 +32,6 @@ type Ident struct {
 	Quoted bool
 }
 
-// -------------------------------------------------------------------------
-// Expression Nodes
-// -------------------------------------------------------------------------
-
 // IdentExpr represents an identifier or column reference.
 type IdentExpr struct {
 	Name     string
@@ -65,7 +61,6 @@ type FStringPart struct {
 }
 
 // FStringExpr represents an f-string literal (`f"{first} {last}"`).
-// Interpolations are plain identifiers, matching PRQL.
 type FStringExpr struct {
 	Parts    []FStringPart
 	Position token.Pos
@@ -122,7 +117,7 @@ type ParamExpr struct {
 func (e *ParamExpr) Pos() token.Pos { return e.Position }
 func (e *ParamExpr) exprNode()      {}
 
-// UnaryExpr represents a unary operation (e.g. -x, not active, !active).
+// UnaryExpr represents a unary operation (e.g. -x, !active).
 type UnaryExpr struct {
 	Expr     Expr
 	Op       token.Type
@@ -132,7 +127,7 @@ type UnaryExpr struct {
 func (e *UnaryExpr) Pos() token.Pos { return e.Position }
 func (e *UnaryExpr) exprNode()      {}
 
-// BinaryExpr represents a binary operation (e.g. a == b, x + y, p and q).
+// BinaryExpr represents a binary operation (e.g. a == b, x + y, p && q).
 type BinaryExpr struct {
 	Left     Expr
 	Right    Expr
@@ -243,10 +238,6 @@ type FuncExpr struct {
 func (e *FuncExpr) Pos() token.Pos { return e.Position }
 func (e *FuncExpr) exprNode()      {}
 
-// -------------------------------------------------------------------------
-// Type expressions
-// -------------------------------------------------------------------------
-
 // TypeExpr is a type expression: a name, an array, a tuple, or a function type.
 // It is the syntax of a type, distinct from ir.Type, which is its resolved form.
 type TypeExpr interface {
@@ -331,10 +322,6 @@ type TypeAnnotation struct {
 
 func (a *TypeAnnotation) Pos() token.Pos { return a.Position }
 
-// -------------------------------------------------------------------------
-// Pipeline
-// -------------------------------------------------------------------------
-
 // PipelineStmt represents a full PRQL pipeline: a sequence of expressions
 // separated by pipes or newlines. Each element is normally a *CallExpr: the
 // first is `from`, which establishes the source relation, and the rest are
@@ -369,10 +356,6 @@ type Assignment struct {
 	Value      Expr
 }
 
-// -------------------------------------------------------------------------
-// Declarations
-// -------------------------------------------------------------------------
-
 // LetStmt represents a `let` variable declaration: `let name = expr`, optionally
 // annotated (`let name <t> = expr`). The value may itself be a FuncExpr.
 type LetStmt struct {
@@ -386,10 +369,6 @@ type LetStmt struct {
 func (s *LetStmt) Pos() token.Pos    { return s.Position }
 func (s *LetStmt) ReturnsRows() bool { return false }
 func (s *LetStmt) statementNode()    {}
-
-// -------------------------------------------------------------------------
-// Extended DDL Nodes
-// -------------------------------------------------------------------------
 
 // EnumMember is one named member of an enum declaration, with its explicit
 // integer value.
@@ -629,10 +608,6 @@ func (s *DropEnumStmt) Pos() token.Pos    { return s.Position }
 func (s *DropEnumStmt) ReturnsRows() bool { return false }
 func (s *DropEnumStmt) statementNode()    {}
 
-// -------------------------------------------------------------------------
-// Extended DML Nodes
-// -------------------------------------------------------------------------
-
 // RowValue preserves field assignments and per-segment quoting provenance for an inserted row.
 type RowValue struct {
 	OrderedFields []Assignment
@@ -693,10 +668,6 @@ type DeleteStmt struct {
 func (s *DeleteStmt) Pos() token.Pos    { return s.Position }
 func (s *DeleteStmt) ReturnsRows() bool { return len(s.Returning) > 0 }
 func (s *DeleteStmt) statementNode()    {}
-
-// -------------------------------------------------------------------------
-// Administrative & Transaction Statements
-// -------------------------------------------------------------------------
 
 // CheckpointStmt represents `checkpoint`.
 type CheckpointStmt struct {

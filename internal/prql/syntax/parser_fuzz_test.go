@@ -13,7 +13,7 @@ import (
 
 // FuzzParsePipeline asserts ParsePipeline either returns a statement or an
 // error for arbitrary text — never a panic (including stack overflow via
-// pathological nesting, guarded by maxExprDepth) and never a hang.
+// pathological nesting, guarded by MaxASTDepth) and never a hang.
 func FuzzParsePipeline(f *testing.F) {
 	seeds := []string{
 		"",
@@ -58,7 +58,7 @@ func FuzzParsePipeline(f *testing.F) {
 
 // FuzzParseExpr asserts ParseExpr either returns an expression or an error for
 // arbitrary text — never a panic (including stack overflow via pathological
-// nesting, guarded by maxExprDepth) and never a hang. The expression parser is
+// nesting, guarded by MaxASTDepth) and never a hang. The expression parser is
 // the most recursive part of the grammar and is otherwise only reached through
 // a pipeline, so it gets its own target.
 func FuzzParseExpr(f *testing.F) {
@@ -111,7 +111,7 @@ func FuzzParseExpr(f *testing.F) {
 // error for arbitrary text — never a panic or hang — and that the dispatching
 // entry point agrees with ParsePipeline: anything the pipeline parser accepts
 // must also be accepted here (ParseStatement is the more permissive superset,
-// since it additionally recognizes `update`/`delete` after a pipeline).
+// since it additionally recognizes `insert`/`update`/`delete` after a pipeline).
 func FuzzParseStatement(f *testing.F) {
 	seeds := []string{
 		"",

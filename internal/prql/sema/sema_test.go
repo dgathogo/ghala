@@ -498,8 +498,7 @@ func TestResolveWhitespaceCall(t *testing.T) {
 }
 
 func TestResolveNamedCallArg(t *testing.T) {
-	// `in` is the only implemented scalar function, so it stands in for the
-	// mechanism here: a named argument is preserved on the resolved call.
+	// Named arguments are preserved on resolved scalar function calls.
 	p := resolve(t, `from users | derive { x = in k:id }`)
 	d := p.Transforms[0].(*ir.Derive)
 	call, ok := d.Assignments[0].Value.(*ir.Call)
