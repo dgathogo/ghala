@@ -329,7 +329,7 @@ func NewHandler(db *ghala.DB, opts ...Option) http.Handler {
 			return
 		}
 		if req.Analyze && !cfg.allowExplainAnalyze {
-			writeJSONError(w, http.StatusForbidden, "explain analyze is disabled")
+			writeMappedDBError(w, fmt.Errorf("%w: explain analyze is disabled", ghala.ErrReadOnly))
 			return
 		}
 		rep, err := d.Explain(
@@ -383,10 +383,10 @@ func writeJSONError(w http.ResponseWriter, status int, msg string) {
 }
 
 func writeMappedDBError(w http.ResponseWriter, err error) {
-	var synErr *ghala.SyntaxError
-	var semErr *ghala.SemanticError
+	synErr, isSyn := errors.AsType[*ghala.SyntaxError](err)
+	semErr, isSem := errors.AsType[*ghala.SemanticError](err)
 	switch {
-	case errors.As(err, &synErr), errors.As(err, &semErr), errors.Is(err, ghala.ErrInvalidArgument):
+	case (isSyn && synErr != nil), (isSem && semErr != nil), errors.Is(err, ghala.ErrInvalidArgument):
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ghala.ErrUnimplemented):
 		writeJSONError(w, http.StatusNotImplemented, err.Error())
@@ -408,6 +408,7 @@ func writeMappedDBError(w http.ResponseWriter, err error) {
 type UnixServer struct {
 	sockPath   string
 	baseCtx    context.Context
+	baseCancel context.CancelFunc
 	ln         net.Listener
 	srv        *http.Server
 	done       chan struct{}
@@ -418,8 +419,8 @@ type UnixServer struct {
 	serveErr   error
 }
 
-// StartUnix binds sockPath atomically, sets permissions (default 0600), and begins serving diagnostics
-// in the background until ctx is canceled or Close is called.
+// StartUnix removes any stale socket at sockPath, binds the Unix socket, applies socket permissions
+// (default 0600), and begins serving diagnostics in the background until ctx is canceled or Close is called.
 func StartUnix(ctx context.Context, db *ghala.DB, sockPath string, opts ...Option) (*UnixServer, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -452,11 +453,13 @@ func StartUnix(ctx context.Context, db *ghala.DB, sockPath string, opts ...Optio
 			_ = conn.Close()
 			return nil, fmt.Errorf("%w: diagnostic socket %q is already active", ghala.ErrAlreadyExists, sockPath)
 		}
-		if !errors.Is(derr, syscall.ECONNREFUSED) {
-			return nil, derr
-		}
-		if rerr := os.Remove(sockPath); rerr != nil {
-			return nil, rerr
+		if !errors.Is(derr, os.ErrNotExist) {
+			if !errors.Is(derr, syscall.ECONNREFUSED) {
+				return nil, derr
+			}
+			if rerr := os.Remove(sockPath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+				return nil, rerr
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -473,7 +476,7 @@ func StartUnix(ctx context.Context, db *ghala.DB, sockPath string, opts ...Optio
 	}
 
 	handler := NewHandler(db, opts...)
-	baseCtx := context.WithoutCancel(ctx)
+	baseCtx, baseCancel := context.WithCancel(context.WithoutCancel(ctx))
 	httpSrv := &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: defaultShutdownTimeout,
@@ -486,12 +489,13 @@ func StartUnix(ctx context.Context, db *ghala.DB, sockPath string, opts ...Optio
 	}
 
 	s := &UnixServer{
-		sockPath:  sockPath,
-		baseCtx:   baseCtx,
-		ln:        ln,
-		srv:       httpSrv,
-		done:      make(chan struct{}),
-		stopWatch: make(chan struct{}),
+		sockPath:   sockPath,
+		baseCtx:    baseCtx,
+		baseCancel: baseCancel,
+		ln:         ln,
+		srv:        httpSrv,
+		done:       make(chan struct{}),
+		stopWatch:  make(chan struct{}),
 	}
 
 	go func() {
@@ -502,7 +506,6 @@ func StartUnix(ctx context.Context, db *ghala.DB, sockPath string, opts ...Optio
 			s.serveErr = err
 			s.serveErrMu.Unlock()
 		}
-		_ = os.Remove(sockPath)
 	}()
 
 	go func() {
@@ -546,23 +549,22 @@ func (s *UnixServer) Wait() error {
 	return s.serveErr
 }
 
-// Close shuts down the server, waits for active handlers up to 5s, and removes the socket file.
+// Close shuts down the server, waits for active handlers up to 5s, and releases the socket listener.
 func (s *UnixServer) Close() error {
 	if s == nil {
 		return nil
 	}
 	s.closeOnce.Do(func() {
 		close(s.stopWatch)
+		defer s.baseCancel()
 		shutCtx, cancel := context.WithTimeout(s.baseCtx, defaultShutdownTimeout)
 		defer cancel()
 		err := s.srv.Shutdown(shutCtx)
 		if err != nil {
+			s.baseCancel()
 			_ = s.srv.Close()
 		}
 		<-s.done
-		if rerr := os.Remove(s.sockPath); rerr != nil && !errors.Is(rerr, os.ErrNotExist) && err == nil {
-			err = rerr
-		}
 		s.closeErr = err
 	})
 	return s.closeErr
