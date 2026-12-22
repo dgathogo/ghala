@@ -10,16 +10,17 @@ import (
 )
 
 func TestStmtInternalDriftGuards(t *testing.T) {
-	// 1. sanitizeReturningType / columnTypeFromValue / isConcreteValue handle empty TypeStruct.
+	// 1. sanitizeReturningType / columnTypeAndDynFromValue handle empty TypeStruct.
 	san, dyn := sanitizeReturningType(eval.ColumnType{Type: record.TypeStruct})
-	if !dyn || san.Type != record.TypeBool || !san.Nullable {
-		t.Fatalf("sanitizeReturningType(empty struct) = (%+v, %v), want (bool nullable, true)", san, dyn)
+	if !dyn.dynamic || san.Type != record.TypeBool || !san.Nullable {
+		t.Fatalf("sanitizeReturningType(empty struct) = (%+v, %+v), want (bool nullable, dynamic=true)", san, dyn)
 	}
-	if ct := columnTypeFromValue(record.StructValue(nil)); ct.Type != record.TypeBool || !ct.Nullable {
-		t.Fatalf("columnTypeFromValue(empty struct) = %+v, want bool nullable", ct)
+	ct, ds := columnTypeAndDynFromValue(record.StructValue(nil))
+	if ct.Type != record.TypeBool || !ct.Nullable {
+		t.Fatalf("columnTypeAndDynFromValue(empty struct) = %+v, want bool nullable", ct)
 	}
-	if isConcreteValue(record.StructValue(nil)) {
-		t.Fatal("isConcreteValue(empty struct) = true, want false")
+	if !ds.dynamic {
+		t.Fatal("columnTypeAndDynFromValue(empty struct).dynamic = false, want true")
 	}
 
 	// 2. Spool memory estimates use unsafe.Sizeof(record.Value{}), not hardcoded 32.

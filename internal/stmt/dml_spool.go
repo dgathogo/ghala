@@ -235,39 +235,19 @@ func estimateValueHeapBytes(v record.Value) int64 {
 }
 
 func findTargetPipelineColIdx(
-	tbl *catalog.TableDef,
-	targetAlias string,
+	_ *catalog.TableDef,
+	_ string,
 	pipeCols []ir.Column,
 	origins []targetColOrigin,
 	tableColIdx int,
-	colName string,
+	_ string,
 ) int {
-	if len(origins) == len(pipeCols) {
-		for ci, org := range origins {
-			if org.isTarget && org.tableColIdx == tableColIdx {
-				return ci
-			}
-		}
+	if len(origins) != len(pipeCols) {
 		return -1
 	}
-	qualifier := tbl.Name
-	if targetAlias != "" {
-		qualifier = targetAlias
-	}
-	for ci, pc := range pipeCols {
-		if len(origins) == len(pipeCols) && !origins[ci].isTarget {
-			continue
-		}
-		switch len(pc.Segments) {
-		case 0, 1:
-			if strings.EqualFold(pc.Name, colName) {
-				return ci
-			}
-		default:
-			if strings.EqualFold(pc.Segments[0], qualifier) &&
-				strings.EqualFold(strings.Join(pc.Segments[1:], "."), colName) {
-				return ci
-			}
+	for ci, org := range origins {
+		if org.isTarget && org.tableColIdx == tableColIdx {
+			return ci
 		}
 	}
 	return -1
@@ -298,6 +278,14 @@ func resolveRowKeyFromPipelineRow(
 		}
 		if row[ci].IsNull() {
 			return 0, false, nil
+		}
+		if row[ci].Type() != record.TypeInt {
+			return 0, false, fmt.Errorf(
+				"%w: primary key column %q must be int, got %s",
+				record.ErrTypeMismatch,
+				pkName,
+				row[ci].Type(),
+			)
 		}
 		return row[ci].Int64(), true, nil
 	}
@@ -473,6 +461,15 @@ func tracePipelineOriginCols(tbl *catalog.TableDef, p *ir.Pipeline) []trackedOri
 					cols[i].origin = targetColOrigin{}
 				}
 			}
+		case *ir.SearchTransform:
+			if t.Score != "" {
+				segs := []string{t.Score}
+				if idx := findTrackedColBySegs(cols, segs); idx >= 0 {
+					cols[idx].origin = targetColOrigin{}
+				} else {
+					cols = append(cols, trackedOriginCol{segs: segs})
+				}
+			}
 		case *ir.SetOp, *ir.Aggregate:
 			for i := range cols {
 				cols[i].origin = targetColOrigin{}
@@ -546,6 +543,10 @@ func pipelineHasSelectOrDerive(p *ir.Pipeline) bool {
 			switch t := tr.(type) {
 			case *ir.Select, *ir.Derive, *ir.Window:
 				return true
+			case *ir.SearchTransform:
+				if t.Score != "" {
+					return true
+				}
 			case *ir.Group:
 				if _, isWin := t.Body.(*ir.Window); isWin {
 					return true

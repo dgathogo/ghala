@@ -350,7 +350,15 @@ func rewriteRowsForDropColumn(
 				newVals[outPos] = v
 				outPos++
 			}
-			enc, err := record.EncodeRow(nil, newSchema, newVals)
+			enc, _, err := record.EncodeRowWithTOASTLimitTo(
+				st.ctx,
+				st.sctx.RW,
+				newSchema,
+				newVals,
+				record.DefaultInlineTargetBytes,
+				st.maxValueBytes,
+				nil,
+			)
 			if err != nil {
 				_ = cur.Close()
 				return err

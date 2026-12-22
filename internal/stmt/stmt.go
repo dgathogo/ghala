@@ -147,7 +147,10 @@ func withStmtSavepoint(ctx context.Context, sctx *StmtContext, fn func(*execStat
 		if err := sctx.WCat.Savepoint(sp); err != nil {
 			cleanCtx := context.WithoutCancel(st.ctx)
 			rbErr := sctx.RW.RollbackTo(cleanCtx, sp)
-			relErr := sctx.RW.ReleaseSavepoint(sp)
+			var relErr error
+			if rbErr == nil {
+				relErr = sctx.RW.ReleaseSavepoint(sp)
+			}
 			return errors.Join(err, rbErr, relErr)
 		}
 	}
@@ -157,10 +160,15 @@ func withStmtSavepoint(ctx context.Context, sctx *StmtContext, fn func(*execStat
 		var catRbErr, catRelErr error
 		if sctx.WCat != nil {
 			catRbErr = sctx.WCat.RollbackTo(sp)
-			catRelErr = sctx.WCat.ReleaseSavepoint(sp)
+			if catRbErr == nil {
+				catRelErr = sctx.WCat.ReleaseSavepoint(sp)
+			}
 		}
 		rwRbErr := sctx.RW.RollbackTo(cleanCtx, sp)
-		rwRelErr := sctx.RW.ReleaseSavepoint(sp)
+		var rwRelErr error
+		if rwRbErr == nil {
+			rwRelErr = sctx.RW.ReleaseSavepoint(sp)
+		}
 		return errors.Join(cause, catRbErr, catRelErr, rwRbErr, rwRelErr)
 	}
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -864,15 +865,21 @@ func freeReplacedToastPointers(
 // Materialized WorkMem-bounded Returning Operator
 // ---------------------------------------------------------------------------
 
+type returningDynState struct {
+	dynamic  bool
+	children []returningDynState
+}
+
 type returningBuilder struct {
-	st        *execState
-	assigns   []ir.Assignment
-	evals     []*eval.ExprEvaluator
-	inPRQL    []ir.Column
-	outSchema []eval.ColumnType
-	isDynamic []bool
-	rows      [][]record.Value
-	chunks    []*eval.Chunk
+	st           *execState
+	assigns      []ir.Assignment
+	evals        []*eval.ExprEvaluator
+	inPRQL       []ir.Column
+	outSchema    []eval.ColumnType
+	dyn          []returningDynState
+	rows         [][]record.Value
+	rowsReserved int64
+	chunks       []*eval.Chunk
 }
 
 func newReturningBuilder(
@@ -886,15 +893,15 @@ func newReturningBuilder(
 	inTypes := columnTypesFromPRQL(st.sctx.WCat.Current(), inPRQL)
 	evals := make([]*eval.ExprEvaluator, len(assigns))
 	outSchema := make([]eval.ColumnType, len(assigns))
-	isDynamic := make([]bool, len(assigns))
+	dyn := make([]returningDynState, len(assigns))
 	for i, a := range assigns {
 		ev, err := eval.NewExprEvaluator(a.Value, inTypes, inPRQL)
 		if err != nil {
 			return nil, err
 		}
 		evals[i] = ev
-		ct, dyn := sanitizeReturningType(ev.OutputType())
-		isDynamic[i] = dyn
+		ct, ds := sanitizeReturningType(ev.OutputType())
+		dyn[i] = ds
 		outSchema[i] = ct
 	}
 	return &returningBuilder{
@@ -903,8 +910,16 @@ func newReturningBuilder(
 		evals:     evals,
 		inPRQL:    inPRQL,
 		outSchema: outSchema,
-		isDynamic: isDynamic,
+		dyn:       dyn,
 	}, nil
+}
+
+func estimateReturningRowBytes(row []record.Value) int64 {
+	total := int64(len(row)) * recordValueSlotBytes
+	for _, v := range row {
+		total += estimateValueHeapBytes(v)
+	}
+	return total
 }
 
 func (rb *returningBuilder) addRow(rowVals []record.Value) error {
@@ -923,32 +938,28 @@ func (rb *returningBuilder) addRow(rowVals []record.Value) error {
 			return err
 		}
 		if !v.IsNull() {
-			if rb.isDynamic[i] {
-				oldType := rb.outSchema[i].Type
-				rb.outSchema[i] = columnTypeFromValue(v)
-				if isConcreteValue(v) {
-					rb.isDynamic[i] = false
-				}
-				if err := rb.rebuildFlushedChunks(i, oldType); err != nil {
-					return err
-				}
-			} else if v.Type() == record.TypeInt && rb.outSchema[i].Type == record.TypeFloat {
-				v = record.FloatValue(float64(v.Int64()))
-			} else if v.Type() == record.TypeFloat && rb.outSchema[i].Type == record.TypeInt {
-				oldType := rb.outSchema[i].Type
-				rb.outSchema[i].Type = record.TypeFloat
-				for _, r := range rb.rows {
-					if !r[i].IsNull() && r[i].Type() == record.TypeInt {
-						r[i] = record.FloatValue(float64(r[i].Int64()))
+			changed, widened := mergeReturningValueType(&rb.outSchema[i], &rb.dyn[i], v)
+			if changed {
+				if widened {
+					for _, r := range rb.rows {
+						if !r[i].IsNull() {
+							r[i], _ = widenReturningValue(r[i], rb.outSchema[i])
+						}
 					}
 				}
-				if err := rb.rebuildFlushedChunks(i, oldType); err != nil {
+				if err := rb.rebuildFlushedChunks(i, widened); err != nil {
 					return err
 				}
 			}
+			v, _ = widenReturningValue(v, rb.outSchema[i])
 		}
 		outRow[i] = v
 	}
+	rowBytes := estimateReturningRowBytes(outRow)
+	if err := rb.st.mem.Reserve(rowBytes); err != nil {
+		return err
+	}
+	rb.rowsReserved += rowBytes
 	rb.rows = append(rb.rows, outRow)
 	if len(rb.rows) >= eval.DefaultBatchSize {
 		return rb.flushBatch()
@@ -956,8 +967,11 @@ func (rb *returningBuilder) addRow(rowVals []record.Value) error {
 	return nil
 }
 
-func (rb *returningBuilder) rebuildFlushedChunks(colIdx int, oldType record.Type) error {
+func (rb *returningBuilder) rebuildFlushedChunks(colIdx int, widened bool) error {
 	for ci, ch := range rb.chunks {
+		if err := rb.st.ctx.Err(); err != nil {
+			return err
+		}
 		n := ch.LogicalLen()
 		newCh, err := eval.NewChunk(rb.outSchema, n, rb.st.mem)
 		if err != nil {
@@ -965,12 +979,18 @@ func (rb *returningBuilder) rebuildFlushedChunks(colIdx int, oldType record.Type
 		}
 		tmp := make([]record.Value, len(rb.outSchema))
 		for r := range n {
+			if r&1023 == 0 {
+				if err := rb.st.ctx.Err(); err != nil {
+					newCh.Close()
+					return err
+				}
+			}
 			if err := ch.GetRow(r, tmp); err != nil {
 				newCh.Close()
 				return err
 			}
-			if !tmp[colIdx].IsNull() && oldType == record.TypeInt && rb.outSchema[colIdx].Type == record.TypeFloat {
-				tmp[colIdx] = record.FloatValue(float64(tmp[colIdx].Int64()))
+			if widened && !tmp[colIdx].IsNull() {
+				tmp[colIdx], _ = widenReturningValue(tmp[colIdx], rb.outSchema[colIdx])
 			}
 			if err := newCh.AppendRow(tmp); err != nil {
 				newCh.Close()
@@ -998,7 +1018,12 @@ func (rb *returningBuilder) flushBatch() error {
 		}
 	}
 	rb.chunks = append(rb.chunks, ch)
+	clear(rb.rows)
 	rb.rows = rb.rows[:0]
+	if rb.rowsReserved > 0 {
+		rb.st.mem.Release(rb.rowsReserved)
+		rb.rowsReserved = 0
+	}
 	return nil
 }
 
@@ -1020,7 +1045,12 @@ func (rb *returningBuilder) close() {
 		ch.Close()
 	}
 	rb.chunks = nil
+	clear(rb.rows)
 	rb.rows = nil
+	if rb.rowsReserved > 0 {
+		rb.st.mem.Release(rb.rowsReserved)
+		rb.rowsReserved = 0
+	}
 }
 
 type returningOp struct {
@@ -1104,61 +1134,124 @@ func columnTypesFromPRQL(cat *catalog.Catalog, cols []ir.Column) []eval.ColumnTy
 	return eval.ColumnTypesFromPRQL(cols, resolveComposite)
 }
 
-func sanitizeReturningType(ct eval.ColumnType) (eval.ColumnType, bool) {
+func sanitizeReturningType(ct eval.ColumnType) (eval.ColumnType, returningDynState) {
 	if ct.Type == record.TypeNull || !ct.Type.ValidColumnType() {
-		return eval.ColumnType{Type: record.TypeBool, Nullable: true}, true
+		return eval.ColumnType{Type: record.TypeBool, Nullable: true}, returningDynState{dynamic: true}
 	}
-	dynamic := false
+	ds := returningDynState{}
 	if ct.Type == record.TypeStruct {
 		if len(ct.StructFields) == 0 {
-			return eval.ColumnType{Type: record.TypeBool, Nullable: true}, true
+			return eval.ColumnType{Type: record.TypeBool, Nullable: true}, returningDynState{dynamic: true}
 		}
 		outFields := make([]eval.ColumnType, len(ct.StructFields))
+		children := make([]returningDynState, len(ct.StructFields))
 		for i, sf := range ct.StructFields {
-			var sd bool
-			outFields[i], sd = sanitizeReturningType(sf)
-			if sd {
-				dynamic = true
+			outFields[i], children[i] = sanitizeReturningType(sf)
+			if children[i].dynamic {
+				ds.dynamic = true
 			}
 		}
 		ct.StructFields = outFields
+		ds.children = children
 	}
 	ct.Nullable = true
-	return ct, dynamic
+	return ct, ds
 }
 
-func isConcreteValue(v record.Value) bool {
+func mergeReturningValueType(ct *eval.ColumnType, ds *returningDynState, v record.Value) (changed, widened bool) {
 	if v.IsNull() {
-		return false
+		return false, false
 	}
-	if v.Type() == record.TypeStruct {
-		fs := v.StructFields()
-		if len(fs) == 0 {
-			return false
+	if ds.dynamic && len(ds.children) == 0 {
+		newCT, newDS := columnTypeAndDynFromValue(v)
+		if newCT.Type == ct.Type &&
+			newCT.Nullable == ct.Nullable &&
+			len(newCT.StructFields) == len(ct.StructFields) &&
+			newDS.dynamic == ds.dynamic &&
+			len(newDS.children) == len(ds.children) {
+			return false, false
 		}
-		for _, f := range fs {
-			if !isConcreteValue(f) {
-				return false
+		*ct = newCT
+		*ds = newDS
+		return true, false
+	}
+	if v.Type() == record.TypeFloat && ct.Type == record.TypeInt {
+		ct.Type = record.TypeFloat
+		return true, true
+	}
+	if v.Type() == record.TypeStruct && ct.Type == record.TypeStruct {
+		fs := v.StructFields()
+		if len(fs) == len(ct.StructFields) && len(fs) == len(ds.children) {
+			anyDyn := false
+			for i, f := range fs {
+				c, w := mergeReturningValueType(&ct.StructFields[i], &ds.children[i], f)
+				if c {
+					changed = true
+				}
+				if w {
+					widened = true
+				}
+				if ds.children[i].dynamic {
+					anyDyn = true
+				}
+			}
+			ds.dynamic = anyDyn
+		}
+	}
+	return changed, widened
+}
+
+func widenReturningValue(v record.Value, target eval.ColumnType) (record.Value, bool) {
+	if v.IsNull() {
+		return v, false
+	}
+	if v.Type() == record.TypeInt && target.Type == record.TypeFloat {
+		return record.FloatValue(float64(v.Int64())), true
+	}
+	if v.Type() == record.TypeStruct && target.Type == record.TypeStruct {
+		fs := v.StructFields()
+		if len(fs) != len(target.StructFields) {
+			return v, false
+		}
+		var out []record.Value
+		for i, f := range fs {
+			wf, changed := widenReturningValue(f, target.StructFields[i])
+			if changed {
+				if out == nil {
+					out = slices.Clone(fs)
+				}
+				out[i] = wf
 			}
 		}
+		if out != nil {
+			return record.StructValue(out), true
+		}
 	}
-	return true
+	return v, false
 }
 
-func columnTypeFromValue(v record.Value) eval.ColumnType {
-	if v.IsNull() {
-		return eval.ColumnType{Type: record.TypeBool, Nullable: true}
+func columnTypeAndDynFromValue(v record.Value) (eval.ColumnType, returningDynState) {
+	if v.IsNull() || !v.Type().ValidColumnType() {
+		return eval.ColumnType{Type: record.TypeBool, Nullable: true}, returningDynState{dynamic: true}
 	}
 	if v.Type() == record.TypeStruct {
 		fs := v.StructFields()
 		if len(fs) == 0 {
-			return eval.ColumnType{Type: record.TypeBool, Nullable: true}
+			return eval.ColumnType{Type: record.TypeBool, Nullable: true}, returningDynState{dynamic: true}
 		}
 		sf := make([]eval.ColumnType, len(fs))
+		children := make([]returningDynState, len(fs))
+		anyDyn := false
 		for i, f := range fs {
-			sf[i] = columnTypeFromValue(f)
+			sf[i], children[i] = columnTypeAndDynFromValue(f)
+			if children[i].dynamic {
+				anyDyn = true
+			}
 		}
-		return eval.ColumnType{Type: record.TypeStruct, Nullable: true, StructFields: sf}
+		return eval.ColumnType{Type: record.TypeStruct, Nullable: true, StructFields: sf}, returningDynState{
+			dynamic:  anyDyn,
+			children: children,
+		}
 	}
-	return eval.ColumnType{Type: v.Type(), Nullable: true}
+	return eval.ColumnType{Type: v.Type(), Nullable: true}, returningDynState{}
 }
