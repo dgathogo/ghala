@@ -99,7 +99,7 @@ func executeInsertWithPlan(
 					return nil, ExecResult{}, err
 				}
 				if err := insertOneRowWithPlan(
-					st, tbl, tablePRQL, mappings, nil, nil, defaultEvals, rowBuf,
+					st, tbl, tablePRQL, mappings, nil, nil, nil, nil, defaultEvals, rowBuf,
 					conflictSpec, ci, s.Returning, retBuilder, &res,
 				); err != nil {
 					return nil, ExecResult{}, err
@@ -128,12 +128,22 @@ func executeInsertWithPlan(
 					len(mappings),
 				)
 			}
-			var rowEvals []*eval.ExprEvaluator
-			if ci != nil && rIdx < len(ci.rowEvals) {
-				rowEvals = ci.rowEvals[rIdx]
+			var (
+				rowEvals []*eval.ExprEvaluator
+				constRow []record.Value
+				hasConst []bool
+			)
+			if ci != nil {
+				if rIdx < len(ci.rowEvals) {
+					rowEvals = ci.rowEvals[rIdx]
+				}
+				if rIdx < len(ci.constRowVals) {
+					constRow = ci.constRowVals[rIdx]
+					hasConst = ci.hasConstRowVals[rIdx]
+				}
 			}
 			if err := insertOneRowWithPlan(
-				st, tbl, tablePRQL, mappings, exprRow, rowEvals, defaultEvals, nil,
+				st, tbl, tablePRQL, mappings, exprRow, rowEvals, constRow, hasConst, defaultEvals, nil,
 				conflictSpec, ci, s.Returning, retBuilder, &res,
 			); err != nil {
 				return nil, ExecResult{}, err
@@ -304,6 +314,8 @@ func insertOneRowWithPlan(
 	mappings []insertTargetMapping,
 	exprRow []ir.Expr,
 	rowEvals []*eval.ExprEvaluator,
+	constRow []record.Value,
+	hasConst []bool,
 	defaultEvals []*eval.ExprEvaluator,
 	valRow []record.Value,
 	conflict *resolvedConflict,
@@ -339,6 +351,10 @@ func insertOneRowWithPlan(
 				continue
 			}
 			assignedCol[m.colIdx] = true
+			if j < len(hasConst) && hasConst[j] {
+				plainVals[m.colIdx] = constRow[j]
+				continue
+			}
 			var preEval *eval.ExprEvaluator
 			if j < len(rowEvals) {
 				preEval = rowEvals[j]
@@ -378,6 +394,10 @@ func insertOneRowWithPlan(
 				continue
 			}
 			if col.HasDefault && col.DefaultExpr != nil {
+				if ci != nil && i < len(ci.hasConstDefaults) && ci.hasConstDefaults[i] {
+					plainVals[i] = ci.constDefaults[i]
+					continue
+				}
 				var preDef *eval.ExprEvaluator
 				if i < len(defaultEvals) {
 					preDef = defaultEvals[i]

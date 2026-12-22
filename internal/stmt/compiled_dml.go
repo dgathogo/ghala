@@ -9,12 +9,17 @@ import (
 	"ghala.dev/internal/exec"
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/record"
 )
 
 type compiledInsert struct {
 	mappings                []insertTargetMapping
 	rowEvals                [][]*eval.ExprEvaluator
+	constRowVals            [][]record.Value
+	hasConstRowVals         [][]bool
 	defaultEvals            []*eval.ExprEvaluator
+	constDefaults           []record.Value
+	hasConstDefaults        []bool
 	sourcePlan              *exec.CompiledPlan
 	conflict                *resolvedConflict
 	conflictFilterEval      *eval.ExprEvaluator
@@ -149,6 +154,37 @@ func CompileDML(cat *catalog.Catalog, st ir.Statement) (*CompiledDML, error) {
 	return out, nil
 }
 
+func preEvalConstAssign(cat *catalog.Catalog, col catalog.ColumnDef, expr ir.Expr) (record.Value, bool) {
+	if expr == nil || col.Type == ir.TypeComposite || col.Type == ir.TypeTuple {
+		return record.Value{}, false
+	}
+	var (
+		val record.Value
+		err error
+	)
+	switch ex := expr.(type) {
+	case *ir.Literal:
+		val, err = eval.EvalLiteral(ex)
+	default:
+		var ok bool
+		val, ok, err = eval.FoldConstant(expr)
+		if !ok {
+			return record.Value{}, false
+		}
+	}
+	if err != nil {
+		return record.Value{}, false
+	}
+	if val.Type() == record.TypeStruct {
+		return record.Value{}, false
+	}
+	coerced, cerr := coerceAndValidateValue(cat, val, col.Type, col.TypeName, col.Nullable)
+	if cerr != nil {
+		return record.Value{}, false
+	}
+	return coerced, true
+}
+
 func compileInsertDML(cat *catalog.Catalog, s *ir.InsertStmt) (*compiledInsert, error) {
 	tbl, ok := cat.Table(s.Table)
 	if !ok {
@@ -183,13 +219,31 @@ func compileInsertDML(cat *catalog.Catalog, s *ir.InsertStmt) (*compiledInsert, 
 			return nil, err
 		}
 		ci.rowEvals = make([][]*eval.ExprEvaluator, len(s.Rows))
+		ci.constRowVals = make([][]record.Value, len(s.Rows))
+		ci.hasConstRowVals = make([][]bool, len(s.Rows))
 		for rIdx, exprRow := range s.Rows {
 			if len(exprRow) != len(ci.mappings) {
 				continue
 			}
 			rowE := make([]*eval.ExprEvaluator, len(exprRow))
+			var (
+				constRow []record.Value
+				hasConst []bool
+			)
 			for j, m := range ci.mappings {
-				targetType := tbl.Columns[m.colIdx].Type
+				col := tbl.Columns[m.colIdx]
+				if len(m.fieldPath) == 0 {
+					if cv, ok := preEvalConstAssign(cat, col, exprRow[j]); ok {
+						if constRow == nil {
+							constRow = make([]record.Value, len(exprRow))
+							hasConst = make([]bool, len(exprRow))
+						}
+						constRow[j] = cv
+						hasConst[j] = true
+						continue
+					}
+				}
+				targetType := col.Type
 				if len(m.fieldPath) > 0 {
 					targetType = ir.TypeUnknown
 				}
@@ -200,12 +254,25 @@ func compileInsertDML(cat *catalog.Catalog, s *ir.InsertStmt) (*compiledInsert, 
 				rowE[j] = ev
 			}
 			ci.rowEvals[rIdx] = rowE
+			ci.constRowVals[rIdx] = constRow
+			ci.hasConstRowVals[rIdx] = hasConst
 		}
 	}
 
 	ci.defaultEvals = make([]*eval.ExprEvaluator, len(tbl.Columns))
 	for i, col := range tbl.Columns {
 		if col.HasDefault && col.DefaultExpr != nil {
+			if !col.AutoIncrement {
+				if cv, ok := preEvalConstAssign(cat, col, col.DefaultExpr); ok {
+					if ci.constDefaults == nil {
+						ci.constDefaults = make([]record.Value, len(tbl.Columns))
+						ci.hasConstDefaults = make([]bool, len(tbl.Columns))
+					}
+					ci.constDefaults[i] = cv
+					ci.hasConstDefaults[i] = true
+					continue
+				}
+			}
 			ev, err := compileOptionalExprEval(col.DefaultExpr, col.Type, tablePRQL)
 			if err != nil {
 				return nil, err
