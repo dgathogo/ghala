@@ -6,7 +6,11 @@
 // on it without depending on each other.
 package ir
 
-import "ghala.dev/internal/prql/token"
+import (
+	"slices"
+
+	"ghala.dev/internal/prql/token"
+)
 
 // Type is the front-end type of a value. It is deliberately small; the exec
 // boundary maps it to encoding.TypeID.
@@ -486,46 +490,44 @@ func WalkExpr(e Expr, fn func(Expr) bool) bool {
 	if e == nil {
 		return true
 	}
-	if !fn(e) {
-		return false
-	}
-	switch ex := e.(type) {
-	case *Unary:
-		return WalkExpr(ex.Expr, fn)
-	case *IsNull:
-		return WalkExpr(ex.Expr, fn)
-	case *Binary:
-		return WalkExpr(ex.Left, fn) && WalkExpr(ex.Right, fn)
-	case *Call:
-		for _, a := range ex.Args {
-			if !WalkExpr(a.Value, fn) {
-				return false
-			}
+	stack := []Expr{e}
+	for len(stack) > 0 {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if cur == nil {
+			continue
 		}
-	case *FString:
-		for _, p := range ex.Parts {
-			if !WalkExpr(p.Expr, fn) {
-				return false
-			}
+		if !fn(cur) {
+			return false
 		}
-	case *Array:
-		for _, it := range ex.Items {
-			if !WalkExpr(it, fn) {
-				return false
+		switch ex := cur.(type) {
+		case *Unary:
+			stack = append(stack, ex.Expr)
+		case *IsNull:
+			stack = append(stack, ex.Expr)
+		case *Binary:
+			stack = append(stack, ex.Right, ex.Left)
+		case *Call:
+			for _, a := range slices.Backward(ex.Args) {
+				stack = append(stack, a.Value)
 			}
-		}
-	case *Tuple:
-		for _, f := range ex.Fields {
-			if !WalkExpr(f.Value, fn) {
-				return false
+		case *FString:
+			for _, p := range slices.Backward(ex.Parts) {
+				stack = append(stack, p.Expr)
 			}
-		}
-	case *Range:
-		return WalkExpr(ex.Start, fn) && WalkExpr(ex.End, fn)
-	case *Case:
-		for _, br := range ex.Branches {
-			if !WalkExpr(br.Condition, fn) || !WalkExpr(br.Value, fn) {
-				return false
+		case *Array:
+			for _, it := range slices.Backward(ex.Items) {
+				stack = append(stack, it)
+			}
+		case *Tuple:
+			for _, f := range slices.Backward(ex.Fields) {
+				stack = append(stack, f.Value)
+			}
+		case *Range:
+			stack = append(stack, ex.End, ex.Start)
+		case *Case:
+			for _, br := range slices.Backward(ex.Branches) {
+				stack = append(stack, br.Value, br.Condition)
 			}
 		}
 	}
@@ -583,17 +585,50 @@ func ExprType(e Expr) Type {
 
 // ExprEnumID returns the resolved enum identity of e, or 0 if not an enum value.
 func ExprEnumID(e Expr) int {
+	_, id := exprTypeAndEnumIDDepth(e, 0)
+	return id
+}
+
+func exprTypeAndEnumIDDepth(e Expr, depth int) (Type, int) {
+	if e == nil || depth > maxFormatDepth {
+		return TypeUnknown, 0
+	}
 	switch ex := e.(type) {
 	case *ColumnRef:
-		return ex.EnumID
+		return ex.Type, ex.EnumID
 	case *ExcludedRef:
-		return ex.EnumID
+		return ex.Type, ex.EnumID
 	case *EnumRef:
-		return ex.EnumID
+		return ex.Type, ex.EnumID
 	case *Param:
-		return ex.EnumID
+		return ex.Type, ex.EnumID
+	case *Binary:
+		if ex.Op == token.TokenCoalesce {
+			lt, le := exprTypeAndEnumIDDepth(ex.Left, depth+1)
+			if lt != TypeNull && lt != TypeUnknown {
+				return lt, le
+			}
+			return exprTypeAndEnumIDDepth(ex.Right, depth+1)
+		}
+		return ex.Type, 0
+	case *Call:
+		switch ex.Func {
+		case "std.min", "std.max", "std.first", "std.last", "std.lag", "std.lead":
+			if len(ex.Args) == 1 {
+				return exprTypeAndEnumIDDepth(ex.Args[0].Value, depth+1)
+			}
+		}
+		return ex.Type, 0
+	case *Case:
+		for _, br := range ex.Branches {
+			vt, ve := exprTypeAndEnumIDDepth(br.Value, depth+1)
+			if vt != TypeNull && vt != TypeUnknown {
+				return vt, ve
+			}
+		}
+		return ex.Type, 0
 	default:
-		return 0
+		return ExprType(e), 0
 	}
 }
 

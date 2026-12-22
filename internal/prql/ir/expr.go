@@ -1,7 +1,6 @@
 package ir
 
 import (
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -235,12 +234,15 @@ func writeQuotedString(b *strings.Builder, s string) {
 	b.WriteByte('"')
 }
 
-func writeEscapedByte(b *strings.Builder, c byte, escapeBraces bool) {
+func writeEscapedByteQuote(b *strings.Builder, c byte, escapeBraces bool, quote byte) {
 	switch c {
 	case '\\':
 		b.WriteString(`\\`)
-	case '"':
-		b.WriteString(`\"`)
+	case '"', '\'':
+		if c == quote {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(c)
 	case '\n':
 		b.WriteString(`\n`)
 	case '\r':
@@ -273,24 +275,48 @@ func writeEscapedByte(b *strings.Builder, c byte, escapeBraces bool) {
 }
 
 func writeEscapedStringBody(b *strings.Builder, s string, escapeBraces, skipBackticks bool) {
+	writeEscapedStringBodyQuote(b, s, escapeBraces, skipBackticks, '"')
+}
+
+func writeEscapedStringBodyQuote(b *strings.Builder, s string, escapeBraces, skipBackticks bool, quote byte) {
 	for i := 0; i < len(s); {
 		c := s[i]
 		if skipBackticks && c == '"' {
-			// Escape formatted `"..."` literals verbatim without triggering backtick spans on `` ` `` inside strings.
-			writeEscapedByte(b, c, escapeBraces)
-			i++
-			for i < len(s) {
-				sc := s[i]
-				if sc == '\\' && i+1 < len(s) {
-					writeEscapedByte(b, '\\', escapeBraces)
-					writeEscapedByte(b, s[i+1], escapeBraces)
-					i += 2
-					continue
-				}
-				writeEscapedByte(b, sc, escapeBraces)
+			// When outer quote is '"', add an outer backslash escape layer for nested "..." literals.
+			// When outer quote is '\'', copy nested "..." verbatim so copyNestedStringVerbatim preserves escapes.
+			if quote == '"' {
+				writeEscapedByteQuote(b, c, escapeBraces, quote)
 				i++
-				if sc == '"' {
-					break
+				for i < len(s) {
+					sc := s[i]
+					if sc == '\\' && i+1 < len(s) {
+						writeEscapedByteQuote(b, '\\', escapeBraces, quote)
+						writeEscapedByteQuote(b, s[i+1], escapeBraces, quote)
+						i += 2
+						continue
+					}
+					writeEscapedByteQuote(b, sc, escapeBraces, quote)
+					i++
+					if sc == '"' {
+						break
+					}
+				}
+			} else {
+				b.WriteByte(c)
+				i++
+				for i < len(s) {
+					sc := s[i]
+					if sc == '\\' && i+1 < len(s) {
+						b.WriteByte('\\')
+						b.WriteByte(s[i+1])
+						i += 2
+						continue
+					}
+					b.WriteByte(sc)
+					i++
+					if sc == '"' {
+						break
+					}
 				}
 			}
 			continue
@@ -303,24 +329,40 @@ func writeEscapedStringBody(b *strings.Builder, s string, escapeBraces, skipBack
 				continue
 			}
 		}
-		writeEscapedByte(b, c, escapeBraces)
+		writeEscapedByteQuote(b, c, escapeBraces, quote)
 		i++
 	}
 }
 
 func formatBlob(b *strings.Builder, bl *BlobLit) error {
-	hexStr := ""
+	const hexDigits = "0123456789abcdef"
 	if len(bl.Data) > 0 {
-		hexStr = hex.EncodeToString(bl.Data)
-	} else if bl.Hex != "" {
+		b.Grow(len(bl.Data)*2 + 3)
+		b.WriteString(`x"`)
+		for _, v := range bl.Data {
+			b.WriteByte(hexDigits[v>>4])
+			b.WriteByte(hexDigits[v&0x0f])
+		}
+		b.WriteByte('"')
+		return nil
+	}
+	if bl.Hex != "" {
 		if len(bl.Hex)%2 != 0 {
 			return errors.New("format: odd hex blob length")
 		}
-		hexStr = strings.ToLower(bl.Hex)
+		b.Grow(len(bl.Hex) + 3)
+		b.WriteString(`x"`)
+		for i := range len(bl.Hex) {
+			c := bl.Hex[i]
+			if c >= 'A' && c <= 'F' {
+				c += 'a' - 'A'
+			}
+			b.WriteByte(c)
+		}
+		b.WriteByte('"')
+		return nil
 	}
-	b.WriteString(`x"`)
-	b.WriteString(hexStr)
-	b.WriteByte('"')
+	b.WriteString(`x""`)
 	return nil
 }
 
@@ -521,22 +563,67 @@ func formatRange(b *strings.Builder, r *Range, minPrec, depth int) error {
 }
 
 func formatFString(b *strings.Builder, fs *FString, depth int) error {
-	b.WriteString(`f"`)
+	return formatFStringWithQuote(b, fs, depth, '"')
+}
+
+func hasUnescapedQuote(s string, q byte) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			continue
+		}
+		if s[i] == q {
+			return true
+		}
+	}
+	return false
+}
+
+func formatFStringWithQuote(b *strings.Builder, fs *FString, depth int, quote byte) error {
+	if depth > maxFormatDepth {
+		return errors.New("format: maximum nesting depth exceeded")
+	}
+	b.WriteByte('f')
+	b.WriteByte(quote)
 	for _, p := range fs.Parts {
 		if p.Expr == nil {
-			writeEscapedStringBody(b, p.Text, true, false)
+			writeEscapedStringBodyQuote(b, p.Text, true, false, quote)
 			continue
 		}
 		b.WriteByte('{')
 		if seg, ok := plainFStringIdent(p.Expr); ok {
 			b.WriteString(seg)
+		} else if nestedFS, ok := p.Expr.(*FString); ok && quote == '"' {
+			var cand strings.Builder
+			if err := formatFStringWithQuote(&cand, nestedFS, depth+1, '\''); err != nil {
+				return err
+			}
+			candStr := cand.String()
+			if !hasUnescapedQuote(candStr[2:len(candStr)-1], '\'') {
+				b.WriteString(candStr)
+			} else {
+				var sub strings.Builder
+				if err := formatExpr(&sub, p.Expr, token.PrecLowest, depth+1); err != nil {
+					return err
+				}
+				var esc strings.Builder
+				writeEscapedStringBodyQuote(&esc, sub.String(), false, true, quote)
+				escStr := esc.String()
+				if strings.HasPrefix(escStr, "{") {
+					b.WriteByte(' ')
+				}
+				b.WriteString(escStr)
+				if strings.HasSuffix(escStr, "}") {
+					b.WriteByte(' ')
+				}
+			}
 		} else {
 			var sub strings.Builder
 			if err := formatExpr(&sub, p.Expr, token.PrecLowest, depth+1); err != nil {
 				return err
 			}
 			var esc strings.Builder
-			writeEscapedStringBody(&esc, sub.String(), false, true)
+			writeEscapedStringBodyQuote(&esc, sub.String(), false, true, quote)
 			escStr := esc.String()
 			if strings.HasPrefix(escStr, "{") {
 				b.WriteByte(' ')
@@ -548,7 +635,7 @@ func formatFString(b *strings.Builder, fs *FString, depth int) error {
 		}
 		b.WriteByte('}')
 	}
-	b.WriteByte('"')
+	b.WriteByte(quote)
 	return nil
 }
 
@@ -561,8 +648,7 @@ func plainFStringIdent(e Expr) (string, bool) {
 	if seg == "" {
 		return "", false
 	}
-	switch strings.ToLower(seg) {
-	case "true", "false", "null", "this", "that":
+	if token.LookupKeyword(strings.ToLower(seg)) != token.TokenIdentifier {
 		return "", false
 	}
 	for i, rn := range seg {

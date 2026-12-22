@@ -694,3 +694,137 @@ func TestFormatPipelineAllTransformsAndDepth(t *testing.T) {
 		})
 	}
 }
+
+func TestFormatFStringKeywordsNestedQuotesAndBlobStreaming(t *testing.T) {
+	t.Run("fstring_quotes_all_prql_keywords", func(t *testing.T) {
+		for _, kw := range []string{"case", "delete", "let", "func", "create", "update", "begin"} {
+			expr := &ir.FString{
+				Parts: []ir.FStringPart{
+					{Expr: &ir.ColumnRef{Segments: []string{kw}, RootQuoted: false}},
+				},
+			}
+			got, err := ir.FormatExpr(expr)
+			if err != nil {
+				t.Fatalf("FormatExpr(%q): %v", kw, err)
+			}
+			want := "f\"{`" + kw + "`}\""
+			if got != want {
+				t.Errorf("FormatExpr keyword %q = %q, want %q", kw, got, want)
+			}
+			toks, err := syntax.TokenizeAll(got)
+			if err != nil {
+				t.Errorf("TokenizeAll(%q): %v", got, err)
+				continue
+			}
+			if _, err := syntax.NewParser(toks).ParseExpression(token.PrecLowest); err != nil {
+				t.Errorf("ParseExpression(%q): %v", got, err)
+			}
+		}
+	})
+
+	t.Run("nested_fstring_with_backtick_double_quote_roundtrips", func(t *testing.T) {
+		cases := []struct {
+			name string
+			expr ir.Expr
+		}{
+			{
+				name: "backtick_double_quote",
+				expr: &ir.FString{Parts: []ir.FStringPart{
+					{Expr: &ir.FString{Parts: []ir.FStringPart{
+						{Expr: &ir.ColumnRef{Segments: []string{`a"b`}, RootQuoted: true}},
+					}}},
+				}},
+			},
+			{
+				name: "2deep_escaped_string_literal",
+				expr: &ir.FString{Parts: []ir.FStringPart{
+					{Expr: &ir.FString{Parts: []ir.FStringPart{
+						{Expr: &ir.Literal{Value: "a\"b\nc\\d", Type: ir.TypeText}},
+					}}},
+				}},
+			},
+			{
+				name: "3deep_nested_fstring_with_literal",
+				expr: &ir.FString{Parts: []ir.FStringPart{
+					{Expr: &ir.FString{Parts: []ir.FStringPart{
+						{Expr: &ir.FString{Parts: []ir.FStringPart{
+							{Expr: &ir.Literal{Value: "hi \"x\"\n\\y", Type: ir.TypeText}},
+						}}},
+					}}},
+				}},
+			},
+			{
+				name: "2deep_literal_with_single_quote",
+				expr: &ir.FString{Parts: []ir.FStringPart{
+					{Expr: &ir.FString{Parts: []ir.FStringPart{
+						{Expr: &ir.Literal{Value: "it's", Type: ir.TypeText}},
+					}}},
+				}},
+			},
+			{
+				name: "2deep_backtick_with_single_quote",
+				expr: &ir.FString{Parts: []ir.FStringPart{
+					{Expr: &ir.FString{Parts: []ir.FStringPart{
+						{Expr: &ir.ColumnRef{Segments: []string{"a'b"}, RootQuoted: true}},
+					}}},
+				}},
+			},
+			{
+				name: "3deep_inner_text_with_single_quote",
+				expr: &ir.FString{Parts: []ir.FStringPart{
+					{Expr: &ir.FString{Parts: []ir.FStringPart{
+						{Expr: &ir.FString{Parts: []ir.FStringPart{
+							{Text: "it's"},
+						}}},
+					}}},
+				}},
+			},
+			{
+				name: "4deep_nested_fstring",
+				expr: &ir.FString{Parts: []ir.FStringPart{
+					{Expr: &ir.FString{Parts: []ir.FStringPart{
+						{Expr: &ir.FString{Parts: []ir.FStringPart{
+							{Expr: &ir.FString{Parts: []ir.FStringPart{
+								{Expr: &ir.ColumnRef{Segments: []string{"x"}}},
+							}}},
+						}}},
+					}}},
+				}},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := ir.FormatExpr(tc.expr)
+				if err != nil {
+					t.Fatalf("FormatExpr: %v", err)
+				}
+				toks, err := syntax.TokenizeAll(got)
+				if err != nil {
+					t.Fatalf("TokenizeAll(%q): %v", got, err)
+				}
+				if _, err := syntax.NewParser(toks).ParseExpression(token.PrecLowest); err != nil {
+					t.Fatalf("ParseExpression(%q): %v", got, err)
+				}
+			})
+		}
+	})
+
+	t.Run("format_blob_avoids_double_hex_alloc", func(t *testing.T) {
+		data := make([]byte, 4096)
+		for i := range data {
+			data[i] = byte(i)
+		}
+		bl := &ir.BlobLit{Data: data, Type: ir.TypeBlob}
+		allocs := testing.AllocsPerRun(5, func() {
+			s, err := ir.FormatExpr(bl)
+			if err != nil || len(s) != 2*len(data)+3 {
+				t.Fatalf("FormatExpr(blob) len=%d err=%v", len(s), err)
+			}
+		})
+		// Expect <= 2 allocs (strings.Builder backing buffer + optional string copy),
+		// not 4+ from hex.EncodeToString + Builder growth.
+		if allocs > 2 {
+			t.Fatalf("FormatExpr(blob) allocs = %.1f, want <= 2", allocs)
+		}
+	})
+}
