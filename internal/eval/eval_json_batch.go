@@ -216,11 +216,6 @@ func evalJSONGetBatch(
 				return nil, err
 			}
 		case jsonb.TypeArray, jsonb.TypeObject:
-			jv, err := record.JSONBValue(rawElem)
-			if err != nil {
-				out.Close()
-				return nil, err
-			}
 			if out == nil {
 				out, err = allocTypedNullableVector(record.TypeJSON, n, nullPrefix, mem)
 				if err != nil {
@@ -231,7 +226,11 @@ func evalJSONGetBatch(
 				out.Close()
 				return evalBatchRowwise(ctx, node, chunk, sel, mem, ectx, rc)
 			}
-			if err := out.AppendValue(jv); err != nil {
+			if err := validateJSONB(rawElem); err != nil {
+				out.Close()
+				return nil, err
+			}
+			if err := out.appendRawVarBytes(rawElem); err != nil {
 				out.Close()
 				return nil, err
 			}
@@ -443,7 +442,7 @@ func compareJSONBElemToScalar(op token.Type, rawElem []byte, rhs record.Value) (
 			return cmpResultToTriBool(op, strings.Compare(string(sBytes), rhsText)), nil
 		}
 	case jsonb.TypeArray, jsonb.TypeObject:
-		if _, err := record.JSONBValue(rawElem); err != nil {
+		if err := validateJSONB(rawElem); err != nil {
 			return valcmp.TriUnknown, err
 		}
 		if rhs.IsNull() {

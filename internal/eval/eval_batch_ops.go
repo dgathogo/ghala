@@ -237,16 +237,25 @@ func evalRowRefBatch(ex *ir.RowRef, chunk *Chunk, sel []uint32, mem *MemoryAccou
 	if err != nil {
 		return nil, err
 	}
-	rowBuf := make([]record.Value, nCols)
 	for i := range n {
 		phys := physAt(sel, i)
-		for j := range nCols {
-			rowBuf[j] = chunk.Cols[ex.Offset+j].GetValue(phys)
-		}
-		if err := out.AppendValue(record.StructValue(rowBuf)); err != nil {
+		if err := out.ensureRowCapacity(i+1, 0); err != nil {
 			out.Close()
 			return nil, err
 		}
+		for j := range nCols {
+			if err := chunk.Cols[ex.Offset+j].CopyRowTo(phys, out.children[j]); err != nil {
+				out.truncate(i)
+				out.Close()
+				return nil, err
+			}
+		}
+		if err := out.setValidityBit(i, true); err != nil {
+			out.truncate(i)
+			out.Close()
+			return nil, err
+		}
+		out.length++
 	}
 	return out, nil
 }
@@ -283,15 +292,24 @@ func evalTupleBatch(
 	if err != nil {
 		return nil, err
 	}
-	rowVals := make([]record.Value, len(childVecs))
 	for i := range n {
-		for j, cv := range childVecs {
-			rowVals[j] = cv.GetValue(i)
-		}
-		if err := out.AppendValue(record.StructValue(rowVals)); err != nil {
+		if err := out.ensureRowCapacity(i+1, 0); err != nil {
 			out.Close()
 			return nil, err
 		}
+		for j, cv := range childVecs {
+			if err := cv.CopyRowTo(i, out.children[j]); err != nil {
+				out.truncate(i)
+				out.Close()
+				return nil, err
+			}
+		}
+		if err := out.setValidityBit(i, true); err != nil {
+			out.truncate(i)
+			out.Close()
+			return nil, err
+		}
+		out.length++
 	}
 	return out, nil
 }
@@ -610,6 +628,8 @@ func evalCoalesceNodesBatch(
 		results []record.Value
 		remSel  []uint32
 		remIdx  []int
+		nextSel []uint32
+		nextIdx []int
 		init    bool
 		firstLV *Vector
 	)
@@ -645,8 +665,8 @@ func evalCoalesceNodesBatch(
 			}
 			cn := cv.Len()
 			results = make([]record.Value, cn)
-			remSel = make([]uint32, 0)
-			remIdx = make([]int, 0)
+			remSel = make([]uint32, 0, cn)
+			remIdx = make([]int, 0, cn)
 			for i := range cn {
 				if cv.IsNull(i) {
 					remSel = append(remSel, uint32(physAt(sel, i)))
@@ -674,8 +694,13 @@ func evalCoalesceNodesBatch(
 		} else if ch.outType.Type != record.TypeNull {
 			outHint = combineColumnTypes(outHint, cv.ColumnType())
 		}
-		nextSel := make([]uint32, 0)
-		nextIdx := make([]int, 0)
+		if cap(nextSel) < len(remSel) {
+			nextSel = make([]uint32, 0, len(remSel))
+			nextIdx = make([]int, 0, len(remSel))
+		} else {
+			nextSel = nextSel[:0]
+			nextIdx = nextIdx[:0]
+		}
 		for i := range remSel {
 			if cv.IsNull(i) {
 				nextSel = append(nextSel, remSel[i])
@@ -685,8 +710,8 @@ func evalCoalesceNodesBatch(
 			}
 		}
 		cv.Close()
-		remSel = nextSel
-		remIdx = nextIdx
+		remSel, nextSel = nextSel, remSel
+		remIdx, nextIdx = nextIdx, remIdx
 	}
 	if !init {
 		results = make([]record.Value, n)
@@ -1005,12 +1030,11 @@ func buildVectorFromValues(vals []record.Value, hint ColumnType, mem *MemoryAcco
 				out.Close()
 				return nil, err
 			}
-			jv, err := record.JSONBValue(raw)
-			if err != nil {
+			if err := validateJSONB(raw); err != nil {
 				out.Close()
 				return nil, err
 			}
-			if err := out.AppendValue(jv); err != nil {
+			if err := out.appendRawVarBytes(raw); err != nil {
 				out.Close()
 				return nil, err
 			}

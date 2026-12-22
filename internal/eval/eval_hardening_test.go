@@ -3,6 +3,7 @@ package eval
 import (
 	"encoding/binary"
 	"errors"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -379,5 +380,169 @@ func TestFStringBatch_NullShortCircuitParity(t *testing.T) {
 	if vec3.Len() != 3 || !vec3.IsNull(0) || !vec3.IsNull(1) || vec3.GetValue(2).Text() != "3:2:0.5" {
 		t.Fatalf("3-part sel unexpected results: len=%d r0null=%v r1null=%v r2=%q",
 			vec3.Len(), vec3.IsNull(0), vec3.IsNull(1), vec3.GetValue(2).Text())
+	}
+}
+
+func TestValueToJSONBBytes_AndValidateJSONB(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		val  record.Value
+		want jsonb.Type
+	}{
+		{"null", record.NullValue(), jsonb.TypeNull},
+		{"true", record.BoolValue(true), jsonb.TypeTrue},
+		{"false", record.BoolValue(false), jsonb.TypeFalse},
+		{"int", record.IntValue(-42), jsonb.TypeInt64},
+		{"float", record.FloatValue(3.5), jsonb.TypeNumber},
+		{"text", record.TextValue("hello"), jsonb.TypeString},
+		{"date", record.DateValue(1), jsonb.TypeString},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := ValueToJSONBBytes(tc.val)
+			if err != nil {
+				t.Fatalf("ValueToJSONBBytes(%s): %v", tc.name, err)
+			}
+			if len(raw) == 0 || jsonb.Type(raw[0]) != tc.want {
+				t.Fatalf("tag = %v, want %v", raw, tc.want)
+			}
+			if err := validateJSONB(raw); err != nil {
+				t.Fatalf("validateJSONB(%s): %v", tc.name, err)
+			}
+		})
+	}
+	if _, err := ValueToJSONBBytes(record.FloatValue(math.NaN())); !errors.Is(err, record.ErrValueOutOfRange) {
+		t.Fatalf("NaN err = %v, want ErrValueOutOfRange", err)
+	}
+	if _, err := ValueToJSONBBytes(record.FloatValue(math.Inf(1))); !errors.Is(err, record.ErrValueOutOfRange) {
+		t.Fatalf("Inf err = %v, want ErrValueOutOfRange", err)
+	}
+	if _, err := ValueToJSONBBytes(record.TextValue("\xff")); !errors.Is(err, record.ErrInvalidUTF8) {
+		t.Fatalf("invalid UTF-8 err = %v, want ErrInvalidUTF8", err)
+	}
+	// validateJSONB must preserve ErrInvalidJSONB + ErrInvalidUTF8 wrapping.
+	badUTF8 := make([]byte, 6)
+	badUTF8[0] = byte(jsonb.TypeString)
+	binary.LittleEndian.PutUint32(badUTF8[1:5], 1)
+	badUTF8[5] = 0xff
+	if err := validateJSONB(badUTF8); !errors.Is(err, record.ErrInvalidJSONB) ||
+		!errors.Is(err, record.ErrInvalidUTF8) {
+		t.Fatalf("validateJSONB badUTF8 err = %v, want ErrInvalidJSONB wrapping ErrInvalidUTF8", err)
+	}
+}
+
+func TestEvalRowRefTupleAndCoalesceBatch_Parity(t *testing.T) {
+	ctx := t.Context()
+	types := []ColumnType{
+		{Type: record.TypeInt, Nullable: true},
+		{Type: record.TypeText, Nullable: true},
+		{Type: record.TypeInt, Nullable: true},
+	}
+	ch, err := NewChunk(types, 3, nil)
+	if err != nil {
+		t.Fatalf("NewChunk: %v", err)
+	}
+	defer ch.Close()
+	_ = ch.AppendRow([]record.Value{record.NullValue(), record.TextValue("a"), record.IntValue(10)})
+	_ = ch.AppendRow([]record.Value{record.IntValue(2), record.NullValue(), record.IntValue(20)})
+	_ = ch.AppendRow([]record.Value{record.NullValue(), record.TextValue("c"), record.NullValue()})
+
+	// evalRowRefBatch direct CopyRowTo path.
+	rowExpr := &ir.RowRef{Which: "this", Offset: 0, Names: []string{"a", "b"}}
+	rowEv, err := NewExprEvaluator(rowExpr, types, nil)
+	if err != nil {
+		t.Fatalf("NewExprEvaluator row: %v", err)
+	}
+	rv, err := rowEv.EvalBatch(ctx, ch, nil, nil)
+	if err != nil {
+		t.Fatalf("EvalBatch row: %v", err)
+	}
+	defer rv.Close()
+	if !rv.GetValue(0).StructFields()[0].IsNull() || rv.GetValue(0).StructFields()[1].Text() != "a" {
+		t.Fatalf("row 0 unexpected: %v", rv.GetValue(0))
+	}
+	if rv.GetValue(1).StructFields()[0].Int64() != 2 || !rv.GetValue(1).StructFields()[1].IsNull() {
+		t.Fatalf("row 1 unexpected: %v", rv.GetValue(1))
+	}
+
+	// evalTupleBatch direct CopyRowTo path.
+	tupExpr := &ir.Tuple{
+		Fields: []ir.TupleField{
+			{Name: "x", Value: &ir.ColumnRef{Name: "a", Index: 0, Type: ir.TypeInt}},
+			{Name: "y", Value: &ir.ColumnRef{Name: "b", Index: 1, Type: ir.TypeText}},
+		},
+	}
+	tupEv, err := NewExprEvaluator(tupExpr, types, nil)
+	if err != nil {
+		t.Fatalf("NewExprEvaluator tuple: %v", err)
+	}
+	tv, err := tupEv.EvalBatch(ctx, ch, nil, nil)
+	if err != nil {
+		t.Fatalf("EvalBatch tuple: %v", err)
+	}
+	defer tv.Close()
+	if tv.GetValue(2).StructFields()[1].Text() != "c" {
+		t.Fatalf("tuple row 2 unexpected: %v", tv.GetValue(2))
+	}
+
+	// evalCoalesceNodesBatch selection ping-pong across multiple args.
+	coalExpr := &ir.Call{
+		Func: "std.coalesce",
+		Args: []ir.CallArg{
+			{Value: &ir.ColumnRef{Name: "a", Index: 0, Type: ir.TypeInt}},
+			{Value: &ir.ColumnRef{Name: "c", Index: 2, Type: ir.TypeInt}},
+			{Value: &ir.Literal{Type: ir.TypeInt, Value: int64(99)}},
+		},
+	}
+	coalEv, err := NewExprEvaluator(coalExpr, types, nil)
+	if err != nil {
+		t.Fatalf("NewExprEvaluator coalesce: %v", err)
+	}
+	cv, err := coalEv.EvalBatch(ctx, ch, nil, nil)
+	if err != nil {
+		t.Fatalf("EvalBatch coalesce: %v", err)
+	}
+	defer cv.Close()
+	if cv.GetValue(0).Int64() != 10 || cv.GetValue(1).Int64() != 2 || cv.GetValue(2).Int64() != 99 {
+		t.Fatalf("coalesce unexpected: %v %v %v", cv.GetValue(0), cv.GetValue(1), cv.GetValue(2))
+	}
+}
+
+func TestTryEvalFilterNode_DeepConjunctionChain(t *testing.T) {
+	ctx := t.Context()
+	types := []ColumnType{{Type: record.TypeInt, Nullable: false}}
+	ch, err := NewChunk(types, 4, nil)
+	if err != nil {
+		t.Fatalf("NewChunk: %v", err)
+	}
+	defer ch.Close()
+	for i := range int64(4) {
+		_ = ch.AppendRow([]record.Value{record.IntValue(i)})
+	}
+	var expr ir.Expr = &ir.Binary{
+		Op:    token.TokenGte,
+		Left:  &ir.ColumnRef{Name: "x", Index: 0, Type: ir.TypeInt},
+		Right: &ir.Literal{Type: ir.TypeInt, Value: int64(1)},
+	}
+	for range 64 {
+		expr = &ir.Binary{
+			Op:   token.TokenAnd,
+			Left: expr,
+			Right: &ir.Binary{
+				Op:    token.TokenLte,
+				Left:  &ir.ColumnRef{Name: "x", Index: 0, Type: ir.TypeInt},
+				Right: &ir.Literal{Type: ir.TypeInt, Value: int64(2)},
+			},
+		}
+	}
+	ev, err := NewExprEvaluator(expr, types, nil)
+	if err != nil {
+		t.Fatalf("NewExprEvaluator: %v", err)
+	}
+	sel, ok, err := tryEvalFilterNode(ctx, ev.root, ch, nil, make([]uint32, 0, 4), nil)
+	if err != nil || !ok {
+		t.Fatalf("tryEvalFilterNode = (%v, %v, %v), want ok", sel, ok, err)
+	}
+	if len(sel) != 2 || sel[0] != 1 || sel[1] != 2 {
+		t.Fatalf("sel = %v, want [1 2]", sel)
 	}
 }

@@ -2,7 +2,6 @@ package eval
 
 import (
 	"encoding/binary"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"math"
@@ -1008,6 +1007,34 @@ func jsonbElemToValue(bin []byte) (record.Value, error) {
 	}
 }
 
+func validateJSONB(bin []byte) error {
+	err := jsonb.Validate(bin)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, jsonb.ErrVarLengthTooLarge) {
+		return record.ErrValueTooLarge
+	}
+	if errors.Is(err, jsonb.ErrInvalidUTF8) {
+		return fmt.Errorf("%w: %w", record.ErrInvalidJSONB, record.ErrInvalidUTF8)
+	}
+	return record.ErrInvalidJSONB
+}
+
+func encodeJSONBStringDirect(s string) ([]byte, error) {
+	if !utf8.ValidString(s) {
+		return nil, record.ErrInvalidUTF8
+	}
+	if len(s) > jsonb.MaxVarLength {
+		return nil, record.ErrValueTooLarge
+	}
+	out := make([]byte, 5+len(s))
+	out[0] = byte(jsonb.TypeString)
+	binary.LittleEndian.PutUint32(out[1:5], uint32(len(s)))
+	copy(out[5:], s)
+	return out, nil
+}
+
 func ValueToJSONBBytes(v record.Value) ([]byte, error) {
 	if v.IsToast() {
 		return nil, fmt.Errorf("%w: TOAST value must be detoasted", record.ErrInvalidArgument)
@@ -1019,29 +1046,31 @@ func ValueToJSONBBytes(v record.Value) ([]byte, error) {
 	case record.TypeJSON:
 		return slices.Clone(v.Bytes()), nil
 	case record.TypeText:
-		if !utf8.ValidString(v.Text()) {
-			return nil, record.ErrInvalidUTF8
+		return encodeJSONBStringDirect(v.Text())
+	case record.TypeBool:
+		if v.Bool() {
+			return []byte{byte(jsonb.TypeTrue)}, nil
 		}
-		raw, err := json.Marshal(v.Text())
-		if err != nil {
-			return nil, err
+		return []byte{byte(jsonb.TypeFalse)}, nil
+	case record.TypeInt:
+		out := make([]byte, 9)
+		out[0] = byte(jsonb.TypeInt64)
+		binary.LittleEndian.PutUint64(out[1:9], uint64(v.Int64()))
+		return out, nil
+	case record.TypeFloat:
+		f := v.Float64()
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil, fmt.Errorf("%w: cannot encode non-finite float as JSON", record.ErrValueOutOfRange)
 		}
-		return jsonb.Encode(raw)
-	case record.TypeBool, record.TypeInt, record.TypeFloat:
-		jv, err := castToJSON(v)
-		if err != nil {
-			return nil, err
-		}
-		return slices.Clone(jv.Bytes()), nil
+		out := make([]byte, 9)
+		out[0] = byte(jsonb.TypeNumber)
+		binary.LittleEndian.PutUint64(out[1:9], math.Float64bits(f))
+		return out, nil
 	default:
 		s, err := formatValueText(v)
 		if err != nil {
 			return nil, err
 		}
-		raw, err := json.Marshal(s)
-		if err != nil {
-			return nil, err
-		}
-		return jsonb.Encode(raw)
+		return encodeJSONBStringDirect(s)
 	}
 }

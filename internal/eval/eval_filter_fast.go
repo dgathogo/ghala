@@ -423,6 +423,17 @@ func tryEvalFilterNode(
 	if !isFusibleFilterNode(node, chunk, ectx) {
 		return nil, false, nil
 	}
+	return evalFusibleFilterNode(ctx, node, chunk, sel, dstSel, ectx)
+}
+
+func evalFusibleFilterNode(
+	ctx context.Context,
+	node *evalNode,
+	chunk *Chunk,
+	sel []uint32,
+	dstSel []uint32,
+	ectx *EvalContext,
+) ([]uint32, bool, error) {
 	n := logicalCount(chunk, sel)
 	out := dstSel[:0]
 
@@ -457,14 +468,14 @@ func tryEvalFilterNode(
 		return out, true, nil
 	case *ir.Binary:
 		if ex.Op == token.TokenAnd {
-			leftOut, _, err := tryEvalFilterNode(ctx, node.children[0], chunk, sel, out, ectx)
+			leftOut, _, err := evalFusibleFilterNode(ctx, node.children[0], chunk, sel, out, ectx)
 			if err != nil {
 				return nil, true, err
 			}
 			if len(leftOut) == 0 {
 				return leftOut, true, nil
 			}
-			return tryEvalFilterNode(ctx, node.children[1], chunk, leftOut, leftOut[:0], ectx)
+			return evalFusibleFilterNode(ctx, node.children[1], chunk, leftOut, leftOut[:0], ectx)
 		}
 		if ex.Op == token.TokenTilde {
 			colVec, _, _ := directColVector(node.children[0], chunk)
@@ -474,14 +485,14 @@ func tryEvalFilterNode(
 		return filterColScalarCompare(ctx, node, ex.Op, chunk, sel, out, ectx)
 	case *ir.Call:
 		if ex.Func == "std.and" {
-			leftOut, _, err := tryEvalFilterNode(ctx, node.children[0], chunk, sel, out, ectx)
+			leftOut, _, err := evalFusibleFilterNode(ctx, node.children[0], chunk, sel, out, ectx)
 			if err != nil {
 				return nil, true, err
 			}
 			if len(leftOut) == 0 {
 				return leftOut, true, nil
 			}
-			return tryEvalFilterNode(ctx, node.children[1], chunk, leftOut, leftOut[:0], ectx)
+			return evalFusibleFilterNode(ctx, node.children[1], chunk, leftOut, leftOut[:0], ectx)
 		}
 		if op, ok := ir.StdBinaryOp(ex.Func); ok {
 			return filterColScalarCompare(ctx, node, op, chunk, sel, out, ectx)
