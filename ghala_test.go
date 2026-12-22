@@ -761,7 +761,7 @@ func TestScanTypesAndScanStructNestedDottedAndComposite(t *testing.T) {
 		t.Fatalf("unexpected fullRow: %+v", fr)
 	}
 
-	// Scan with nullable pointer **byte / *string / *sql.NullString.
+	// Scan with *sql.NullString, **[]byte, and *any.
 	var ns sql.NullString
 	var rawPtr *[]byte
 	var metaAny any

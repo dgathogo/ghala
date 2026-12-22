@@ -660,7 +660,7 @@ func TestDriver_EncryptedConnectRetryAfterCancel(t *testing.T) {
 		t.Fatalf("seed close: %v", err)
 	}
 
-	// Call Connector.Connect directly with a canceled context so Connect fails inside db.Open,
+	// Call Connector.Connect with a canceled context so the first Connect fails,
 	// then retry with a live context (must preserve the encryption key).
 	c, err := ghaladriver.Connector(dbPath + "?encryption_key=" + keyHex)
 	if err != nil {

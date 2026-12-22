@@ -173,7 +173,7 @@ func TestScanStruct_DirectVectorParityAllTypesAndEdgeCases(t *testing.T) {
 	if string(savedRaw) != "abc" {
 		t.Fatalf("unexpected savedRaw mutation: %q", savedRaw)
 	}
-	// Verify Row()/ScanDriverRow() still work lazily after Next() without prior Scan/ScanStruct.
+	// Verify ScanDriverRow() still works lazily after Next() without prior Scan/ScanStruct.
 	if err := rows.Close(); err != nil {
 		t.Fatalf("rows.Close: %v", err)
 	}
@@ -326,7 +326,7 @@ func TestScanStruct_LowAllocCompositeUUIDAndDirectScan(t *testing.T) {
 		t.Fatalf("unexpected eventRow: %+v", out)
 	}
 
-	// Verify Context / Rows.Scan zero-alloc steady state on scalar + [16]byte columns.
+	// Verify Rows.Scan zero-alloc steady state on scalar + [16]byte columns.
 	var (
 		sid   int64
 		sok   bool

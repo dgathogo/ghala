@@ -74,7 +74,7 @@ func TestCLI_SocketDiagnostics(t *testing.T) {
 		}
 	}
 
-	// ghala stats --socket (text + --tables + --format json + --include-toast=false + jsonl)
+	// ghala stats --socket (text --tables and json --tables --include-toast=false)
 	out.Reset()
 	errBuf.Reset()
 	if code := run(
@@ -229,7 +229,7 @@ func TestDiagClient_RoundTripAndCLIOptionParity(t *testing.T) {
 		t.Fatalf("client.Explain: (%+v, %v)", exp, err)
 	}
 
-	// Verify CLI new observability flags and explicit --read-only + --no-create rejection.
+	// Verify CLI observability flags and explicit --read-only + --no-create rejection.
 	var out, errBuf bytes.Buffer
 	if code := run(
 		[]string{

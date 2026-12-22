@@ -165,7 +165,7 @@ func TestHandler_AllRoutesAndGuards(t *testing.T) {
 		}
 	}
 
-	// GET /slow-queries (must redact inline literal!)
+	// GET /slow-queries (must redact inline literals)
 	{
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/slow-queries", nil))
@@ -271,7 +271,7 @@ func TestHandler_AllRoutesAndGuards(t *testing.T) {
 			t.Fatalf("default inline explain analyze report = (%+v, %v), want analyze=true", inlineRep, err)
 		}
 
-		// AllowExplainAnalyze(false) rejects analyze:true with 403
+		// WithAllowExplainAnalyze(false) rejects analyze:true with 403.
 		hNoAnalyze := diag.NewHandler(d, diag.WithAllowExplainAnalyze(false))
 		forbRec := httptest.NewRecorder()
 		forbReq := httptest.NewRequest(
@@ -457,8 +457,7 @@ func TestUnixServer_LifecyclePermissionsAndConcurrency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create stale socket: %v", err)
 	}
-	// Close without removing? Unix listeners sometimes remove on Close; force another stale socket? Actually
-	// net.UnixListener removes on Close; instead call SetUnlinkOnClose(false) on *net.UnixListener!
+	// Disable unlink-on-close so Close leaves a stale socket file behind.
 	ln.(*net.UnixListener).SetUnlinkOnClose(false)
 	_ = ln.Close()
 

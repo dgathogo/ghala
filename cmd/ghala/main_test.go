@@ -445,7 +445,7 @@ func TestCLI_ReviewEdgeCases(t *testing.T) {
 		t.Fatalf("--auto-checkpoint=0 failed (%d): %s", code, errBuf.String())
 	}
 
-	// explain --analyze on input already prefixed with explain + word-boundary check.
+	// explain --analyze on input already prefixed with explain.
 	out.Reset()
 	errBuf.Reset()
 	if code := run(
