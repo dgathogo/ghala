@@ -81,9 +81,13 @@ func (p *Parser) parseAlter() (Statement, error) {
 	switch {
 	case isUnquotedWord(p.cur(), "drop"):
 		p.advance() // consume 'drop'
-		if isUnquotedWord(p.cur(), "column") {
-			p.advance() // consume the optional 'column'
+		if !isUnquotedWord(p.cur(), "column") {
+			return nil, &ParseError{
+				Pos: p.cur().Pos,
+				Msg: "expected 'column' after 'alter table <name> drop'",
+			}
 		}
+		p.advance() // consume 'column'
 		colID, err := p.parseIdent("expected a column name after 'alter table <name> drop column'")
 		if err != nil {
 			return nil, err
@@ -97,8 +101,8 @@ func (p *Parser) parseAlter() (Statement, error) {
 		}
 	case isUnquotedWord(p.cur(), "rename"):
 		p.advance() // consume 'rename'
-		// `rename to <new>` renames the table. A plain `to` (not a quoted
-		// identifier) is the table-rename form; anything else names a column.
+		// `rename to <new>` renames the table when an unquoted `to` follows;
+		// otherwise an unquoted `column` is required for `rename column <c> to <new>`.
 		if isUnquotedWord(p.cur(), "to") {
 			p.advance() // consume 'to'
 			newID, err := p.parseIdent("expected a new table name after 'rename to'")
@@ -112,9 +116,13 @@ func (p *Parser) parseAlter() (Statement, error) {
 				Position:    startPos,
 			}
 		} else {
-			if isUnquotedWord(p.cur(), "column") {
-				p.advance() // consume the optional 'column'
+			if !isUnquotedWord(p.cur(), "column") {
+				return nil, &ParseError{
+					Pos: p.cur().Pos,
+					Msg: "expected 'to' or 'column' after 'alter table <name> rename'",
+				}
 			}
+			p.advance() // consume 'column'
 			colID, err := p.parseIdent("expected a column name after 'rename column'")
 			if err != nil {
 				return nil, err

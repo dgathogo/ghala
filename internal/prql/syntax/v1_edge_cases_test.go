@@ -47,7 +47,7 @@ func TestV1StatementEndEnforcement(t *testing.T) {
 		`create enum E { a = 0 } extra`,
 		`create type T = { a = int } extra`,
 		`create table t { a = int } extra`,
-		`alter table t drop c extra`,
+		`alter table t drop column c extra`,
 		`alter table t rename to t2 extra`,
 		`alter table t rename column c to c2 extra`,
 		`drop table t extra`,
@@ -60,7 +60,7 @@ func TestV1StatementEndEnforcement(t *testing.T) {
 		`vacuum extra`,
 		`commit extra`,
 		`savepoint s1 extra`,
-		`release s1 extra`,
+		`release savepoint s1 extra`,
 		`backup to "a.db" extra`,
 	}
 	for _, q := range badMulti {
@@ -197,19 +197,40 @@ func TestV1ParserEdgeCases(t *testing.T) {
 	}
 
 	// Quoted contextual keywords (`column`, `do`).
-	s1, err := ParseDDL("alter table t drop `column`")
+	s1, err := ParseDDL("alter table t drop column `column`")
 	if err != nil {
-		t.Fatalf("alter drop `column` err = %v", err)
+		t.Fatalf("alter drop column `column` err = %v", err)
 	}
 	if alt := s1.(*AlterTableStmt); alt.Drop != "column" || !alt.DropQuoted {
 		t.Fatalf("alt = %#v, want Drop=column DropQuoted=true", alt)
 	}
-	s2, err := ParseDDL("alter table t rename `column` to c2")
+	s2, err := ParseDDL("alter table t rename column `column` to c2")
 	if err != nil {
-		t.Fatalf("alter rename `column` err = %v", err)
+		t.Fatalf("alter rename column `column` err = %v", err)
 	}
 	if alt := s2.(*AlterTableStmt); alt.Rename == nil || alt.Rename.Column != "column" || !alt.Rename.ColumnQuoted {
 		t.Fatalf("alt = %#v, want Rename.Column=column Rename.ColumnQuoted=true", alt)
+	}
+	if sRel, err := ParseStatement("release savepoint `savepoint`"); err != nil {
+		t.Fatalf("release savepoint `savepoint` err = %v", err)
+	} else if rel := sRel.(*ReleaseStmt); rel.Name != "savepoint" || !rel.Quoted {
+		t.Fatalf("rel = %#v, want Name=savepoint Quoted=true", rel)
+	}
+	if _, err := ParseDDL("alter table t drop COLUMN c"); err != nil {
+		t.Fatalf("uppercase COLUMN in drop err = %v", err)
+	}
+	if _, err := ParseStatement("release SAVEPOINT sp1"); err != nil {
+		t.Fatalf("uppercase SAVEPOINT in release err = %v", err)
+	}
+	for _, bad := range []string{
+		"alter table t drop `column`",
+		"alter table t rename `column` to c2",
+		"alter table t rename `to` to c2",
+		"release `savepoint`",
+	} {
+		if _, err := ParseStatement(bad); err == nil {
+			t.Fatalf("expected error for %q", bad)
+		}
 	}
 	s3, err := ParseStatement("insert t [ { `do` = 1 } ] on conflict `do` do nothing")
 	if err != nil {

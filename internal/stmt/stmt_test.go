@@ -581,7 +581,7 @@ func TestDeleteAndDDLReclamationZeroPageLeak(t *testing.T) {
 	}
 
 	// Drop column `a` (TOASTed) + its single-column index if any, verify remaining `b` stays intact.
-	h.execScript(`alter table bigt drop a`)
+	h.execScript(`alter table bigt drop column a`)
 	statsAfterDropCol := h.p.Stats()
 	if statsAfterDropCol.FreePagesAvailable+statsAfterDropCol.FreePagesPending <=
 		statsAfterDel.FreePagesAvailable+statsAfterDel.FreePagesPending {
@@ -1039,7 +1039,7 @@ func TestStmtCoverageAndBatchEdgeCases(t *testing.T) {
 		t.Fatalf("batch insert: %v", err)
 	}
 	h.execScript(`
-		alter table batch_t drop dropme;
+		alter table batch_t drop column dropme;
 		drop table batch_t;
 	`)
 

@@ -374,7 +374,7 @@ create table bench_ddl_pop {
 				if _, err := db.ExecContext(ctx, `alter table bench_ddl_alter add extra = text`); err != nil {
 					return err
 				}
-				_, err := db.ExecContext(ctx, `alter table bench_ddl_alter drop extra`)
+				_, err := db.ExecContext(ctx, `alter table bench_ddl_alter drop column extra`)
 				return err
 			},
 		},

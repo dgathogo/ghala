@@ -455,7 +455,7 @@ type ForeignKey struct {
 }
 
 // RenameAction represents `alter table … rename to <new>` (when Column == "")
-// or `alter table … rename [column] <c> to <new>`.
+// or `alter table … rename column <c> to <new>`.
 type RenameAction struct {
 	// Column is the column to rename, or "" for a table rename.
 	Column       string
@@ -474,7 +474,7 @@ type RestartAction struct {
 }
 
 // AlterTableStmt represents `alter table Name add col = type [attrs]`,
-// `alter table Name drop [column] col`, `alter table Name rename …`, or
+// `alter table Name drop column col`, `alter table Name rename …`, or
 // `alter table Name restart col = n`.
 type AlterTableStmt struct {
 	Table       string
@@ -484,7 +484,7 @@ type AlterTableStmt struct {
 	Drop       string
 	DropQuoted bool
 	// Rename, when non-nil, is a `rename to <new>` (table) or
-	// `rename [column] <c> to <new>` (column) action.
+	// `rename column <c> to <new>` (column) action.
 	Rename *RenameAction
 	// Restart, when non-nil, resets an autoincrement column's next generated value.
 	Restart  *RestartAction
@@ -769,7 +769,7 @@ func (s *SavepointStmt) Pos() token.Pos    { return s.Position }
 func (s *SavepointStmt) ReturnsRows() bool { return false }
 func (s *SavepointStmt) statementNode()    {}
 
-// ReleaseStmt represents `release [savepoint] <name>`.
+// ReleaseStmt represents `release savepoint <name>`.
 type ReleaseStmt struct {
 	Name     string
 	Quoted   bool

@@ -396,9 +396,9 @@ insert seq_tbl [{ v = "committed" }]
 		_ = wtx.Rollback()
 		t.Fatalf("tmp_sp still visible in WriteTx catalog after rollback to sp1")
 	}
-	if _, err := wtx.Exec(ctx, `release sp1`); err != nil {
+	if _, err := wtx.Exec(ctx, `release savepoint sp1`); err != nil {
 		_ = wtx.Rollback()
-		t.Fatalf("release sp1: %v", err)
+		t.Fatalf("release savepoint sp1: %v", err)
 	}
 	// WriteTx rejects raw PRQL begin/commit/rollback.
 	if _, err := wtx.Exec(ctx, `commit`); !errors.Is(err, db.ErrTxState) {
@@ -1029,7 +1029,7 @@ func TestEngine_AdversarialFixesAndCoverage(t *testing.T) {
 			{"insert gc_dml [{ id = 100 }]\ncommit", db.ErrTxState},
 			{"insert gc_dml [{ id = 101 }]\nrollback", db.ErrTxState},
 			{"insert gc_dml [{ id = 102 }]\nsavepoint sp1", db.ErrTxState},
-			{"insert gc_dml [{ id = 103 }]\nrelease sp1", db.ErrTxState},
+			{"insert gc_dml [{ id = 103 }]\nrelease savepoint sp1", db.ErrTxState},
 			{"insert gc_dml [{ id = 104 }]\nrollback to sp1", db.ErrTxState},
 		} {
 			if _, _, err := sess.Execute(ctx, badTrail.script); !errors.Is(err, badTrail.want) {
@@ -1362,7 +1362,7 @@ from rich
 	if _, _, err := sess.Execute(ctx, `rollback to sp_a`); err != nil {
 		t.Fatalf("sess rollback to: %v", err)
 	}
-	if _, _, err := sess.Execute(ctx, `release sp_a`); err != nil {
+	if _, _, err := sess.Execute(ctx, `release savepoint sp_a`); err != nil {
 		t.Fatalf("sess release: %v", err)
 	}
 	if _, _, err := sess.Execute(ctx, `vacuum`); !errors.Is(err, db.ErrTxState) {

@@ -247,7 +247,7 @@ func TestV1CompileSeamLowering(t *testing.T) {
 		let min_id = 1
 		create view v_users = (from users | filter id >= min_id | select { id, name })
 		begin read only
-		release sp1
+		release savepoint sp1
 		vacuum
 		drop view if exists v_users
 		from users | filter name ~ "ali" | join side:anti users (==id)

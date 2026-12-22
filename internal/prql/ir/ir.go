@@ -949,7 +949,7 @@ type BeginStmt struct {
 func (*BeginStmt) statementNode()    {}
 func (*BeginStmt) ReturnsRows() bool { return false }
 
-// ReleaseStmt is a resolved `release [savepoint] <name>` statement.
+// ReleaseStmt is a resolved `release savepoint <name>` statement.
 type ReleaseStmt struct {
 	Name string
 }

@@ -318,6 +318,7 @@ func TestParseAlterTableErrors(t *testing.T) {
 		`alter table`,
 		`alter table users`,
 		`alter table users drop`,
+		`alter table users drop age`,
 		`alter users add x = int`,
 		`alter table users add x`,
 	} {
@@ -330,7 +331,7 @@ func TestParseAlterTableErrors(t *testing.T) {
 }
 
 // TestParseAlterRename covers `alter table <t> rename to <new>` (table) and
-// `alter table <t> rename [column] <c> to <new>` (column).
+// `alter table <t> rename column <c> to <new>` (column).
 func TestParseAlterRename(t *testing.T) {
 	t.Run("table", func(t *testing.T) {
 		stmt, err := ParseDDL(`alter table users rename to people`)
@@ -360,14 +361,9 @@ func TestParseAlterRename(t *testing.T) {
 		}
 	})
 
-	t.Run("column without keyword", func(t *testing.T) {
-		stmt, err := ParseDDL(`alter table users rename age to years`)
-		if err != nil {
-			t.Fatalf("parse: %v", err)
-		}
-		alter := stmt.(*AlterTableStmt)
-		if alter.Rename == nil || alter.Rename.Column != "age" || alter.Rename.To != "years" {
-			t.Errorf("rename = %+v, want age -> years", alter.Rename)
+	t.Run("column without keyword rejected", func(t *testing.T) {
+		if _, err := ParseDDL(`alter table users rename age to years`); err == nil {
+			t.Fatal("expected error for 'alter table users rename age to years'")
 		}
 	})
 }

@@ -228,9 +228,8 @@ func TestV1DDLAndAdmin(t *testing.T) {
 	if err != nil || s2.(*ReleaseStmt).Name != "sp1" {
 		t.Fatalf("release savepoint: stmt=%#v err=%v", s2, err)
 	}
-	s3, err := ParseStatement("release sp1")
-	if err != nil || s3.(*ReleaseStmt).Name != "sp1" {
-		t.Fatalf("release: stmt=%#v err=%v", s3, err)
+	if _, err := ParseStatement("release sp1"); err == nil {
+		t.Fatalf("expected error for shorthand 'release sp1'")
 	}
 	if s4, err := ParseStatement("vacuum"); err != nil {
 		t.Fatalf("vacuum err = %v", err)

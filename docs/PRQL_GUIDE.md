@@ -307,7 +307,7 @@ commit
 rollback
 savepoint sp1
 rollback to sp1
-release sp1
+release savepoint sp1
 ```
 
 `backup to <path>` writes a consistent online MVCC snapshot without blocking writers: it opens a read snapshot, streams each page from the WAL or base file into `<path>.bkp.tmp`, rewrites Page 0 with `CheckpointLSN`, syncs, and atomically renames the temp file into place. It works for both file-backed and `:memory:` databases and must run outside a transaction.

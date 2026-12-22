@@ -792,13 +792,17 @@ func (p *Parser) parseSavepoint() (Statement, error) {
 	return &SavepointStmt{Name: id.Name, Quoted: id.Quoted, Position: pos}, nil
 }
 
-// parseRelease parses `release [savepoint] <name>`.
+// parseRelease parses `release savepoint <name>`.
 func (p *Parser) parseRelease() (Statement, error) {
 	pos := p.advance().Pos // consume 'release'
-	if isUnquotedWord(p.cur(), "savepoint") {
-		p.advance() // consume optional 'savepoint'
+	if !isUnquotedWord(p.cur(), "savepoint") {
+		return nil, &ParseError{
+			Pos: p.cur().Pos,
+			Msg: "expected 'savepoint' after 'release'",
+		}
 	}
-	id, err := p.parseIdent("expected a savepoint name after 'release'")
+	p.advance() // consume 'savepoint'
+	id, err := p.parseIdent("expected a savepoint name after 'release savepoint'")
 	if err != nil {
 		return nil, err
 	}

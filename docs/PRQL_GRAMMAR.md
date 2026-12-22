@@ -92,9 +92,9 @@ index_key      ::= dotted_ident | '(' expr ')' ;
 
 alter_table    ::= 'alter' 'table' ident
                    ( 'add' col_def
-                   | 'drop' [ 'column' ] ident
+                   | 'drop' 'column' ident
                    | 'rename' 'to' ident
-                   | 'rename' [ 'column' ] ident 'to' ident
+                   | 'rename' 'column' ident 'to' ident
                    | 'restart' ident '=' int_lit ) ;  (* int_lit >= 1 sets next autoincrement value *)
 
 drop_stmt      ::= 'drop' ( 'table' | 'view' | 'index' | 'type' | 'enum' )
@@ -141,7 +141,7 @@ search_xform   ::= 'search' expr
 tx_admin_stmt  ::= 'begin' [ 'read' 'only' ]
                  | 'commit'
                  | 'savepoint' ident
-                 | 'release' [ 'savepoint' ] ident
+                 | 'release' 'savepoint' ident
                  | 'rollback' [ 'to' ident ]
                  | 'checkpoint'
                  | 'backup' 'to' ( string_lit | param )
