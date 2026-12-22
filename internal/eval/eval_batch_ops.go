@@ -108,7 +108,7 @@ func evalBatchNode(
 func fillConstantVector(val record.Value, hint ColumnType, n int, mem *MemoryAccount) (*Vector, error) {
 	ct := hint
 	if !val.IsNull() {
-		ct = ColumnTypeFromValue(val)
+		ct = columnTypeFromValueWithHint(val, hint)
 	}
 	vec, err := newSafeVector(ct, n, mem)
 	if err != nil {
@@ -121,6 +121,29 @@ func fillConstantVector(val record.Value, hint ColumnType, n int, mem *MemoryAcc
 		}
 	}
 	return vec, nil
+}
+
+func columnTypeFromValueWithHint(v record.Value, hint ColumnType) ColumnType {
+	if v.IsNull() {
+		return ColumnType{Type: record.TypeBool, Nullable: true}
+	}
+	if v.Type() == record.TypeStruct {
+		fields := v.StructFields()
+		sf := make([]ColumnType, len(fields))
+		for i, f := range fields {
+			var fHint ColumnType
+			if hint.Type == record.TypeStruct && i < len(hint.StructFields) {
+				fHint = hint.StructFields[i]
+			}
+			sf[i] = columnTypeFromValueWithHint(f, fHint)
+		}
+		return ColumnType{Type: record.TypeStruct, Nullable: true, StructFields: sf}
+	}
+	enumID := 0
+	if v.Type() == record.TypeEnum && hint.Type == record.TypeEnum {
+		enumID = hint.EnumID
+	}
+	return ColumnType{Type: v.Type(), Nullable: true, EnumID: enumID}
 }
 
 func ColumnTypeFromValue(v record.Value) ColumnType {
@@ -454,7 +477,13 @@ func evalBinaryBatch(
 		token.TokenSlash, token.TokenIntDiv, token.TokenPercent, token.TokenPow:
 		return evalArithBatchVectors(ex.Op, lv, rv, n, mem)
 	case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
-		opts := compareOptionsForExprs(ex.Left, ex.Right)
+		opts := compareOptionsForNodes(node.children[0], node.children[1])
+		if opts.LeftEnumID == 0 {
+			opts.LeftEnumID = lv.ColumnType().EnumID
+		}
+		if opts.RightEnumID == 0 {
+			opts.RightEnumID = rv.ColumnType().EnumID
+		}
 		return evalCompareBatchVectors(ex.Op, lv, rv, n, opts, isDynamicComparePair(ex.Left, ex.Right), mem)
 	case token.TokenTilde, token.TokenRegex:
 		return evalMatchBatchVectors(ex.Op, lv, rv, n, node.hasPattern, node.re, node.reErr, mem, rc)
@@ -918,28 +947,33 @@ func (u *unifiedTypeNode) toColumnType(hint ColumnType) (ColumnType, bool) {
 	return ColumnType{Type: u.typ, Nullable: true, EnumID: enumID}, true
 }
 
-func widenValueToColumnType(v record.Value, target ColumnType) record.Value {
+func widenValueToColumnType(v record.Value, target ColumnType) (record.Value, bool) {
 	if v.IsNull() {
-		return v
+		return v, false
 	}
 	if target.Type == record.TypeFloat && v.Type() == record.TypeInt {
-		return record.FloatValue(float64(v.Int64()))
+		return record.FloatValue(float64(v.Int64())), true
 	}
 	if target.Type == record.TypeStruct && v.Type() == record.TypeStruct {
 		fields := v.StructFields()
-		changed := false
+		var out []record.Value
 		for i := range fields {
-			w := widenValueToColumnType(fields[i], target.StructFields[i])
-			if w.Type() != fields[i].Type() {
-				changed = true
-				fields[i] = w
+			if i >= len(target.StructFields) {
+				break
+			}
+			w, changed := widenValueToColumnType(fields[i], target.StructFields[i])
+			if changed {
+				if out == nil {
+					out = slices.Clone(fields)
+				}
+				out[i] = w
 			}
 		}
-		if changed {
-			return record.StructValue(fields)
+		if out != nil {
+			return record.StructValue(out), true
 		}
 	}
-	return v
+	return v, false
 }
 
 func buildVectorFromValues(vals []record.Value, hint ColumnType, mem *MemoryAccount) (*Vector, error) {
@@ -997,7 +1031,7 @@ func buildVectorFromValues(vals []record.Value, hint ColumnType, mem *MemoryAcco
 			}
 			continue
 		}
-		w := widenValueToColumnType(v, target)
+		w, _ := widenValueToColumnType(v, target)
 		if err := out.AppendValue(w); err != nil {
 			out.Close()
 			return nil, err

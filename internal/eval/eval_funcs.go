@@ -931,14 +931,14 @@ func jsonGetDocBytes(doc record.Value) ([]byte, bool, error) {
 }
 
 func decodeJSONBInt64(bin []byte) (int64, error) {
-	if len(bin) < 9 {
+	if len(bin) != 9 || jsonb.Type(bin[0]) != jsonb.TypeInt64 {
 		return 0, record.ErrInvalidJSONB
 	}
 	return int64(binary.LittleEndian.Uint64(bin[1:9])), nil
 }
 
 func decodeJSONBFloat64(bin []byte) (float64, error) {
-	if len(bin) < 9 {
+	if len(bin) != 9 || jsonb.Type(bin[0]) != jsonb.TypeNumber {
 		return 0, record.ErrInvalidJSONB
 	}
 	f := math.Float64frombits(binary.LittleEndian.Uint64(bin[1:9]))
@@ -949,14 +949,14 @@ func decodeJSONBFloat64(bin []byte) (float64, error) {
 }
 
 func decodeJSONBStringBytes(bin []byte) ([]byte, error) {
-	if len(bin) < 5 {
+	if len(bin) < 5 || jsonb.Type(bin[0]) != jsonb.TypeString {
 		return nil, record.ErrInvalidJSONB
 	}
-	strLen := int(binary.LittleEndian.Uint32(bin[1:5]))
-	if strLen < 0 || len(bin) < 5+strLen {
+	ulen := uint64(binary.LittleEndian.Uint32(bin[1:5]))
+	if ulen > uint64(jsonb.MaxVarLength) || uint64(len(bin)-5) != ulen {
 		return nil, record.ErrInvalidJSONB
 	}
-	s := bin[5 : 5+strLen]
+	s := bin[5:]
 	if !utf8.Valid(s) {
 		return nil, record.ErrInvalidUTF8
 	}
@@ -969,10 +969,19 @@ func jsonbElemToValue(bin []byte) (record.Value, error) {
 	}
 	switch jsonb.Type(bin[0]) {
 	case jsonb.TypeNull:
+		if len(bin) != 1 {
+			return record.Value{}, record.ErrInvalidJSONB
+		}
 		return record.NullValue(), nil
 	case jsonb.TypeTrue:
+		if len(bin) != 1 {
+			return record.Value{}, record.ErrInvalidJSONB
+		}
 		return record.BoolValue(true), nil
 	case jsonb.TypeFalse:
+		if len(bin) != 1 {
+			return record.Value{}, record.ErrInvalidJSONB
+		}
 		return record.BoolValue(false), nil
 	case jsonb.TypeInt64:
 		iv, err := decodeJSONBInt64(bin)

@@ -258,7 +258,7 @@ func evalBinaryScalar(
 		token.TokenSlash, token.TokenIntDiv, token.TokenPercent, token.TokenPow:
 		return evalArithBinary(ex.Op, lv, rv)
 	case token.TokenEq, token.TokenNeq, token.TokenLt, token.TokenLte, token.TokenGt, token.TokenGte:
-		opts := compareOptionsForExprs(ex.Left, ex.Right)
+		opts := compareOptionsForNodes(node.children[0], node.children[1])
 		return evalCompareBinary(ex.Op, lv, rv, opts, isDynamicComparePair(ex.Left, ex.Right))
 	case token.TokenTilde:
 		return evalMatchBinary(token.TokenTilde, lv, rv, rc)
@@ -291,10 +291,20 @@ func evalCompiledRegex(lv, rv record.Value, re *regexp.Regexp, reErr error) (rec
 	return record.BoolValue(re.MatchString(lv.Text())), nil
 }
 
-func compareOptionsForExprs(l, r ir.Expr) valcmp.CompareOptions {
+func nodeEnumID(n *evalNode) int {
+	if n == nil {
+		return 0
+	}
+	if n.outType.EnumID != 0 {
+		return n.outType.EnumID
+	}
+	return ir.ExprEnumID(n.expr)
+}
+
+func compareOptionsForNodes(l, r *evalNode) valcmp.CompareOptions {
 	return valcmp.CompareOptions{
-		LeftEnumID:  ir.ExprEnumID(l),
-		RightEnumID: ir.ExprEnumID(r),
+		LeftEnumID:  nodeEnumID(l),
+		RightEnumID: nodeEnumID(r),
 	}
 }
 
@@ -483,7 +493,7 @@ func evalInCall(node *evalNode, ectx *EvalContext, rc *regexCache) (record.Value
 	switch coll := collNode.expr.(type) {
 	case *ir.Array:
 		if node.inSet != nil {
-			return node.inSet.evalScalar(ir.ExprEnumID(node.children[1].expr), needle)
+			return node.inSet.evalScalar(nodeEnumID(node.children[1]), needle)
 		}
 		if len(collNode.children) == 0 {
 			return record.BoolValue(false), nil
@@ -494,7 +504,7 @@ func evalInCall(node *evalNode, ectx *EvalContext, rc *regexCache) (record.Value
 			if err != nil {
 				return record.Value{}, err
 			}
-			opts := compareOptionsForExprs(node.children[1].expr, itemNode.expr)
+			opts := compareOptionsForNodes(node.children[1], itemNode)
 			eq, err := valcmp.Equal3VL(needle, iv, opts)
 			if err != nil {
 				return record.Value{}, err
@@ -513,7 +523,7 @@ func evalInCall(node *evalNode, ectx *EvalContext, rc *regexCache) (record.Value
 			if err != nil {
 				return record.Value{}, err
 			}
-			opts := compareOptionsForExprs(node.children[1].expr, collNode.children[0].expr)
+			opts := compareOptionsForNodes(node.children[1], collNode.children[0])
 			tri, cmpRes, err := valcmp.Compare3VL(needle, sv, opts)
 			if err != nil {
 				return record.Value{}, err
@@ -536,7 +546,7 @@ func evalInCall(node *evalNode, ectx *EvalContext, rc *regexCache) (record.Value
 			if err != nil {
 				return record.Value{}, err
 			}
-			opts := compareOptionsForExprs(node.children[1].expr, collNode.children[1].expr)
+			opts := compareOptionsForNodes(node.children[1], collNode.children[1])
 			tri, cmpRes, err := valcmp.Compare3VL(needle, ev, opts)
 			if err != nil {
 				return record.Value{}, err
@@ -878,10 +888,27 @@ func evalTextSpecialCall(node *evalNode, fnName string, ectx *EvalContext, rc *r
 		if beforeVal.Type() != record.TypeText || afterVal.Type() != record.TypeText || sVal.Type() != record.TypeText {
 			return record.Value{}, fmt.Errorf("%w: text.replace requires text arguments", record.ErrTypeMismatch)
 		}
-		if !utf8.ValidString(beforeVal.Text()) || !utf8.ValidString(afterVal.Text()) || !utf8.ValidString(sVal.Text()) {
+		s, before, after := sVal.Text(), beforeVal.Text(), afterVal.Text()
+		if !utf8.ValidString(before) || !utf8.ValidString(after) || !utf8.ValidString(s) {
 			return record.Value{}, record.ErrInvalidUTF8
 		}
-		return record.TextValue(strings.ReplaceAll(sVal.Text(), beforeVal.Text(), afterVal.Text())), nil
+		if len(after) > len(before) {
+			var count int
+			if before == "" {
+				count = utf8.RuneCountInString(s) + 1
+			} else {
+				count = strings.Count(s, before)
+			}
+			if count > 0 {
+				delta := int64(len(after) - len(before))
+				maxBytes := int64(record.DefaultMaxValueBytes)
+				if int64(len(s)) > maxBytes ||
+					int64(count) > (maxBytes-int64(len(s)))/delta {
+					return record.Value{}, fmt.Errorf("%w: text.replace output exceeds limit", record.ErrValueTooLarge)
+				}
+			}
+		}
+		return record.TextValue(strings.ReplaceAll(s, before, after)), nil
 	default:
 		return record.Value{}, fmt.Errorf("%w: %s", ErrUnimplemented, fnName)
 	}

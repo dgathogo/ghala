@@ -110,6 +110,10 @@ func evalJSONGetBatch(
 			return nil, fmt.Errorf("%w: %w", ErrInvalidArgument, err)
 		}
 		if len(rawElem) == 0 || jsonb.Type(rawElem[0]) == jsonb.TypeNull {
+			if len(rawElem) > 1 {
+				out.Close()
+				return nil, record.ErrInvalidJSONB
+			}
 			if err := appendNull(); err != nil {
 				out.Close()
 				return nil, err
@@ -119,6 +123,10 @@ func evalJSONGetBatch(
 
 		switch jsonb.Type(rawElem[0]) {
 		case jsonb.TypeTrue, jsonb.TypeFalse:
+			if len(rawElem) != 1 {
+				out.Close()
+				return nil, record.ErrInvalidJSONB
+			}
 			if out == nil {
 				out, err = allocTypedNullableVector(record.TypeBool, n, nullPrefix, mem)
 				if err != nil {
@@ -357,10 +365,16 @@ func dynamicCrossTypeTri(op token.Type) valcmp.TriBool {
 
 func compareJSONBElemToScalar(op token.Type, rawElem []byte, rhs record.Value) (valcmp.TriBool, error) {
 	if len(rawElem) == 0 || jsonb.Type(rawElem[0]) == jsonb.TypeNull {
+		if len(rawElem) > 1 {
+			return valcmp.TriUnknown, record.ErrInvalidJSONB
+		}
 		return valcmp.TriUnknown, nil
 	}
 	switch jsonb.Type(rawElem[0]) {
 	case jsonb.TypeTrue, jsonb.TypeFalse:
+		if len(rawElem) != 1 {
+			return valcmp.TriUnknown, record.ErrInvalidJSONB
+		}
 		if rhs.IsNull() {
 			return valcmp.TriUnknown, nil
 		}

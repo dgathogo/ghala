@@ -19,19 +19,24 @@ func directColVector(n *evalNode, chunk *Chunk) (*Vector, int, bool) {
 	if !ok || len(ref.Path) != 0 || ref.Index < 0 || ref.Index >= len(chunk.Cols) {
 		return nil, 0, false
 	}
-	return chunk.Cols[ref.Index], ir.ExprEnumID(ref), true
+	col := chunk.Cols[ref.Index]
+	enumID := nodeEnumID(n)
+	if enumID == 0 {
+		enumID = col.ColumnType().EnumID
+	}
+	return col, enumID, true
 }
 
 func resolveConstOrParam(n *evalNode, ectx *EvalContext) (record.Value, int, bool) {
 	if n.hasConst {
-		return n.constVal, ir.ExprEnumID(n.expr), true
+		return n.constVal, nodeEnumID(n), true
 	}
 	if p, ok := n.expr.(*ir.Param); ok && ectx != nil {
 		v, err := coerceParamValue(p, ectx.Params)
 		if err != nil {
 			return record.Value{}, 0, false
 		}
-		return v, ir.ExprEnumID(n.expr), true
+		return v, nodeEnumID(n), true
 	}
 	return record.Value{}, 0, false
 }
@@ -645,7 +650,7 @@ func compileInSet(collNode *evalNode) *compiledInSet {
 
 		if !hasNonNull {
 			kind = itemKind
-			enumID = ir.ExprEnumID(itemNode.expr)
+			enumID = nodeEnumID(itemNode)
 			hasNonNull = true
 			set.kind = kind
 			set.enumID = enumID
@@ -653,7 +658,7 @@ func compileInSet(collNode *evalNode) *compiledInSet {
 			if itemKind != kind {
 				return nil
 			}
-			if kind == inSetEnum && ir.ExprEnumID(itemNode.expr) != enumID {
+			if kind == inSetEnum && nodeEnumID(itemNode) != enumID {
 				return nil
 			}
 		}
@@ -950,7 +955,10 @@ func evalInCallBatch(
 	}
 
 	nt := nv.Type()
-	needleEnumID := ir.ExprEnumID(needleNode.expr)
+	needleEnumID := nodeEnumID(needleNode)
+	if needleEnumID == 0 {
+		needleEnumID = nv.ColumnType().EnumID
+	}
 	if typeErr := set.checkCompatibleType(nt, needleEnumID); typeErr != nil {
 		for i := range n {
 			rowIdx := i

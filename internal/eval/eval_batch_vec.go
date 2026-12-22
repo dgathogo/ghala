@@ -407,7 +407,7 @@ func evalCaseBatch(
 			if br.val.hasConst && !br.val.constVal.IsToast() {
 				cvVal := br.val.constVal
 				for _, outPos := range remIdx {
-					results[outPos] = cvVal
+					results[outPos] = cvVal.Clone()
 				}
 			} else {
 				vv, err := evalBatchNode(ctx, br.val, chunk, remSel, mem, ectx, rc)
@@ -445,7 +445,7 @@ func evalCaseBatch(
 			cvVal = br.val.constVal
 			for i := range remSel {
 				if !cv.IsNull(i) && cBools[i] {
-					results[remIdx[i]] = cvVal
+					results[remIdx[i]] = cvVal.Clone()
 				} else {
 					nextSel = append(nextSel, remSel[i])
 					nextIdx = append(nextIdx, remIdx[i])
@@ -503,20 +503,79 @@ func evalFStringBatch(
 ) (*Vector, error) {
 	n := logicalCount(chunk, sel)
 	partVecs := make([]*Vector, len(ex.Parts))
+	partPos := make([][]int, len(ex.Parts))
 	defer func() {
 		for _, pv := range partVecs {
 			pv.Close()
 		}
 	}()
+	var (
+		isNull   []bool
+		remSel   []uint32
+		remIdx   []int
+		nextSel  []uint32
+		nextIdx  []int
+		narrowed bool
+	)
 	for i, part := range ex.Parts {
 		if part.Expr == nil {
 			continue
 		}
-		pv, err := evalBatchNode(ctx, node.children[i], chunk, sel, mem, ectx, rc)
+		if narrowed && len(remIdx) == 0 {
+			break
+		}
+		evalSel := sel
+		if narrowed {
+			evalSel = remSel
+		}
+		pv, err := evalBatchNode(ctx, node.children[i], chunk, evalSel, mem, ectx, rc)
 		if err != nil {
 			return nil, err
 		}
 		partVecs[i] = pv
+		if !narrowed {
+			hasNull := false
+			for j := range n {
+				if pv.IsNull(j) {
+					hasNull = true
+					break
+				}
+			}
+			if !hasNull {
+				continue
+			}
+			narrowed = true
+			isNull = make([]bool, n)
+			remSel = make([]uint32, 0, n)
+			remIdx = make([]int, 0, n)
+			for j := range n {
+				if pv.IsNull(j) {
+					isNull[j] = true
+				} else {
+					remSel = append(remSel, uint32(physAt(sel, j)))
+					remIdx = append(remIdx, j)
+				}
+			}
+			continue
+		}
+		posMap := make([]int, n)
+		for k := range posMap {
+			posMap[k] = -1
+		}
+		nextSel = nextSel[:0]
+		nextIdx = nextIdx[:0]
+		for j, outPos := range remIdx {
+			posMap[outPos] = j
+			if pv.IsNull(j) {
+				isNull[outPos] = true
+			} else {
+				nextSel = append(nextSel, remSel[j])
+				nextIdx = append(nextIdx, outPos)
+			}
+		}
+		partPos[i] = posMap
+		remSel, nextSel = nextSel, remSel
+		remIdx, nextIdx = nextIdx, remIdx
 	}
 
 	out, err := NewVector(ColumnType{Type: record.TypeText, Nullable: true}, n, mem)
@@ -531,36 +590,36 @@ func evalFStringBatch(
 				return nil, err
 			}
 		}
+		if isNull != nil && isNull[rowIdx] {
+			if err := out.AppendNull(); err != nil {
+				out.Close()
+				return nil, err
+			}
+			continue
+		}
 		b.Reset()
-		isNull := false
 		for i, part := range ex.Parts {
 			if part.Expr == nil {
 				b.WriteString(part.Text)
 				continue
 			}
-			pv := partVecs[i]
-			if pv.IsNull(rowIdx) {
-				isNull = true
-				break
+			vIdx := rowIdx
+			if partPos[i] != nil {
+				vIdx = partPos[i][rowIdx]
 			}
-			s, err := formatValueText(pv.GetValue(rowIdx))
+			s, err := formatValueText(partVecs[i].GetValue(vIdx))
 			if err != nil {
 				out.Close()
 				return nil, err
 			}
 			b.WriteString(s)
 		}
-		if isNull {
-			err = out.AppendNull()
-		} else {
-			str := b.String()
-			if !utf8.ValidString(str) {
-				out.Close()
-				return nil, record.ErrInvalidUTF8
-			}
-			err = out.AppendValue(record.TextValue(str))
+		str := b.String()
+		if !utf8.ValidString(str) {
+			out.Close()
+			return nil, record.ErrInvalidUTF8
 		}
-		if err != nil {
+		if err := out.AppendValue(record.TextValue(str)); err != nil {
 			out.Close()
 			return nil, err
 		}
