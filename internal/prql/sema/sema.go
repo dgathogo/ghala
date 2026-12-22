@@ -741,24 +741,72 @@ func (s *scope) resolveDeriveMulti(call *syntax.CallExpr) ([]ir.Transform, *scop
 	if err != nil {
 		return nil, nil, err
 	}
-	for i := range assigns {
-		expanded, err := s.expandUserFuncsAST(assigns[i].Value)
+	// Window derives evaluate every assignment against the input scope s, so
+	// earlier assignments must not shadow zero-arg user functions in later ones.
+	hasRawWindow := false
+	for _, a := range assigns {
+		if s.isWindowCall(a.Value) {
+			hasRawWindow = true
+			break
+		}
+	}
+	rawAssigns := append([]syntax.Assignment(nil), assigns...)
+	var savedInline int
+	if s.inlineCount != nil {
+		savedInline = *s.inlineCount
+	}
+	expandAssigns := func(src []syntax.Assignment, sequential bool) ([]syntax.Assignment, bool, error) {
+		out := append([]syntax.Assignment(nil), src...)
+		expScope := *s
+		expScope.columns = append([]ir.Column(nil), s.columns...)
+		hasWin := false
+		for i := range out {
+			expanded, err := expScope.expandUserFuncsAST(out[i].Value)
+			if err != nil {
+				return nil, false, err
+			}
+			out[i].Value = expanded
+			if expScope.isWindowCall(expanded) {
+				hasWin = true
+			}
+			if sequential && out[i].Name != "" {
+				segs := identsToStrings(out[i].Segments)
+				if len(segs) == 0 {
+					segs = []string{out[i].Name}
+				}
+				if idx, _, lerr := lookupColumnSegments(expScope.columns, segs); lerr == nil && idx < 0 {
+					expScope.columns = append(expScope.columns, ir.Column{Name: out[i].Name, Segments: segs})
+				}
+			}
+		}
+		return out, hasWin, nil
+	}
+	var hasExpandedWindow bool
+	assigns, hasExpandedWindow, err = expandAssigns(rawAssigns, !hasRawWindow)
+	if err != nil {
+		return nil, nil, err
+	}
+	// If the raw window classification flipped after macro expansion, re-expand
+	// from rawAssigns using the matching scoping mode without double-charging.
+	if hasRawWindow != hasExpandedWindow {
+		if s.inlineCount != nil {
+			*s.inlineCount = savedInline
+		}
+		assigns, hasExpandedWindow, err = expandAssigns(rawAssigns, !hasExpandedWindow)
 		if err != nil {
 			return nil, nil, err
 		}
-		assigns[i].Value = expanded
 	}
 	// PRQL interprets an aggregate used in `derive` as a window function, not an
 	// aggregation. A derive that contains one is lowered to ir.Window (plus a
 	// post-Select when wrapped in a composite expression).
-	for _, a := range assigns {
-		if s.isWindowCall(a.Value) {
-			return s.resolveWindowDeriveMulti(assigns)
-		}
+	if hasExpandedWindow {
+		return s.resolveWindowDeriveMulti(assigns)
 	}
 	out := make([]ir.Assignment, len(assigns))
 	work := *s
 	work.columns = append([]ir.Column(nil), s.columns...)
+	work.sourceCols = append([]ir.Column(nil), s.sourceCols...)
 	for i, a := range assigns {
 		name := a.Name
 		var segs []string
@@ -787,17 +835,26 @@ func (s *scope) resolveDeriveMulti(call *syntax.CallExpr) ([]ir.Transform, *scop
 		} else {
 			work.columns = append(work.columns, col)
 		}
+		s.updateSourceCols(work.sourceCols, segs, col)
 	}
 	next := &scope{
 		provider:     s.provider,
 		env:          s.env,
 		columns:      work.columns,
 		source:       s.source,
-		sourceCols:   s.sourceCols,
+		sourceCols:   work.sourceCols,
 		inlineCount:  s.inlineCount,
 		scalarBudget: s.scalarBudget,
 	}
 	return []ir.Transform{&ir.Derive{Assignments: out}}, next, nil
+}
+
+// updateSourceCols overwrites any entry in a cloned sourceCols slice whose
+// discrete segments match segs.
+func (s *scope) updateSourceCols(srcCols []ir.Column, segs []string, col ir.Column) {
+	if sidx, _, err := lookupColumnSegments(srcCols, segs); err == nil && sidx >= 0 {
+		srcCols[sidx] = col
+	}
 }
 
 func (s *scope) resolveSort(call *syntax.CallExpr) (ir.Transform, *scope, error) {

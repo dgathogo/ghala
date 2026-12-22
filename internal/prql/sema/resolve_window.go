@@ -231,6 +231,7 @@ func (s *scope) resolveWindowDeriveMulti(assigns []syntax.Assignment) ([]ir.Tran
 	outNames := make([]string, len(s.columns))
 	outSegs := make([][]string, len(s.columns))
 	outCols := append([]ir.Column(nil), s.columns...)
+	srcCols := append([]ir.Column(nil), s.sourceCols...)
 	for i, c := range s.columns {
 		cSegs := effectiveSegments(c)
 		outFields[i] = &ir.ColumnRef{
@@ -260,6 +261,7 @@ func (s *scope) resolveWindowDeriveMulti(assigns []syntax.Assignment) ([]ir.Tran
 			outSegs = append(outSegs, finalSegs[i])
 			outCols = append(outCols, col)
 		}
+		s.updateSourceCols(srcCols, finalSegs[i], col)
 	}
 
 	next := &scope{
@@ -267,7 +269,7 @@ func (s *scope) resolveWindowDeriveMulti(assigns []syntax.Assignment) ([]ir.Tran
 		env:          s.env,
 		columns:      outCols,
 		source:       s.source,
-		sourceCols:   s.sourceCols,
+		sourceCols:   srcCols,
 		inlineCount:  s.inlineCount,
 		scalarBudget: s.scalarBudget,
 	}
@@ -285,6 +287,7 @@ func (s *scope) resolveWindowDeriveMulti(assigns []syntax.Assignment) ([]ir.Tran
 func (s *scope) resolveWindowDerive(assigns []syntax.Assignment) (ir.Transform, *scope, error) {
 	out := make([]ir.Assignment, len(assigns))
 	cols := append([]ir.Column(nil), s.columns...)
+	srcCols := append([]ir.Column(nil), s.sourceCols...)
 	for i, a := range assigns {
 		name := a.Name
 		var segs []string
@@ -314,13 +317,14 @@ func (s *scope) resolveWindowDerive(assigns []syntax.Assignment) (ir.Transform, 
 		} else {
 			cols = append(cols, col)
 		}
+		s.updateSourceCols(srcCols, segs, col)
 	}
 	next := &scope{
 		provider:     s.provider,
 		env:          s.env,
 		columns:      cols,
 		source:       s.source,
-		sourceCols:   s.sourceCols,
+		sourceCols:   srcCols,
 		inlineCount:  s.inlineCount,
 		scalarBudget: s.scalarBudget,
 	}

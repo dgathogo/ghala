@@ -860,16 +860,21 @@ func (s *scope) resolveColumnIdents(idents []syntax.Ident) (ir.Expr, error) {
 	}
 
 	if s.source != "" && len(idents) > 1 && strings.EqualFold(idents[0].Name, s.source) {
-		srcCols := s.sourceCols
-		if len(srcCols) == 0 {
-			srcCols = s.columns
+		// Prefer an exact qualified column in s.columns (e.g. from `derive { u.id = ... }`)
+		// before stripping the source prefix and looking up s.sourceCols.
+		if res, err := resolveInColumnsSegments(s.columns, segs, display, 0, rootQuoted, s.provider); err == nil {
+			return res, nil
+		} else if !errors.Is(err, ErrColumnNotFound) && !errors.Is(err, errScalarFieldAccess) {
+			return nil, err
 		}
-		if res, err := resolveInColumnsSegments(srcCols, segs[1:], display, 0, rootQuoted, s.provider); err == nil {
+		res, err := resolveInColumnsSegments(s.sourceCols, segs[1:], display, 0, rootQuoted, s.provider)
+		if err == nil {
 			if cr, ok := res.(*ir.ColumnRef); ok {
 				cr.Segments = segs
 			}
 			return res, nil
-		} else if !errors.Is(err, ErrColumnNotFound) {
+		}
+		if !errors.Is(err, ErrColumnNotFound) {
 			return nil, err
 		}
 	}

@@ -637,7 +637,7 @@ func TestResolveBinaryTypes(t *testing.T) {
 	}{
 		{"1 % 2", ir.TypeInt},
 		{"1 // 2", ir.TypeInt},
-		{"2 ** 3", ir.TypeInt},
+		{"2 ** 3", ir.TypeFloat},
 		{"1 ?? 2", ir.TypeInt},
 		{"1.0 ** 2.0", ir.TypeFloat},
 		{"'a' ~= 'b'", ir.TypeBool},
@@ -673,7 +673,7 @@ func TestResolveExprLiteralsAndTypes(t *testing.T) {
 		{"-1", ir.TypeInt},
 		{"!true", ir.TypeBool},
 		{"1 + 2", ir.TypeInt},
-		{"1 + 2.0", ir.TypeUnknown},
+		{"1 + 2.0", ir.TypeFloat},
 		{"id == 1", ir.TypeBool},
 		{"id", ir.TypeInt},
 		{"$1", ir.TypeUnknown},

@@ -248,6 +248,9 @@ func (s *scope) resolveAggregateWithOffset(
 			var segs []string
 			if name == "" {
 				name = aggregateColumnName(a.Value)
+				if name == "" {
+					return nil, nil, fmt.Errorf("%w: aggregate expression requires an alias", ErrInvalidArgument)
+				}
 				segs = []string{name}
 			} else {
 				segs = identsToStrings(a.Segments)
@@ -357,6 +360,9 @@ func (s *scope) resolveAggregateWithOffset(
 		var segs []string
 		if name == "" {
 			name = aggregateColumnName(a.Value)
+			if name == "" {
+				return nil, nil, fmt.Errorf("%w: aggregate expression requires an alias", ErrInvalidArgument)
+			}
 			segs = []string{name}
 		} else {
 			segs = identsToStrings(a.Segments)
@@ -492,7 +498,7 @@ func (s *scope) resolveGroupMulti(call *syntax.CallExpr) ([]ir.Transform, *scope
 					env:          work.env,
 					columns:      bodyScope.columns,
 					source:       work.source,
-					sourceCols:   work.sourceCols,
+					sourceCols:   bodyScope.sourceCols,
 					inlineCount:  work.inlineCount,
 					scalarBudget: work.scalarBudget,
 				}
@@ -525,7 +531,7 @@ func (s *scope) resolveGroupMulti(call *syntax.CallExpr) ([]ir.Transform, *scope
 				env:          work.env,
 				columns:      bodyScope.columns,
 				source:       work.source,
-				sourceCols:   work.sourceCols,
+				sourceCols:   bodyScope.sourceCols,
 				inlineCount:  work.inlineCount,
 				scalarBudget: work.scalarBudget,
 			}
@@ -1137,12 +1143,17 @@ func (s *scope) resolveSearch(call *syntax.CallExpr) (ir.Transform, *scope, erro
 		} else {
 			cols = append(cols, scoreCol)
 		}
+		srcCols := s.sourceCols
+		if sidx := indexOfColumnFold(srcCols, score); sidx >= 0 {
+			srcCols = append([]ir.Column(nil), s.sourceCols...)
+			srcCols[sidx] = scoreCol
+		}
 		next = &scope{
 			provider:     s.provider,
 			env:          s.env,
 			columns:      cols,
 			source:       s.source,
-			sourceCols:   s.sourceCols,
+			sourceCols:   srcCols,
 			inlineCount:  s.inlineCount,
 			scalarBudget: s.scalarBudget,
 		}

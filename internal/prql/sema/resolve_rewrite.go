@@ -318,11 +318,17 @@ func (s *scope) expandUserFuncsASTWithWeight(e syntax.Expr, budget *int) (syntax
 
 	case *syntax.IdentExpr:
 		if !ex.Quoted && s.env != nil && !s.isShadowedFunc(ex.Name) {
+			if _, isParam := s.params[ex.Name]; isParam {
+				return e, 1, nil
+			}
 			idx, _, err := lookupColumnSegments(s.columns, []string{ex.Name})
 			if err != nil {
 				return nil, 0, err
 			}
 			if idx < 0 {
+				if _, isScalar := s.env.scalar(ex.Name); isScalar {
+					return e, 1, nil
+				}
 				if uf, ok := s.env.lookupUserFunc(ex.Name); ok && len(uf.params) == 0 {
 					if slices.Contains(s.activeFuncs, ex.Name) {
 						return nil, 0, fmt.Errorf("%w: recursive function %q", ErrInvalidArgument, ex.Name)

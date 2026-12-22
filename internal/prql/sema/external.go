@@ -7,6 +7,7 @@ import (
 
 	"ghala.dev/internal/prql/ir"
 	"ghala.dev/internal/prql/syntax"
+	"ghala.dev/internal/prql/token"
 )
 
 // csvSource is the parsed argument list of an import's `from_csv`/`from_text`
@@ -150,35 +151,24 @@ func lowerImportTable(st *syntax.ImportTableStmt) (ir.Statement, error) {
 // stringValue decodes a string literal expression to its value.
 func stringValue(e syntax.Expr) (string, bool) {
 	lit, ok := e.(*syntax.LiteralExpr)
-	if !ok {
+	if !ok || lit.Type != token.TokenString {
 		return "", false
 	}
-	v, err := literal(lit)
-	if err != nil {
-		return "", false
-	}
-	l, ok := v.(*ir.Literal)
-	if !ok {
-		return "", false
-	}
-	s, ok := l.Value.(string)
-	return s, ok
+	return lit.Value, true
 }
 
 // boolValue decodes a boolean literal expression to its value.
 func boolValue(e syntax.Expr) (bool, bool) {
 	lit, ok := e.(*syntax.LiteralExpr)
-	if !ok {
+	if !ok || lit.Type != token.TokenKeyword {
 		return false, false
 	}
-	v, err := literal(lit)
-	if err != nil {
+	switch lit.Value {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	default:
 		return false, false
 	}
-	l, ok := v.(*ir.Literal)
-	if !ok || l.Type != ir.TypeBool {
-		return false, false
-	}
-	b, ok := l.Value.(bool)
-	return b, ok
 }

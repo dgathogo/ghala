@@ -65,18 +65,27 @@ func (e *Env) lookupUserFunc(name string) (*userFunc, bool) {
 	return v, ok
 }
 
-// bindFunc records a user-defined function binding.
+// bindFunc records a user-defined function binding, clearing any prior scalar
+// or relation binding of the same name.
 func (e *Env) bindFunc(name string, f *userFunc) {
+	delete(e.scalars, name)
+	delete(e.relations, name)
 	e.funcs[name] = f
 }
 
-// bindScalar records a scalar binding.
+// bindScalar records a scalar binding, clearing any prior function or relation
+// binding of the same name.
 func (e *Env) bindScalar(name string, v ir.Expr) {
+	delete(e.funcs, name)
+	delete(e.relations, name)
 	e.scalars[name] = v
 }
 
-// bindRelation records a relation binding.
+// bindRelation records a relation binding, clearing any prior function or
+// scalar binding of the same name.
 func (e *Env) bindRelation(name string, p *ir.Pipeline) {
+	delete(e.funcs, name)
+	delete(e.scalars, name)
 	e.relations[name] = p
 }
 

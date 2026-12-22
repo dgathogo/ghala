@@ -274,10 +274,14 @@ func exprTypeIdentity(e ir.Expr) (ir.Type, string, int) {
 	case *ir.Binary:
 		if ex.Op == token.TokenCoalesce {
 			lt, ln, le := exprTypeIdentity(ex.Left)
+			rt, rn, re := exprTypeIdentity(ex.Right)
+			if isMixedIntFloat(lt, rt) {
+				return ir.TypeFloat, "", 0
+			}
 			if lt != ir.TypeNull && lt != ir.TypeUnknown {
 				return lt, ln, le
 			}
-			return exprTypeIdentity(ex.Right)
+			return rt, rn, re
 		}
 		return ex.Type, "", 0
 	case *ir.Call:
@@ -327,20 +331,33 @@ func binaryType(op token.Type, left, right ir.Expr) ir.Type {
 		return ir.TypeBool
 	case token.TokenCoalesce:
 		lt, rt := ir.ExprType(left), ir.ExprType(right)
+		if isMixedIntFloat(lt, rt) {
+			return ir.TypeFloat
+		}
 		if lt != ir.TypeNull && lt != ir.TypeUnknown {
 			return lt
 		}
 		return rt
-	case token.TokenPlus, token.TokenMinus, token.TokenStar, token.TokenSlash, token.TokenPercent,
-		token.TokenIntDiv, token.TokenPow:
+	case token.TokenSlash, token.TokenPow:
+		return ir.TypeFloat
+	case token.TokenIntDiv:
+		return ir.TypeInt
+	case token.TokenPlus, token.TokenMinus, token.TokenStar, token.TokenPercent:
 		lt, rt := ir.ExprType(left), ir.ExprType(right)
 		if lt == rt {
 			return lt
+		}
+		if isMixedIntFloat(lt, rt) {
+			return ir.TypeFloat
 		}
 		return ir.TypeUnknown
 	default:
 		return ir.TypeUnknown
 	}
+}
+
+func isMixedIntFloat(lt, rt ir.Type) bool {
+	return (lt == ir.TypeInt && rt == ir.TypeFloat) || (lt == ir.TypeFloat && rt == ir.TypeInt)
 }
 
 // isComparisonOp reports whether op is a comparison whose operands must share a

@@ -221,6 +221,7 @@ func (s *scope) lowerConflictAssignments(
 ) ([]ir.Assignment, error) {
 	s.columns = tableCols
 	s.source = tableName
+	s.sourceCols = tableCols
 	s.excludedCols = tableCols
 	out := make([]ir.Assignment, 0, len(assignments))
 	for _, a := range assignments {
@@ -266,6 +267,7 @@ func (s *scope) lowerConflictWhere(
 ) (ir.Expr, error) {
 	s.columns = tableCols
 	s.source = tableName
+	s.sourceCols = tableCols
 	s.excludedCols = tableCols
 	resolved, err := s.resolveExpr(where)
 	if err != nil {
@@ -446,20 +448,38 @@ func validateInsertFieldSegments(
 				}
 			}
 			if len(col.Fields) > 0 {
-				for _, tf := range tup.Fields {
-					leafFound := false
-					for idx := range col.Fields {
-						if strings.EqualFold(col.Fields[idx].Name, tf.Name) {
-							leafFound = true
-							break
+				seenFields := make([]bool, len(col.Fields))
+				for fi, tf := range tup.Fields {
+					targetIdx := -1
+					if tf.Name != "" {
+						for idx := range col.Fields {
+							if strings.EqualFold(col.Fields[idx].Name, tf.Name) {
+								targetIdx = idx
+								break
+							}
 						}
+						if targetIdx < 0 {
+							return nil, fmt.Errorf(
+								"%w: field %q not found in composite column %q",
+								ErrUnknownField, tf.Name, col.Name,
+							)
+						}
+					} else {
+						if fi >= len(col.Fields) {
+							return nil, fmt.Errorf(
+								"%w: positional field %d out of range for composite column %q",
+								ErrInvalidArgument, fi, col.Name,
+							)
+						}
+						targetIdx = fi
 					}
-					if !leafFound {
+					if seenFields[targetIdx] {
 						return nil, fmt.Errorf(
-							"%w: field %q not found in composite column %q",
-							ErrUnknownField, tf.Name, col.Name,
+							"%w: duplicate field %q in composite column %q",
+							ErrDuplicateName, col.Fields[targetIdx].Name, col.Name,
 						)
 					}
+					seenFields[targetIdx] = true
 				}
 			}
 		}
