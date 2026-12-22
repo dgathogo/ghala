@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path"
 	"path/filepath"
 	"runtime/trace"
+	"strings"
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/catalog"
@@ -139,6 +141,28 @@ func (e *Engine) leaveVacuum() {
 	e.writeMu.Unlock()
 }
 
+// rejectSymlinkOnOSFS refuses to operate on vacuum sidecar paths that are symlinks
+// when backed by *vfs.OSFS. Leaf-only os.Lstat preserves symlinked parent directories
+// such as /var -> /private/var on macOS.
+func rejectSymlinkOnOSFS(fsys vfs.FS, paths ...string) error {
+	if _, ok := fsys.(*vfs.OSFS); !ok {
+		return nil
+	}
+	for _, p := range paths {
+		fi, err := os.Lstat(p)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return NormalizeError(fmt.Errorf("stat vacuum file %q: %w", p, err))
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%w: refusing symlink vacuum file %q", ErrInvalidArgument, p)
+		}
+	}
+	return nil
+}
+
 // Vacuum online-compacts the database into a sidecar image without blocking concurrent readers,
 // compacts FTS segments, eliminates free pages, rotates encryption salts, bumps SchemaEpoch,
 // and swaps the live pager image while preserving advisory locks.
@@ -188,8 +212,7 @@ func (e *Engine) Vacuum(ctx context.Context) (vacErr error) {
 		cleanupBuildOnly()
 		_ = fsys.Remove(tmpPath)
 	}
-	cleanupAll()
-
+	// Acquire srcRtx BEFORE cleanupAll so a broken pager never unlinks a preserved .vacuum-tmp recovery image.
 	srcRtx, err := e.pager.BeginRead()
 	if err != nil {
 		return NormalizeError(err)
@@ -199,6 +222,11 @@ func (e *Engine) Vacuum(ctx context.Context) (vacErr error) {
 			_ = srcRtx.Close()
 		}
 	}()
+
+	if err := rejectSymlinkOnOSFS(fsys, buildPath, buildWAL, tmpPath); err != nil {
+		return err
+	}
+	cleanupAll()
 
 	srcCat, err := e.catMgr.CatalogForReadTx(ctx, srcRtx)
 	if err != nil {
@@ -211,6 +239,7 @@ func (e *Engine) Vacuum(ctx context.Context) (vacErr error) {
 
 	bp, err := pager.Open(ctx, buildPath, pager.Options{
 		FS:                    fsys,
+		CacheSizeBytes:        e.cacheSizeBytes,
 		EncryptionKey:         encKey,
 		ReservedBytes:         e.pager.ReservedBytesPerPage(),
 		Durability:            pager.DurabilityProcessCrash,
@@ -275,6 +304,7 @@ func (e *Engine) Vacuum(ctx context.Context) (vacErr error) {
 	}
 
 	e.catMgr.Replace(committedCat)
+	e.planCache.reset()
 	e.ftsCache.Reset()
 	e.batchMu.Lock()
 	e.activeBatch = nil
@@ -317,8 +347,12 @@ func (e *Engine) buildCompactedImage(
 	builder := catalog.BuilderFromCatalog(srcCat, newEpoch)
 	builder.SetSchemaRoot(0)
 
+	seqWMs, err := catalog.ReadAllSequenceWatermarks(ctx, srcRtx)
+	if err != nil {
+		return nil, err
+	}
 	for _, tbl := range srcCat.Tables() {
-		if err := e.vacuumCopyTable(ctx, srcRtx, dstRW, tbl, builder); err != nil {
+		if err := e.vacuumCopyTable(ctx, srcRtx, dstRW, tbl, seqWMs, builder); err != nil {
 			return nil, err
 		}
 	}
@@ -336,6 +370,7 @@ func (e *Engine) vacuumCopyTable(
 	srcRtx pager.PageReader,
 	dstRW pager.PageReadWriter,
 	tbl *catalog.TableDef,
+	seqWMs map[string]int64,
 	builder *catalog.Builder,
 ) error {
 	recSchema := tbl.RecordSchema()
@@ -424,9 +459,7 @@ func (e *Engine) vacuumCopyTable(
 	}
 
 	seqVal := tbl.SequenceVal
-	if wm, hasWM, err := catalog.ReadSequenceWatermark(ctx, srcRtx, tbl.Name); err != nil {
-		return err
-	} else if hasWM && wm > seqVal {
+	if wm, hasWM := seqWMs[strings.ToLower(tbl.Name)]; hasWM && wm > seqVal {
 		seqVal = wm
 	}
 	builder.UpdateTable(tbl.Name, newTbl.Root, seqVal)

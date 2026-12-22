@@ -2,6 +2,7 @@ package db
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -89,7 +90,11 @@ func (e *Engine) Dump(ctx context.Context, w io.Writer) error {
 			}
 			idCols := resolveRowIdentityCols(tbl)
 			if len(idCols) == 0 {
-				continue
+				return NormalizeError(fmt.Errorf(
+					"%w: cannot emit deferred FK updates for table %q without a PK or NOT NULL UNIQUE identity",
+					catalog.ErrInvalidSchema,
+					tbl.Name,
+				))
 			}
 			if err := e.dumpRowColumnUpdates(ctx, rtx, bw, tbl, defIdxs, idCols, env); err != nil {
 				return err
@@ -210,14 +215,27 @@ func dumpSequenceWatermarks(
 	tables []*catalog.TableDef,
 	maxSeqByTable map[string]int64,
 ) error {
+	var wms map[string]int64
+	hasSeqTbl := false
+	for _, tbl := range tables {
+		if tbl.SequenceCol != "" {
+			hasSeqTbl = true
+			break
+		}
+	}
+	if hasSeqTbl {
+		var err error
+		wms, err = catalog.ReadAllSequenceWatermarks(ctx, rtx.tx)
+		if err != nil {
+			return NormalizeError(err)
+		}
+	}
 	for _, tbl := range tables {
 		if tbl.SequenceCol == "" {
 			continue
 		}
-		wm, hasWM, err := catalog.ReadSequenceWatermark(ctx, rtx.tx, tbl.Name)
-		if err != nil {
-			return NormalizeError(err)
-		}
+		wm, hasWM := wms[strings.ToLower(tbl.Name)]
+		// Absent KindSequence rows (no sequence row persisted yet) skip emitting restart.
 		if !hasWM || wm < 0 || wm == maxSeqByTable[strings.ToLower(tbl.Name)] {
 			continue
 		}
@@ -298,16 +316,16 @@ func (e *Engine) Restore(ctx context.Context, r io.Reader) error {
 		return fmt.Errorf("%w: nil reader", ErrInvalidArgument)
 	}
 
-	maxStmtBytes := prql.MaxQueryBytes
+	const minRestoreStmtBytes = 32 << 20
 	maxVal := e.maxValueBytes
 	if maxVal == 0 {
 		maxVal = record.DefaultMaxValueBytes
 	}
-	// Account for 4x control-char escaping and multi-column TOAST rows per statement.
-	scaled := min(int64(maxVal)*8+int64(prql.MaxQueryBytes), math.MaxInt32)
-	if scaled > int64(maxStmtBytes) {
-		maxStmtBytes = int(scaled)
-	}
+	// Account for 4x control-char escaping and multi-column TOAST rows up to
+	// math.MaxInt32. This is a per-statement cap, not a preallocated buffer:
+	// prql.NewStatementScanner grows incrementally in 8 KiB chunks.
+	scaled := min(max(int64(maxVal)*8+int64(prql.MaxQueryBytes), minRestoreStmtBytes), math.MaxInt32)
+	maxStmtBytes := int(scaled)
 
 	return e.Update(ctx, func(wtx *WriteTx) error {
 		scanner := prql.NewStatementScanner(r, maxStmtBytes)
@@ -494,6 +512,7 @@ func planTableDumpOrder(tables []*catalog.TableDef) ([]*catalog.TableDef, map[st
 	emitted := make([]bool, n)
 	out := make([]*catalog.TableDef, 0, n)
 
+	var referencedCols map[string]map[string]bool
 	for len(out) < n {
 		inDeg := make([]int, n)
 		for i, tbl := range sorted {
@@ -528,16 +547,35 @@ func planTableDumpOrder(tables []*catalog.TableDef) ([]*catalog.TableDef, map[st
 			continue
 		}
 
+		// Precompute columns targeted by any table's FK once so cycle-breaking
+		// never defers a column referenced by another table.
+		if referencedCols == nil {
+			referencedCols = make(map[string]map[string]bool)
+			for _, t := range sorted {
+				for _, fk := range t.ForeignKeys {
+					rt := strings.ToLower(fk.ReferencedTable)
+					if referencedCols[rt] == nil {
+						referencedCols[rt] = make(map[string]bool)
+					}
+					referencedCols[rt][strings.ToLower(fk.ReferencedColumn)] = true
+				}
+			}
+		}
+
 		// Break cross-table cycle by deferring nullable non-PK FKs pointing to unemitted tables.
 		broke := false
 		for i, tbl := range sorted {
-			if emitted[i] {
+			if emitted[i] || len(resolveRowIdentityCols(tbl)) == 0 {
 				continue
 			}
 			tblKey := strings.ToLower(tbl.Name)
 			for _, fk := range tbl.ForeignKeys {
 				depIdx, ok := idxByName[strings.ToLower(fk.ReferencedTable)]
 				if !ok || depIdx == i || emitted[depIdx] {
+					continue
+				}
+				colKey := strings.ToLower(fk.ColumnName)
+				if referencedCols[tblKey][colKey] {
 					continue
 				}
 				col, _, colOK := tbl.Column(fk.ColumnName)
@@ -547,8 +585,8 @@ func planTableDumpOrder(tables []*catalog.TableDef) ([]*catalog.TableDef, map[st
 				if deferred[tblKey] == nil {
 					deferred[tblKey] = make(map[string]bool)
 				}
-				if !deferred[tblKey][strings.ToLower(fk.ColumnName)] {
-					deferred[tblKey][strings.ToLower(fk.ColumnName)] = true
+				if !deferred[tblKey][colKey] {
+					deferred[tblKey][colKey] = true
 					broke = true
 				}
 			}
@@ -671,14 +709,15 @@ func (e *Engine) dumpTableRows(
 		return 0, nil
 	}
 
-	var batchBuf, rowBuf strings.Builder
+	var batchBuf, rowBuf bytes.Buffer
+	valsBuf := make([]record.Value, 0, recSchema.NumColumns())
 	batchCount := 0
 	flushBatch := func() error {
 		if batchCount == 0 {
 			return nil
 		}
 		batchBuf.WriteString(" ];\n")
-		if _, werr := bw.WriteString(batchBuf.String()); werr != nil {
+		if _, werr := bw.Write(batchBuf.Bytes()); werr != nil {
 			return werr
 		}
 		batchBuf.Reset()
@@ -696,10 +735,11 @@ func (e *Engine) dumpTableRows(
 		if verr != nil {
 			return 0, NormalizeError(verr)
 		}
-		vals, derr := record.DecodeRowWithTOAST(ctx, rtx.tx, rawRow, recSchema, e.maxValueBytes)
+		vals, derr := record.DecodeRow(rawRow, recSchema, valsBuf[:0])
 		if derr != nil {
 			return 0, NormalizeError(derr)
 		}
+		valsBuf = vals
 		if seqColIdx >= 0 && seqColIdx < len(vals) {
 			if sv := vals[seqColIdx]; !sv.IsNull() && sv.Type() == record.TypeInt {
 				if iv := sv.Int64(); iv > maxSeqVal {
@@ -727,6 +767,13 @@ func (e *Engine) dumpTableRows(
 				rowBuf.WriteString("null")
 				continue
 			}
+			if v.IsToast() {
+				var terr error
+				v, terr = record.DetoastValue(ctx, rtx.tx, recSchema.Column(ci), v, e.maxValueBytes)
+				if terr != nil {
+					return 0, NormalizeError(terr)
+				}
+			}
 			lit, ferr := formatDumpValue(v, col.Type, col.TypeName, col.EnumID, env)
 			if ferr != nil {
 				return 0, ferr
@@ -748,7 +795,7 @@ func (e *Engine) dumpTableRows(
 		} else {
 			batchBuf.WriteString(", ")
 		}
-		batchBuf.WriteString(rowBuf.String())
+		batchBuf.Write(rowBuf.Bytes())
 		batchCount++
 
 		if batchCount >= dumpBatchMaxRows || batchBuf.Len() >= dumpBatchMaxBytes {
@@ -807,7 +854,8 @@ func (e *Engine) dumpRowColumnUpdates(
 	if err != nil {
 		return NormalizeError(err)
 	}
-	var line strings.Builder
+	var line, setBuf bytes.Buffer
+	valsBuf := make([]record.Value, 0, recSchema.NumColumns())
 	for ok {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -816,23 +864,46 @@ func (e *Engine) dumpRowColumnUpdates(
 		if verr != nil {
 			return NormalizeError(verr)
 		}
-		vals, derr := record.DecodeRowWithTOAST(ctx, rtx.tx, rawRow, recSchema, e.maxValueBytes)
+		vals, derr := record.DecodeRow(rawRow, recSchema, valsBuf[:0])
 		if derr != nil {
 			return NormalizeError(derr)
 		}
+		valsBuf = vals
 
-		var setParts []string
-		for ci, col := range tbl.Columns {
-			if !targetCols[ci] || vals[ci].IsNull() {
-				continue
+		hasTarget := false
+		for ci := range tbl.Columns {
+			if targetCols[ci] && !vals[ci].IsNull() {
+				hasTarget = true
+				break
 			}
-			lit, ferr := formatDumpValue(vals[ci], col.Type, col.TypeName, col.EnumID, env)
-			if ferr != nil {
-				return ferr
-			}
-			setParts = append(setParts, colIdents[ci]+" = "+lit)
 		}
-		if len(setParts) > 0 {
+		if hasTarget {
+			setBuf.Reset()
+			wroteSet := false
+			for ci, col := range tbl.Columns {
+				if !targetCols[ci] || vals[ci].IsNull() {
+					continue
+				}
+				v := vals[ci]
+				if v.IsToast() {
+					var terr error
+					v, terr = record.DetoastValue(ctx, rtx.tx, recSchema.Column(ci), v, e.maxValueBytes)
+					if terr != nil {
+						return NormalizeError(terr)
+					}
+				}
+				lit, ferr := formatDumpValue(v, col.Type, col.TypeName, col.EnumID, env)
+				if ferr != nil {
+					return ferr
+				}
+				if wroteSet {
+					setBuf.WriteString(", ")
+				}
+				wroteSet = true
+				setBuf.WriteString(colIdents[ci])
+				setBuf.WriteString(" = ")
+				setBuf.WriteString(lit)
+			}
 			line.Reset()
 			line.WriteString("from ")
 			line.WriteString(tblIdent)
@@ -842,7 +913,15 @@ func (e *Engine) dumpRowColumnUpdates(
 					line.WriteString(" && ")
 				}
 				pcol := tbl.Columns[idx]
-				plit, ferr := formatDumpValue(vals[idx], pcol.Type, pcol.TypeName, pcol.EnumID, env)
+				pv := vals[idx]
+				if pv.IsToast() {
+					var terr error
+					pv, terr = record.DetoastValue(ctx, rtx.tx, recSchema.Column(idx), pv, e.maxValueBytes)
+					if terr != nil {
+						return NormalizeError(terr)
+					}
+				}
+				plit, ferr := formatDumpValue(pv, pcol.Type, pcol.TypeName, pcol.EnumID, env)
 				if ferr != nil {
 					return ferr
 				}
@@ -851,9 +930,9 @@ func (e *Engine) dumpRowColumnUpdates(
 				line.WriteString(plit)
 			}
 			line.WriteString(" | update { ")
-			line.WriteString(strings.Join(setParts, ", "))
+			line.Write(setBuf.Bytes())
 			line.WriteString(" };\n")
-			if _, werr := bw.WriteString(line.String()); werr != nil {
+			if _, werr := bw.Write(line.Bytes()); werr != nil {
 				return werr
 			}
 		}

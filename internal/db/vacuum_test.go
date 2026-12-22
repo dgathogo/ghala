@@ -643,6 +643,10 @@ func TestDB_VacuumFaultPreservesTmpCancelCleansTmpAndCloseRace(t *testing.T) {
 	hfs.failDBWrite.Store(true)
 	vErr := hEng.Vacuum(ctx)
 	hfs.failDBWrite.Store(false)
+	// Retrying Vacuum on the same live broken Engine must NOT unlink preserved .vacuum-tmp.
+	if retryErr := hEng.Vacuum(ctx); retryErr == nil {
+		t.Fatal("expected retry Vacuum on broken Engine to fail")
+	}
 	_ = hEng.Close()
 	if vErr == nil {
 		t.Fatal("expected Vacuum error on DB WriteAt fault")

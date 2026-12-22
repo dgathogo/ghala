@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -96,6 +97,7 @@ type Engine struct {
 	readOnly                bool
 	workMemBytes            int64
 	unlimitedWorkMem        bool
+	cacheSizeBytes          int64
 	maxValueBytes           uint32
 	busyTimeout             time.Duration
 	noBusyTimeout           bool
@@ -385,6 +387,7 @@ func initEngineFromPager(ctx context.Context, p *pager.Pager, extFS vfs.FS, opts
 		readOnly:         opts.ReadOnly || p.ReadOnly(),
 		workMemBytes:     opts.WorkMemBytes,
 		unlimitedWorkMem: opts.UnlimitedWorkMem,
+		cacheSizeBytes:   opts.CacheSizeBytes,
 		maxValueBytes:    opts.MaxValueBytes,
 		busyTimeout:      opts.BusyTimeout,
 		noBusyTimeout:    opts.NoBusyTimeout,
@@ -746,6 +749,29 @@ func (e *Engine) Backup(ctx context.Context, dstPath string) error {
 	return nil
 }
 
+func allSequenceWatermarksReader(
+	r pager.PageReader,
+	wcat *catalog.WriteCatalog,
+) func(context.Context, []*catalog.TableDef) (map[string]int64, error) {
+	return func(ctx context.Context, tables []*catalog.TableDef) (map[string]int64, error) {
+		wms, err := catalog.ReadAllSequenceWatermarks(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		if wcat != nil {
+			for _, tbl := range tables {
+				if v, ok := wcat.StagedSequenceVal(tbl.Name); ok {
+					if wms == nil {
+						wms = make(map[string]int64)
+					}
+					wms[strings.ToLower(tbl.Name)] = v
+				}
+			}
+		}
+		return wms, nil
+	}
+}
+
 func sequenceWatermarkReader(
 	r pager.PageReader,
 	wcat *catalog.WriteCatalog,
@@ -781,6 +807,7 @@ func (e *Engine) newExecContext(
 	}
 	vt := NewProvider(ProviderConfig{
 		ReadSequence:        sequenceWatermarkReader(txReader, wcat),
+		ReadAllSequences:    allSequenceWatermarksReader(txReader, wcat),
 		LiveMetricsReader:   e.liveTelemetryMetrics,
 		StorageStatsReader:  e.newStorageStatsReader(txReader),
 		ActiveReadersReader: e.ActiveReaders,
@@ -807,6 +834,7 @@ func (e *Engine) newStmtContext(
 ) *stmt.StmtContext {
 	vt := NewProvider(ProviderConfig{
 		ReadSequence:        sequenceWatermarkReader(rw, wcat),
+		ReadAllSequences:    allSequenceWatermarksReader(rw, wcat),
 		LiveMetricsReader:   e.liveTelemetryMetrics,
 		StorageStatsReader:  e.newStorageStatsReader(rw),
 		ActiveReadersReader: e.ActiveReaders,

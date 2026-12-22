@@ -37,6 +37,7 @@ type SlowQueryReader func() []SlowQueryEntry
 // ProviderConfig configures an information_schema Provider.
 type ProviderConfig struct {
 	ReadSequence        SequenceReader
+	ReadAllSequences    func(ctx context.Context, tables []*catalog.TableDef) (map[string]int64, error)
 	LiveMetricsReader   LiveMetricsReader
 	StorageStatsReader  StorageStatsReader
 	ActiveReadersReader ActiveReadersGetter
@@ -47,6 +48,7 @@ type ProviderConfig struct {
 // Provider serves all information_schema.* virtual tables via exec.VirtualTableProvider.
 type Provider struct {
 	ReadSequence        SequenceReader
+	ReadAllSequences    func(ctx context.Context, tables []*catalog.TableDef) (map[string]int64, error)
 	LiveMetricsReader   LiveMetricsReader
 	StorageStatsReader  StorageStatsReader
 	ActiveReadersReader ActiveReadersGetter
@@ -60,6 +62,7 @@ var _ exec.VirtualTableProvider = (*Provider)(nil)
 func NewProvider(cfg ProviderConfig) *Provider {
 	return &Provider{
 		ReadSequence:        cfg.ReadSequence,
+		ReadAllSequences:    cfg.ReadAllSequences,
 		LiveMetricsReader:   cfg.LiveMetricsReader,
 		StorageStatsReader:  cfg.StorageStatsReader,
 		ActiveReadersReader: cfg.ActiveReadersReader,
@@ -199,6 +202,17 @@ func (p *Provider) buildTablesRows(
 	views := cat.Views()
 	out := make([][]record.Value, 0, len(tables)+len(views))
 
+	var allSeqs map[string]int64
+	usedAllSeqs := false
+	if needSeq && len(tables) > 0 && p.ReadAllSequences != nil {
+		var err error
+		allSeqs, err = p.ReadAllSequences(ctx, tables)
+		if err != nil {
+			return nil, err
+		}
+		usedAllSeqs = true
+	}
+
 	var full [6]record.Value
 	for _, tbl := range tables {
 		if ctx != nil {
@@ -207,13 +221,20 @@ func (p *Provider) buildTablesRows(
 			}
 		}
 		seqVal := tbl.SequenceVal
-		if needSeq && p.ReadSequence != nil {
-			v, ok, err := p.ReadSequence(ctx, tbl.Name)
-			if err != nil {
-				return nil, err
-			}
-			if ok {
-				seqVal = v
+		if needSeq {
+			if usedAllSeqs {
+				// Preserve tbl.SequenceVal when no KindSequence row is present.
+				if v, ok := allSeqs[strings.ToLower(tbl.Name)]; ok {
+					seqVal = v
+				}
+			} else if p.ReadSequence != nil {
+				v, ok, err := p.ReadSequence(ctx, tbl.Name)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					seqVal = v
+				}
 			}
 		}
 		full[0] = record.TextValue(tbl.Name)

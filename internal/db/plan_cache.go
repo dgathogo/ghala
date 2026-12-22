@@ -93,6 +93,16 @@ func (c *planCache) peek(epoch uint64, query string) bool {
 	return ok
 }
 
+func (c *planCache) reset() {
+	if c == nil || c.capacity <= 0 {
+		return
+	}
+	c.mu.Lock()
+	c.ll.Init()
+	clear(c.items)
+	c.mu.Unlock()
+}
+
 func (c *planCache) recordMiss() {
 	if c == nil || c.capacity <= 0 {
 		return
