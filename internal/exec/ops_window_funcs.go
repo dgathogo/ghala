@@ -100,6 +100,15 @@ func (o *windowOp) preparePartition(partIdx int) error {
 					return err
 				}
 				o.partBroadcast[ci] = val
+				if o.mem != nil {
+					if b := valueHeapBytes(val); b > 0 {
+						if rerr := o.mem.Reserve(b); rerr != nil {
+							return rerr
+						}
+						o.broadcastReserved += b
+						o.stats.AllocBytes += b
+					}
+				}
 			}
 		}
 		o.partAggDone = true
@@ -202,6 +211,10 @@ func (o *windowOp) frameRangeBounds(p *winPartition, r int) (lo, hi int, empty b
 	}
 
 	// Non-zero numeric offset on 1 order key.
+	if f.Start != nil && f.End != nil && *f.Start > *f.End {
+		return 0, -1, true, nil
+	}
+
 	row := p.rows[r]
 	cur := o.orderKeyVecs[row.batchIdx][0].GetValue(int(row.rowIdx))
 	if cur.IsNull() {
@@ -228,10 +241,6 @@ func (o *windowOp) frameRangeBounds(p *winPartition, r int) (lo, hi int, empty b
 			hi = partLen - 1
 		}
 		return lo, hi, lo > hi, nil
-	}
-
-	if f.Start != nil && f.End != nil && *f.Start > *f.End {
-		return 0, -1, true, nil
 	}
 
 	desc := o.tmpl.orderKeys[0].desc

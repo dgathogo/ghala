@@ -612,6 +612,8 @@ func (o *sortOp) Explain() ExplainNode {
 func (o *sortOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)
+	o.materialized = false
+	o.emitPos = 0
 	o.childClosed = false
 	return o.child.Rebind(params)
 }
@@ -1121,6 +1123,8 @@ func (o *topNOp) Explain() ExplainNode {
 func (o *topNOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)
+	o.materialized = false
+	o.emitPos = 0
 	o.childClosed = false
 	return o.child.Rebind(params)
 }

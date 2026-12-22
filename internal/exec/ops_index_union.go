@@ -145,7 +145,6 @@ func (o *indexUnionOp) collectBranchRowKeys(
 	seen map[int64]struct{},
 ) (retErr error) {
 	defer func() {
-		o.stats.PagesRead += b.Stats().PagesRead
 		if err := b.Close(); err != nil && retErr == nil {
 			retErr = err
 		}

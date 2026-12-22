@@ -453,9 +453,10 @@ func (c *compiledLimit) instantiate(env *execEnv, params eval.Params) (Operator,
 		return nil, err
 	}
 	return &limitOp{
-		opBase: newOpBase(env, c.input.schema(), params),
-		tmpl:   c,
-		child:  child,
+		opBase:      newOpBase(env, c.input.schema(), params),
+		tmpl:        c,
+		child:       child,
+		childClosed: true,
 	}, nil
 }
 
@@ -549,10 +550,13 @@ func (o *limitOp) Open(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if !o.childClosed {
+		_ = o.child.Close()
+		o.childClosed = true
+	}
 	o.startRun()
 	o.skipped = 0
 	o.emitted = 0
-	o.childClosed = false
 
 	if err := o.resolveBounds(); err != nil {
 		return err
@@ -561,6 +565,7 @@ func (o *limitOp) Open(ctx context.Context) error {
 		o.childClosed = true
 		return nil
 	}
+	o.childClosed = false
 	return o.child.Open(ctx)
 }
 

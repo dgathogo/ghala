@@ -930,11 +930,11 @@ func (o *simpleAggOp) accumulateInput(ctx context.Context) error {
 				o.dynTypes[a] = unifyDynamicColumnType(o.dynTypes[a], record.NullValue(), false)
 				for i := range n {
 					if !av.IsNull(i) {
-						o.dynTypes[a] = unifyDynamicColumnType(
-							o.dynTypes[a],
-							av.GetValue(i),
-							o.dynTypes[a].Type == record.TypeNull,
-						)
+						adopt := o.dynTypes[a].Type == record.TypeNull
+						o.dynTypes[a] = unifyDynamicColumnType(o.dynTypes[a], av.GetValue(i), adopt)
+						if adopt && o.dynTypes[a].Type == record.TypeEnum && o.dynTypes[a].EnumID == 0 {
+							o.dynTypes[a].EnumID = av.ColumnType().EnumID
+						}
 					}
 				}
 			}

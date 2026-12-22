@@ -27,6 +27,7 @@ type indexScanOp struct {
 	rkBatch      []int64
 	outChunk     *eval.Chunk
 	valBuf       []record.Value
+	keyScratch   []byte
 	rowScratch   []byte
 	truncRowBuf  []record.Value
 	keyBuf       []record.Value
@@ -204,7 +205,8 @@ func (o *indexScanOp) fetchRowKeyBatch(ctx context.Context, maxKeys int) error {
 	}
 
 	for cur.Valid() {
-		k := cur.Key()
+		k := cur.KeyInto(o.keyScratch)
+		o.keyScratch = retainRowScratch(o.keyScratch, k)
 		if !o.indexKeyInRange(k) {
 			o.indexEOF = true
 			return nil
@@ -426,7 +428,8 @@ func (o *indexScanOp) nextIndexOnlyBatch(ctx context.Context) (*eval.Chunk, erro
 		zeroColFast := len(o.tmpl.indexOnlyMap) == 0 && o.keyRange.truncCheck == nil && !o.outChunk.HasSel
 		prevBytes := o.outChunk.EstimatedBytes()
 		for o.outChunk.Len < batchCap && cur.Valid() {
-			k := cur.Key()
+			k := cur.KeyInto(o.keyScratch)
+			o.keyScratch = retainRowScratch(o.keyScratch, k)
 			if !o.indexKeyInRange(k) {
 				o.indexEOF = true
 				break
@@ -660,6 +663,7 @@ func (o *indexScanOp) Close() error {
 	}
 	o.rkBatch = o.rkBatch[:0]
 	o.rowScratch = nil
+	o.keyScratch = nil
 	o.truncRowBuf = o.truncRowBuf[:0]
 	o.keyBuf = o.keyBuf[:0]
 	o.incBuf = o.incBuf[:0]

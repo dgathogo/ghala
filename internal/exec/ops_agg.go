@@ -926,6 +926,10 @@ func (o *hashAggOp) buildGroups(ctx context.Context) error {
 			if o.tmpl.keyTypes[k].Type != record.TypeNull {
 				continue
 			}
+			curT := o.keyColTypes[k].Type
+			if curT != record.TypeNull && curT != record.TypeInt && curT != record.TypeFloat {
+				continue
+			}
 			o.keyColTypes[k] = unifyDynamicColumnType(o.keyColTypes[k], record.NullValue(), false)
 			for i := range n {
 				row := i
@@ -938,6 +942,10 @@ func (o *hashAggOp) buildGroups(ctx context.Context) error {
 						kv.GetValue(row),
 						o.keyColTypes[k].Type == record.TypeNull,
 					)
+					nt := o.keyColTypes[k].Type
+					if nt != record.TypeNull && nt != record.TypeInt && nt != record.TypeFloat {
+						break
+					}
 				}
 			}
 		}

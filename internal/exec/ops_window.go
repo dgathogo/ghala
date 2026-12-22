@@ -216,7 +216,6 @@ func compileWindowNode(n *plan.PhysicalWindow) (*compiledWindow, error) {
 					if wc.isDynamic {
 						wc.outType = dt
 						wc.outType.Nullable = true
-						wc.isDynamic = false
 					} else if (wc.outType.Type == record.TypeInt && dt.Type == record.TypeFloat) ||
 						(wc.outType.Type == record.TypeFloat && dt.Type == record.TypeInt) {
 						wc.outType = eval.ColumnType{Type: record.TypeFloat, Nullable: true}
@@ -350,7 +349,6 @@ type windowOp struct {
 	dataChunks      []*eval.Chunk
 	inColTypes      []eval.ColumnType
 	inColAllNull    []bool
-	partKeyVecs     [][]*eval.Vector
 	orderKeyVecs    [][]*eval.Vector
 	callArgVecs     [][]*eval.Vector
 	callOffsetVecs  [][]*eval.Vector
@@ -374,23 +372,20 @@ type windowOp struct {
 	rowPos       int
 
 	// Per-partition incremental state during emission.
-	curPartIdx    int
-	curRank       int64
-	curDenseRank  int64
-	partAggDone   bool
-	partBroadcast []record.Value
-	runningAggs   []aggState
-	runningUpTo   int
-	nonNullEnd    int
-	finiteStart   int
-	finiteEnd     int
+	curPartIdx        int
+	curRank           int64
+	curDenseRank      int64
+	partAggDone       bool
+	partBroadcast     []record.Value
+	broadcastReserved int64
+	runningAggs       []aggState
+	runningUpTo       int
+	nonNullEnd        int
+	finiteStart       int
+	finiteEnd         int
 }
 
 func (o *windowOp) releaseInputVecs() {
-	for _, pv := range o.partKeyVecs {
-		closeVectorSlice(pv)
-	}
-	o.partKeyVecs = nil
 	if o.bucketsReserved > 0 && o.mem != nil {
 		o.mem.Release(o.bucketsReserved)
 	}
@@ -403,6 +398,10 @@ func (o *windowOp) releasePerPartState() {
 		o.runningAggs[i].release(o.mem)
 	}
 	o.runningAggs = nil
+	if o.broadcastReserved > 0 && o.mem != nil {
+		o.mem.Release(o.broadcastReserved)
+	}
+	o.broadcastReserved = 0
 	o.partBroadcast = nil
 	o.partAggDone = false
 	o.curPartIdx = -1
@@ -788,7 +787,6 @@ func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 
 		batchIdx := int32(len(o.dataChunks))
 		o.dataChunks = append(o.dataChunks, matChunk)
-		o.partKeyVecs = append(o.partKeyVecs, pVecs)
 		o.orderKeyVecs = append(o.orderKeyVecs, oVecs)
 		o.callArgVecs = append(o.callArgVecs, cArgVecs)
 		o.callOffsetVecs = append(o.callOffsetVecs, cOffVecs)
@@ -798,6 +796,7 @@ func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 		for r := range n {
 			pIdx, err := o.findOrCreatePartition(pVecs, r)
 			if err != nil {
+				closeVectorSlice(pVecs)
 				return err
 			}
 			if err := o.appendPartitionRow(pIdx, winRowRef{
@@ -805,10 +804,12 @@ func (o *windowOp) materializeAndPartition(ctx context.Context) error {
 				rowIdx:   int32(r),
 				seq:      seq,
 			}); err != nil {
+				closeVectorSlice(pVecs)
 				return err
 			}
 			seq++
 		}
+		closeVectorSlice(pVecs)
 	}
 
 	o.childClosed = true

@@ -274,6 +274,7 @@ func (o *tableScanOp) resetProbe(ctx context.Context, params eval.Params) error 
 	}
 
 	if err := ctx.Err(); err != nil {
+		_ = o.closeCursor()
 		return err
 	}
 	if err := o.closeCursor(); err != nil {
@@ -351,6 +352,7 @@ func (o *tableScanOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	}()
 
 	if err := ctx.Err(); err != nil {
+		_ = o.closeCursor()
 		return nil, err
 	}
 	if o.closed || o.eof || o.outChunk == nil {
@@ -417,7 +419,8 @@ func (o *tableScanOp) Next(ctx context.Context) (*eval.Chunk, error) {
 			_ = o.closeCursor()
 			break
 		}
-		rowBytes, err := o.cur.Value(ctx)
+		rowBytes, err := o.cur.ValueInto(ctx, o.rowScratch[:0])
+		o.rowScratch = retainRowScratch(o.rowScratch, rowBytes)
 		if err != nil {
 			addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
 			_ = o.closeCursor()

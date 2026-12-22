@@ -837,6 +837,11 @@ func (o *nestedLoopJoinOp) pumpNLJLeft(ctx context.Context, resEvalCtx *eval.Eva
 			for o.rBatchIdx < len(o.rightChunks) {
 				rCh := o.rightChunks[o.rBatchIdx]
 				for o.rRowIdx < rCh.Len {
+					if ctx != nil && o.rRowIdx&1023 == 0 {
+						if err := ctx.Err(); err != nil {
+							return err
+						}
+					}
 					rRow := o.rRowIdx
 					gIdx := o.rGlobalIdx
 					o.rRowIdx++

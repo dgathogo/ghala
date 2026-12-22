@@ -512,6 +512,7 @@ type hashJoinOp struct {
 	matchedBuild  []bool
 	tableReserved int64
 	built         bool
+	buildErr      error
 
 	// Streaming probe state.
 	probeChunk    *eval.Chunk
@@ -620,6 +621,7 @@ func (o *hashJoinOp) Open(ctx context.Context) error {
 	o.releaseStorage()
 	o.startRun()
 	o.built = false
+	o.buildErr = nil
 	o.leftClosed = false
 	o.rightClosed = false
 	o.probeEOF = false
@@ -665,7 +667,6 @@ func hashCompositeRowKeys(keyVecs []*eval.Vector, row int) (uint64, bool, error)
 }
 
 func (o *hashJoinOp) buildHashTable(ctx context.Context) error {
-	o.built = true
 	buildPRQL := o.tmpl.rightPRQL
 	if o.tmpl.buildLeft {
 		buildPRQL = o.tmpl.leftPRQL
@@ -680,6 +681,7 @@ func (o *hashJoinOp) buildHashTable(ctx context.Context) error {
 	_ = o.closeBuildOp()
 	if err != nil {
 		o.releaseStorage()
+		o.buildErr = err
 		return err
 	}
 	o.buildChunks = chunks
@@ -693,6 +695,7 @@ func (o *hashJoinOp) buildHashTable(ctx context.Context) error {
 			o.probeEOF = true
 			_ = o.closeProbeOp()
 		}
+		o.built = true
 		return nil
 	}
 
@@ -704,6 +707,7 @@ func (o *hashJoinOp) buildHashTable(ctx context.Context) error {
 	}
 	if err := o.mem.Reserve(tableBytes); err != nil {
 		o.releaseStorage()
+		o.buildErr = err
 		return err
 	}
 	o.tableReserved = tableBytes
@@ -722,9 +726,17 @@ func (o *hashJoinOp) buildHashTable(ctx context.Context) error {
 	for bi, ch := range o.buildChunks {
 		bKeys := o.buildKeyVecs[bi]
 		for r := range ch.Len {
+			if ctx != nil && r&1023 == 0 {
+				if err := ctx.Err(); err != nil {
+					o.releaseStorage()
+					o.buildErr = err
+					return err
+				}
+			}
 			h, hasNull, err := hashCompositeRowKeys(bKeys, r)
 			if err != nil {
 				o.releaseStorage()
+				o.buildErr = err
 				return err
 			}
 			idx := int32(len(o.entries))
@@ -742,6 +754,7 @@ func (o *hashJoinOp) buildHashTable(ctx context.Context) error {
 			o.entries = append(o.entries, entry)
 		}
 	}
+	o.built = true
 	return nil
 }
 
@@ -872,6 +885,9 @@ func (o *hashJoinOp) Next(ctx context.Context) (*eval.Chunk, error) {
 	if o.closed {
 		return nil, nil
 	}
+	if o.buildErr != nil {
+		return nil, o.buildErr
+	}
 	if !o.built {
 		if err := o.buildHashTable(ctx); err != nil {
 			return nil, err
@@ -970,7 +986,15 @@ func (o *hashJoinOp) pumpProbeBatch(ctx context.Context, probeEvalCtx, resEvalCt
 				}
 			}
 			probePhys := o.probeChunk.RowIndex(o.probePos)
+			var collIter int
 			for o.curEntry >= 0 {
+				if ctx != nil && collIter&1023 == 0 {
+					if err := ctx.Err(); err != nil {
+						addChunkAllocDelta(o.outChunk, prevBytes, &o.stats)
+						return err
+					}
+				}
+				collIter++
 				eIdx := o.curEntry
 				next := o.entries[eIdx].next
 				matched, err := o.checkBuildEntryMatch(eIdx, resEvalCtx)
@@ -1056,6 +1080,7 @@ func (o *hashJoinOp) Rebind(params eval.Params) error {
 	o.releaseStorage()
 	o.params = slices.Clone(params)
 	o.built = false
+	o.buildErr = nil
 	o.leftClosed = false
 	o.rightClosed = false
 	o.probeEOF = false
