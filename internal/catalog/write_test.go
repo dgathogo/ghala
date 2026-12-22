@@ -106,7 +106,7 @@ func TestWriteCatalog_LazySysSchemaInitAndZeroWriteNoOp(t *testing.T) {
 	if tbl.RootPageID == 0 || tx2.Superblock().SchemaRootPageID == 0 || tx2.Superblock().SchemaEpoch != 1 {
 		t.Fatalf("post-DDL superblock = %+v, tbl.RootPageID=%d", tx2.Superblock(), tbl.RootPageID)
 	}
-	// Before commit, mgr.Latest() MUST still be empty (epoch 0)!
+	// Before commit, mgr.Latest() MUST still be empty (epoch 0).
 	if mgr.Latest().Epoch() != 0 {
 		t.Fatalf("uncommitted DDL leaked to Manager.Latest(): epoch=%d", mgr.Latest().Epoch())
 	}
@@ -190,7 +190,7 @@ func TestWriteCatalog_EnumsAndComposites_CyclesAndDependencies(t *testing.T) {
 		t.Fatalf("DropType(Address) used by Profile err = %v, want ErrDependency", err)
 	}
 
-	// Create table referencing Profile + UnusedEnum in check + UnusedEnum in index expr + UnusedEnum in view.
+	// Create table referencing Profile and UnusedEnum in check, plus TagEnum in index expr and view.
 	tblStmt := mustCompileStmt[*ir.CreateTableStmt](
 		t,
 		`create table people { id = int primary_key, prof = Profile, code = text check (UnusedEnum.a == UnusedEnum.a) }`,
@@ -600,7 +600,7 @@ func TestWriteCatalog_AlterTable_AddDropRenameColumnAndTable(t *testing.T) {
 		t.Fatalf("DropColumn text-idx target err = %v, want ErrDependency", err)
 	}
 
-	// Drop temp_tag -> succeeds and returns its single-column unique index!
+	// Drop temp_tag -> succeeds and returns its single-column unique index.
 	droppedCol, droppedIdxs, err := w.DropColumn(ctx, "emp", "temp_tag")
 	if err != nil {
 		t.Fatalf("DropColumn temp_tag: %v", err)
@@ -610,7 +610,7 @@ func TestWriteCatalog_AlterTable_AddDropRenameColumnAndTable(t *testing.T) {
 		t.Fatalf("DropColumn temp_tag = (%+v, %+v)", droppedCol, droppedIdxs)
 	}
 
-	// Next AddColumn MUST assign monotonic ColumnID 8 (never reuse 7)!
+	// Next AddColumn MUST assign monotonic ColumnID 8 (never reuse 7).
 	empAfterReAdd, err := w.AddColumn(ctx, "emp", &ir.ColumnDef{
 		Name: "extra", Type: ir.TypeInt, NotNull: true,
 	}, record.IntValue(42))
@@ -621,7 +621,7 @@ func TestWriteCatalog_AlterTable_AddDropRenameColumnAndTable(t *testing.T) {
 		t.Fatalf("monotonic ColumnID after drop = %+v, want 8", c)
 	}
 
-	// RenameColumn on "email" -> "work_email": rewrites CheckText + expr index!
+	// RenameColumn on "email" -> "work_email": rewrites CheckText + expr index.
 	if _, err := w.RenameColumn(ctx, "emp", "email", "work_email"); err != nil {
 		t.Fatalf("RenameColumn email->work_email: %v", err)
 	}
@@ -635,12 +635,12 @@ func TestWriteCatalog_AlterTable_AddDropRenameColumnAndTable(t *testing.T) {
 		t.Fatalf("RenameColumn expr index ExprText = %q", exprIdx.Keys[0].ExprText)
 	}
 
-	// RenameColumn on "score" -> "points" must fail because view v_emp_scores references "score"!
+	// RenameColumn on "score" -> "points" must fail because view v_emp_scores references "score".
 	if _, err := w.RenameColumn(ctx, "emp", "score", "points"); !errors.Is(err, ErrDependency) {
 		t.Fatalf("RenameColumn breaking view err = %v, want ErrDependency", err)
 	}
 
-	// RenameColumn on FK target dept.code -> dept_key updates emp's FK!
+	// RenameColumn on FK target dept.code -> dept_key updates emp's FK.
 	if _, err := w.RenameColumn(ctx, "dept", "code", "dept_key"); err != nil {
 		t.Fatalf("RenameColumn dept.code->dept_key: %v", err)
 	}
@@ -649,7 +649,7 @@ func TestWriteCatalog_AlterTable_AddDropRenameColumnAndTable(t *testing.T) {
 		t.Fatalf("incoming FK not updated: %+v", empAfterFKTargetRename.ForeignKeys[0])
 	}
 
-	// RenameTable dept -> departments updates emp's FK!
+	// RenameTable dept -> departments updates emp's FK.
 	if _, err := w.RenameTable(ctx, "dept", "departments"); err != nil {
 		t.Fatalf("RenameTable dept->departments: %v", err)
 	}
@@ -658,7 +658,7 @@ func TestWriteCatalog_AlterTable_AddDropRenameColumnAndTable(t *testing.T) {
 		t.Fatalf("incoming FK ReferencedTable not updated: %+v", empAfterTblRename.ForeignKeys[0])
 	}
 
-	// RenameTable emp -> staff must fail because view v_emp_scores depends on emp!
+	// RenameTable emp -> staff must fail because view v_emp_scores depends on emp.
 	if _, err := w.RenameTable(ctx, "emp", "staff"); !errors.Is(err, ErrDependency) {
 		t.Fatalf("RenameTable with view dependency err = %v, want ErrDependency", err)
 	}
@@ -667,7 +667,7 @@ func TestWriteCatalog_AlterTable_AddDropRenameColumnAndTable(t *testing.T) {
 		t.Fatalf("Commit: %v", err)
 	}
 
-	// Reload in a ReadTx and verify InitialDefault short-row decoding & renamed FKs/checks/expr indexes!
+	// Reload in a ReadTx and verify InitialDefault short-row decoding & renamed FKs/checks/expr indexes.
 	if err := p.View(ctx, func(rtx *pager.ReadTx) error {
 		reloaded, err := LoadCatalogFromReader(ctx, rtx)
 		if err != nil {
@@ -739,7 +739,7 @@ func TestWriteCatalog_DropTableDropIndexAndViews(t *testing.T) {
 		t.Fatalf("CreateTable child: %v", err)
 	}
 
-	// Reject dropping PK-backing index on parent and unique index backing child's FK!
+	// Reject dropping PK-backing index on parent and unique index backing child's FK.
 	if _, _, err := w.DropIndex(ctx, "pk_parent", false); !errors.Is(err, ErrDependency) {
 		t.Fatalf("DropIndex PK-backing err = %v, want ErrDependency", err)
 	}
@@ -880,7 +880,7 @@ func TestWriteCatalog_DropTableDropIndexAndViews(t *testing.T) {
 	}); !errors.Is(err, ErrAlreadyExists) {
 		t.Fatalf("duplicate CreateView err = %v, want ErrAlreadyExists", err)
 	}
-	// Cyclic via OrReplace (v1 -> v2 -> v1)!
+	// Cyclic via OrReplace (v1 -> v2 -> v1).
 	if _, err := w.CreateView(ctx, &ir.CreateViewStmt{
 		Name:           "v1",
 		CanonicalQuery: "from v2 | select { id }",
@@ -888,7 +888,7 @@ func TestWriteCatalog_DropTableDropIndexAndViews(t *testing.T) {
 	}); !errors.Is(err, ErrInvalidSchema) {
 		t.Fatalf("cyclic OrReplace CreateView err = %v, want ErrInvalidSchema", err)
 	}
-	// Direct self-cycle via OrReplace (v1 -> v1)!
+	// Direct self-cycle via OrReplace (v1 -> v1).
 	if _, err := w.CreateView(ctx, &ir.CreateViewStmt{
 		Name:           "v1",
 		CanonicalQuery: "from v1 | select { id }",
@@ -997,7 +997,7 @@ func TestWriteCatalog_SequencesOverflowAndNoEpochBump(t *testing.T) {
 		t.Fatalf("sequence-only WriteTx replaced Manager.Latest() pointer!")
 	}
 
-	// Next WriteTx must observe watermark 11 and guard MaxInt64 overflow!
+	// Next WriteTx must observe watermark 11 and guard MaxInt64 overflow.
 	tx3, err := p.BeginWrite(ctx)
 	if err != nil {
 		t.Fatalf("BeginWrite 3: %v", err)
@@ -1048,7 +1048,7 @@ func TestWriteCatalog_SavepointRewindAndUncommittedRollback(t *testing.T) {
 		t.Fatalf("rolled-back DDL mutated Manager.Latest(): %+v", mgr.Latest())
 	}
 
-	// 2. Mid-tx Savepoint before any DDL -> DDL -> RollbackTo -> Commit (no DDL survives!).
+	// 2. Mid-tx Savepoint before any DDL -> DDL -> RollbackTo -> Commit (no DDL survives).
 	txRewindEmpty, err := p.BeginWrite(ctx)
 	if err != nil {
 		t.Fatalf("BeginWrite rewindEmpty: %v", err)
@@ -1087,7 +1087,7 @@ func TestWriteCatalog_SavepointRewindAndUncommittedRollback(t *testing.T) {
 			mgr.Latest().Epoch(), len(mgr.Latest().Tables()))
 	}
 
-	// 3. Nested duplicate savepoints + ReleaseSavepoint + mid-tx RollbackTo + Commit!
+	// 3. Nested duplicate savepoints + ReleaseSavepoint + mid-tx RollbackTo + Commit.
 	tx, err := p.BeginWrite(ctx)
 	if err != nil {
 		t.Fatalf("BeginWrite nested: %v", err)
@@ -1196,7 +1196,7 @@ func TestWriteCatalog_GroupCommitSequentialBeginWriteAndMVCC_Race(t *testing.T) 
 	p, mgr := setupEmptyCatalogManager(t, "group_mvcc.db")
 
 	// Simulate Pager.Update group commit batching multiple BeginWrite calls onto ONE WriteTx,
-	// including a failing writer whose internal savepoint is rolled back by Pager.Update!
+	// including a failing writer whose internal savepoint is rolled back by Pager.Update.
 	var wg sync.WaitGroup
 	errCh := make(chan error, 16)
 
@@ -1230,7 +1230,7 @@ func TestWriteCatalog_GroupCommitSequentialBeginWriteAndMVCC_Race(t *testing.T) 
 			return err
 		})
 	})
-	// Writer 3: creates table c then returns error so Pager.Update rolls back its internal savepoint!
+	// Writer 3: creates table c_aborted then returns error so Pager.Update rolls back its internal savepoint.
 	sentinelAbort := errors.New("intentional batch failure")
 	wg.Go(func() {
 		err := p.Update(ctx, func(rw pager.PageReadWriter) error {
@@ -2003,8 +2003,8 @@ func TestSchemaBuilderParityAndCatalogEdgeChecks(t *testing.T) {
 		}
 	}
 
-	// 2. Builder.Build FK validation runs AFTER buildIndexes (allowing FKs referencing standalone UNIQUE indexes)
-	// and rejects type mismatch / non-unique targets / invalid ON DELETE.
+	// 2. Builder.Build FK validation runs after buildIndexes (allowing FKs referencing standalone UNIQUE indexes)
+	// and rejects type mismatches.
 	{
 		bOK := NewBuilder(1, 0)
 		_ = bOK.AddTable(TableDef{
@@ -2068,7 +2068,7 @@ func TestSchemaBuilderParityAndCatalogEdgeChecks(t *testing.T) {
 		}
 	}
 
-	// 3. Builder.Build index checks enforce duplicate Include and non-orderable/volatile expression keys.
+	// 3. Builder.Build index checks reject duplicate Include columns and non-orderable expression keys.
 	{
 		bDupInc := NewBuilder(1, 0)
 		_ = bDupInc.AddTable(TableDef{

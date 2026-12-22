@@ -397,9 +397,9 @@ func TestTieredCompactionNoTombstoneResurrection(t *testing.T) {
 	}
 
 	// Now Tier 1 has keys {1,2,11,12,21,22,31,32}.
-	// Add 4 Tier-0 segments: tombstone key 1 (from Tier 1!), insert 100..103.
-	// Note: dead ratio here is 1/(8+4+1) < 30%, so ONLY Tier 0 (4 segments) compacts into Tier 1!
-	// Key 1's tombstone MUST NOT be dropped during Tier-0 compaction, or Tier 1's key 1 would resurrect!
+	// Add 4 Tier-0 segments: tombstone key 1 (from Tier 1) and insert 100..103.
+	// Dead ratio is 1/(8+4+1) < 30%, so only the 4 Tier-0 segments compact into Tier 1.
+	// Key 1's tombstone must be retained during Tier-0 compaction so Tier 1's key 1 does not resurrect.
 	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 		return FlushSegment(ctx, rw, manifestID, []Document{
 			{RowKey: 100, Fields: []string{"hundred", "text"}},
@@ -443,7 +443,7 @@ func TestTieredCompactionNoTombstoneResurrection(t *testing.T) {
 		t.Fatalf("after compactAllTest: %+v", st)
 	}
 
-	// Delete all 11 docs -> dead ratio >= 30% triggers MaybeCompact to reclaim everything to 0 segments!
+	// Delete all 11 docs -> dead ratio >= 30% triggers MaybeCompact to reclaim all segments.
 	allKeys := []int64{2, 11, 12, 21, 22, 31, 32, 100, 101, 102, 103}
 	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 		return FlushSegment(ctx, rw, manifestID, nil, allKeys)
@@ -906,7 +906,7 @@ func TestMultiPageManifestGrowthAndShrink(t *testing.T) {
 
 func TestHostileRunningBlocksWraparoundAndBounds(t *testing.T) {
 	// 128 terms each with DocFreq = 0xFFFFFFFF (BlockCount = 33,554,432):
-	// 128 * 33,554,432 = 2^32 wraps uint32 runningBlocks back to 0!
+	// 128 * 33,554,432 = 2^32 wraps uint32 runningBlocks back to 0.
 	const termCount = 128
 	const docFreq = uint32(0xFFFFFFFF)
 	const blockCount = uint32((uint64(docFreq)-1)/BlockSize + 1) // 33,554,432
@@ -955,7 +955,7 @@ func TestHostileRunningBlocksWraparoundAndBounds(t *testing.T) {
 }
 
 func TestHostileBlockDirRelOffsetWraparound(t *testing.T) {
-	// Direct decodeBlockDirectory wraparound check: relOff = MaxUint64-1, pLen = 10.
+	// Direct decodeBlockDirectory wraparound check: relOff = MaxUint64-1, pLen = 3.
 	docMetas, termInputs, err := buildSegmentInputs(fts.TokenizerWords, 1, []Document{
 		{RowKey: 1, Fields: []string{"hello"}},
 	})

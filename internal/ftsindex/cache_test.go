@@ -407,7 +407,7 @@ func TestSegmentCache_DropInvalidateEpochEvictionAndCorruption(t *testing.T) {
 	badBlock = binary.AppendUvarint(badBlock, 0) // fieldIdx = 0
 	badBlock = binary.AppendUvarint(badBlock, 2) // tf = 2
 	badBlock = binary.AppendUvarint(badBlock, 5) // pos[0] = 5
-	badBlock = binary.AppendUvarint(badBlock, 0) // delta = 0 (invalid non-increasing!)
+	badBlock = binary.AppendUvarint(badBlock, 0) // delta = 0 (invalid non-increasing)
 	var scratch postingDecodeScratch
 	if _, err := decodePostingBlockInto(badBlock, 1, fts.TokenizerWords, 1, false, &scratch); !errors.Is(
 		err,

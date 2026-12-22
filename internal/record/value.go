@@ -61,7 +61,7 @@ func FloatValue(v float64) Value {
 	return Value{typ: TypeFloat, i64: int64(bits)}
 }
 
-// TextValue wraps s as a TypeText Value (UTF-8 is validated on schema/encode/key paths).
+// TextValue wraps v as a TypeText Value (UTF-8 is validated on schema/encode/key paths).
 func TextValue(v string) Value {
 	return Value{typ: TypeText, str: v}
 }

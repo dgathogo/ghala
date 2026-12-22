@@ -16,7 +16,6 @@ func TestParse_FloorDivDateTimeTimestampAndUUID(t *testing.T) {
 		t.Fatalf("FloorDivInt64(-86401, 86400) = %d, want -2", got)
 	}
 
-	// ParseDate
 	dLeap, err := ParseDate("2024-02-29")
 	if err != nil || dLeap.Type() != TypeDate || dLeap.DateDays() != 19782 {
 		t.Fatalf("ParseDate leap = (%+v, %v), want 19782", dLeap, err)
@@ -33,7 +32,6 @@ func TestParse_FloorDivDateTimeTimestampAndUUID(t *testing.T) {
 		t.Fatalf("ParseDate invalid = %v, want ErrInvalidArgument", err)
 	}
 
-	// ParseTime
 	tm, err := ParseTime("13:14:15.123456789")
 	if err != nil || tm.Type() != TypeTime {
 		t.Fatalf("ParseTime subsecond = (%+v, %v)", tm, err)
@@ -49,7 +47,6 @@ func TestParse_FloorDivDateTimeTimestampAndUUID(t *testing.T) {
 		t.Fatalf("ParseTime invalid = %v, want ErrInvalidArgument", err)
 	}
 
-	// ParseTimestampLiteral
 	for _, validTS := range []string{
 		"2026-06-01T12:30:45.5Z",
 		"2026-06-01T12:30:45+02:00",

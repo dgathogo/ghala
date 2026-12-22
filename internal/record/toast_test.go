@@ -262,7 +262,7 @@ func TestTOASTPreAllocationAndParameterGuards(t *testing.T) {
 	}
 	_ = tx.Rollback()
 
-	// Pre-allocation guard on tiny DB: 300 MiB pointer must fail BEFORE allocating!
+	// Pre-allocation guard: a 300 MiB pointer must fail before allocating.
 	tinyReader := &mockPageReader{
 		usableSize: 8192,
 		totalPages: 100000,
@@ -424,7 +424,7 @@ func TestTOASTHostileChainCorruptionAndCleanup(t *testing.T) {
 	}
 	_ = rtx.Close()
 
-	// Check head truncation, bad CRC pointer, and write-time mid-chain failure cleanup.
+	// Check head truncation.
 	truncPtr := ptrA
 	truncPtr.FirstPageID = pagesA[1]
 	truncPtr.ChunkCount = 2
@@ -440,7 +440,7 @@ func TestTOASTHostileChainCorruptionAndCleanup(t *testing.T) {
 	}
 	_ = rtx.Close()
 
-	// Helper to run isolated corruption mutations inside a WriteTx using Savepoint/RollbackTo.
+	// Helper to run isolated corruption mutations inside a rolled-back WriteTx.
 	mutateAndExpectCorrupt := func(name string, ptr ToastPointer, mutate func(tx *pager.WriteTx)) {
 		t.Helper()
 		t.Run(name, func(t *testing.T) {
@@ -456,7 +456,7 @@ func TestTOASTHostileChainCorruptionAndCleanup(t *testing.T) {
 			if _, err := VerifyToast(ctx, wtx, ptr, 0); !errors.Is(err, ErrCorruptToast) {
 				t.Fatalf("VerifyToast = %v, want ErrCorruptToast", err)
 			}
-			// FreeToast verification pass must reject without freeing pages!
+			// FreeToast verification pass must reject without freeing pages.
 			beforeFree := p.Stats().FreePagesPending + p.Stats().FreePagesAvailable
 			if err := FreeToast(ctx, wtx, ptr); !errors.Is(err, ErrCorruptToast) {
 				t.Fatalf("FreeToast = %v, want ErrCorruptToast", err)

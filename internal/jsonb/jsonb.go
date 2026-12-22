@@ -46,8 +46,7 @@ const (
 	TypeInt64 Type = 0x07
 
 	// MaxVarLength is the maximum encoded byte size of a single JSONB string or
-	// container (16 MiB), lifting the legacy 64 KiB uint16 limit while bounding
-	// hostile allocations.
+	// container (16 MiB). It caps allocations on untrusted input.
 	MaxVarLength = 16 << 20
 
 	// MaxDepth bounds JSONB container nesting across validators, renderers,
@@ -405,7 +404,6 @@ func Get(bin []byte, targetKey string) ([]byte, error) {
 		return nil, err
 	}
 
-	// Binary search across the sorted key directory.
 	lo, hi := 0, numPairs
 	for lo < hi {
 		mid := int(uint(lo+hi) >> 1)
@@ -791,7 +789,6 @@ func estimateJSONSize(bin []byte) int {
 	return len(bin) + 16
 }
 
-// appendJSONB recursively appends formatted JSON into dst.
 func appendJSONB(dst, bin []byte, depth int) ([]byte, error) {
 	if depth > MaxDepth {
 		return nil, ErrInvalidJSONB

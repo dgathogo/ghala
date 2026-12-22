@@ -181,7 +181,6 @@ func TestJSONB_ObjectRandomAccess(t *testing.T) {
 		t.Fatalf("Encode failed: %v", err)
 	}
 
-	// Lookup "title"
 	titleVal, err := Get(bin, "title")
 	if err != nil {
 		t.Fatalf("Get(title) failed: %v", err)
@@ -191,7 +190,6 @@ func TestJSONB_ObjectRandomAccess(t *testing.T) {
 		t.Errorf("titleVal = %q, expected %q", string(out), `"Ghala"`)
 	}
 
-	// Lookup "version"
 	verVal, err := Get(bin, "version")
 	if err != nil {
 		t.Fatalf("Get(version) failed: %v", err)
@@ -201,7 +199,6 @@ func TestJSONB_ObjectRandomAccess(t *testing.T) {
 		t.Errorf("verVal = %q, expected %q", string(out), "1")
 	}
 
-	// Lookup nested "meta"
 	metaVal, err := Get(bin, "meta")
 	if err != nil {
 		t.Fatalf("Get(meta) failed: %v", err)
@@ -215,13 +212,11 @@ func TestJSONB_ObjectRandomAccess(t *testing.T) {
 		t.Errorf("engineVal = %q, expected %q", string(out), `"lsm"`)
 	}
 
-	// Non-existent key
 	_, err = Get(bin, "nonexistent")
 	if !errors.Is(err, ErrKeyNotFound) {
 		t.Errorf("expected ErrKeyNotFound, got %v", err)
 	}
 
-	// Calling Get on non-object
 	_, err = Get(titleVal, "field")
 	if !errors.Is(err, ErrNotAnObject) {
 		t.Errorf("expected ErrNotAnObject, got %v", err)
@@ -235,7 +230,6 @@ func TestJSONB_ArrayRandomAccess(t *testing.T) {
 		t.Fatalf("Encode failed: %v", err)
 	}
 
-	// Index 0
 	val0, err := GetIndex(bin, 0)
 	if err != nil {
 		t.Fatalf("GetIndex(0) failed: %v", err)
@@ -245,7 +239,6 @@ func TestJSONB_ArrayRandomAccess(t *testing.T) {
 		t.Errorf("val0 = %q, expected %q", string(out), `"alpha"`)
 	}
 
-	// Index 2
 	val2, err := GetIndex(bin, 2)
 	if err != nil {
 		t.Fatalf("GetIndex(2) failed: %v", err)
@@ -255,7 +248,6 @@ func TestJSONB_ArrayRandomAccess(t *testing.T) {
 		t.Errorf("val2 = %q, expected %q", string(out), `"gamma"`)
 	}
 
-	// Index 3
 	val3, err := GetIndex(bin, 3)
 	if err != nil {
 		t.Fatalf("GetIndex(3) failed: %v", err)
@@ -265,7 +257,6 @@ func TestJSONB_ArrayRandomAccess(t *testing.T) {
 		t.Errorf("val3 = %q, expected %q", string(out), "42")
 	}
 
-	// Out of bounds
 	_, err = GetIndex(bin, -1)
 	if !errors.Is(err, ErrIndexOutOfBounds) {
 		t.Errorf("expected ErrIndexOutOfBounds for -1, got %v", err)
@@ -275,7 +266,6 @@ func TestJSONB_ArrayRandomAccess(t *testing.T) {
 		t.Errorf("expected ErrIndexOutOfBounds for 4, got %v", err)
 	}
 
-	// Calling GetIndex on non-array
 	_, err = GetIndex(val0, 0)
 	if !errors.Is(err, ErrNotAnArray) {
 		t.Errorf("expected ErrNotAnArray, got %v", err)
@@ -307,7 +297,7 @@ func TestJSONB_RenderEscapingAndSelfReference(t *testing.T) {
 		t.Errorf("rendered output contains invalid JSON \\x escape: %q", rendered)
 	}
 
-	// Rendered output must be re-encodable (the exact fuzz finding).
+	// Rendered output must re-encode cleanly.
 	if _, err := Encode(rendered); err != nil {
 		t.Fatalf("re-encode of rendered JSON failed: %v (rendered: %q)", err, rendered)
 	}

@@ -8,10 +8,6 @@ import (
 	"ghala.dev/internal/prql/ir"
 )
 
-// -----------------------------------------------------------------------------
-// Validation, Purity & Dependency Helpers
-// -----------------------------------------------------------------------------
-
 type catalogCopyOpts struct {
 	skipEnum     string
 	skipType     string

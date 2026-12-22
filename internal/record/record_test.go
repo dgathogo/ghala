@@ -1231,8 +1231,8 @@ func TestRegressionJSONBOverlappingDAGLinearTime(t *testing.T) {
 		child[off] = byte(jsonb.TypeNull)
 	}
 
-	// Parent array with 40,000 entries all pointing to the same valid 72 KiB child.
-	// Without pre-recursion disjoint-span checks, validation performs 40,000 * 8,000 = 320M visits!
+	// Parent array with 20,000 entries all pointing to the same valid 72 KiB child.
+	// Without pre-recursion disjoint-span checks, validation would perform 20,000 * 8,000 = 160M visits.
 	const fanout = 20000
 	parentPayloadStart := 9 + fanout*8
 	parent := make([]byte, parentPayloadStart+len(child))
@@ -1256,7 +1256,7 @@ func TestRegressionJSONBOverlappingDAGLinearTime(t *testing.T) {
 		t.Fatalf("JSONBValue(DAG) took %v (> 2s), overlapping spans were not rejected before recursion", elapsed)
 	}
 
-	// Also test overlapping object DAG: 20,000 sorted keys pointing to the same 72 KiB child.
+	// Also test overlapping object DAG: 10,000 sorted keys pointing to the same 72 KiB child.
 	const objFanout = 10000
 	objPayloadStart := 9 + objFanout*16
 	keyBytesTotal := objFanout * 4 // 4-byte unique big-endian ASCII-hex keys

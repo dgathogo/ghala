@@ -189,7 +189,7 @@ func TestSearchASTColumnScopingPhrasesPrefixAndTies(t *testing.T) {
 			{
 				RowKey: 1,
 				Fields: []string{"block", "max wand"},
-			}, // "block max" spans across fields, NOT inside one field!
+			}, // "block max" spans across fields, NOT inside one field.
 			{RowKey: 2, Fields: []string{"alpha beta", "to be or not to be"}},
 			{RowKey: 3, Fields: []string{"shadowed title", "block max deprecated"}},
 			{RowKey: 4, Fields: []string{"equal score", "common token"}},
@@ -198,7 +198,7 @@ func TestSearchASTColumnScopingPhrasesPrefixAndTies(t *testing.T) {
 		}, nil); err != nil {
 			return err
 		}
-		// Segment 2: update RowKey 3 (removes "deprecated") and tombstone RowKey 1? No, keep RowKey 1 to test cross-field non-phrase.
+		// Segment 2: update RowKey 3 (removing "deprecated"); keep RowKey 1 to test cross-field non-phrase.
 		return FlushSegment(ctx, rw, manifestID, []Document{
 			{RowKey: 3, Fields: []string{"updated title", "block max clean"}},
 		}, []int64{3})
@@ -296,7 +296,7 @@ func TestSearchBMWSkippingProof(t *testing.T) {
 
 	// Build 700 docs across 2 segments (> 5 blocks of 128 postings for "alpha" and "beta").
 	// Docs 1..3 have very high TF in title + short length -> high score in block 0.
-	// Docs 4..700 have TF=1 in long body -> low BlockMaxScore in blocks 1..5 so BMW MUST skip blocks!
+	// Docs 4..700 have TF=1 in long body -> low BlockMaxScore in blocks 1..5 so BMW MUST skip blocks.
 	longPad := strings.Repeat("filler ", 40)
 	seg1 := make([]Document, 400)
 	for i := range seg1 {
@@ -398,13 +398,12 @@ func TestSearchBMWSkippingProof(t *testing.T) {
 			return fmt.Errorf("expected column-scoped block skips, got hits=%d stats=%+v", len(colHits), stCol)
 		}
 
-		// Late-block winner: doc 650 (in seg2 block 1) has high TF in title while blocks 1..3 of seg1 and block 0 of seg2 have low TF.
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	// Verify BMW skips intermediate low-scoring blocks WITHOUT pruning a high-scoring winner in a later block!
+	// Verify BMW skips intermediate low-scoring blocks WITHOUT pruning a high-scoring winner in a later block.
 	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 		return FlushSegment(ctx, rw, manifestID, []Document{
 			{
@@ -1215,7 +1214,7 @@ func TestRunOrBMWSkewedFloatSummationOrder(t *testing.T) {
 	// Clause 0 (AST idx=0, bigScore): matches doc 1 and doc 20.
 	// Clauses 1..4 (AST idx=1..4, smallScore): match doc 1 (1..3 only -> total 2^53+6), doc 10, and doc 20 (all 4 -> total 2^53+8).
 	// Clause 5 (AST idx=5): matches doc 10 in block 0 (ub=0.5), has empty-ub block [20..20] (ub=0), and block [21..21] (ub=bigScore+10)
-	// so at pivotDoc=10, active order is [c1..c5(rk=10), c0(rk=20)], forcing coalescePruneZone to evaluate doc 20 in non-AST order!
+	// so at pivotDoc=10, active order is [c1..c5(rk=10), c0(rk=20)], forcing coalescePruneZone to evaluate doc 20 in non-AST order.
 	c0 := newMockClauseCursor(
 		[]mockDocPosting{{1, bigScore}, {20, bigScore}},
 		[]mockBlock{{20, bigScore}},
@@ -1269,7 +1268,7 @@ func TestRunOrBMWSkewedFloatSummationOrder(t *testing.T) {
 
 	// Pivot selection float64 summation order: idx=0 has 2^53 at rk=1,20; idx=1..7 have 1.01 at rk=1,10,20;
 	// idx=8 has 1.01 at rk=10,20. In AST order doc 1 scores 2^53+14 and doc 20 scores 2^53+16,
-	// whereas summing idx=1..8 before idx=0 yields 2^53+8 < 2^53+14!
+	// whereas summing idx=1..8 before idx=0 yields 2^53+8 < 2^53+14.
 	const pSmall = 1.01
 	pClauses := make([]clauseCursor, 9)
 	pClauses[0] = newMockClauseCursor(
@@ -1332,8 +1331,7 @@ func TestSearchCorruptNonMonotonicBlockMaxRowKey(t *testing.T) {
 		t.Fatalf("Verify: %v", err)
 	}
 
-	// Corrupt block 1's MaxRowKey <= block 0's MaxRowKey ("mono" has 1 block-0 entry skipped by TopK=3?
-	// Use a 2-term OR where "rare" fills TopK=3 and "mono" block 1 is skipped without decodeBlock!).
+	// Corrupt block 1's MaxRowKey to equal block 0's MaxRowKey.
 	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 		if err := rw.Savepoint(ctx, "corrupt_block"); err != nil {
 			return err
@@ -1402,7 +1400,7 @@ func TestSearchCorruptNonMonotonicBlockMaxRowKey(t *testing.T) {
 		nil,
 		termInputs[0].Postings[:1],
 		fts.TokenizerWords,
-	) // RowKey=1 <= block 0 MaxRowKey=1!
+	) // RowKey=1 <= block 0 MaxRowKey=1.
 	stream := make([]byte, segmentHeaderSize+len(block0Bytes)+len(block1Bytes))
 	copy(stream[segmentHeaderSize:], block0Bytes)
 	copy(stream[segmentHeaderSize+len(block0Bytes):], block1Bytes)

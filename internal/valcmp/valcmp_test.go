@@ -786,7 +786,7 @@ func TestCompareJSONB_HostileDAGAndMalformed(t *testing.T) {
 		t.Fatalf("HashValue(aliased object) = %v, want ErrInvalidJSONB", err)
 	}
 
-	// Additional hostile cases: truncated buffer, unknown tag, NaN/Inf, depth > MaxJSONBDepth.
+	// Additional hostile cases: truncated buffer, unknown tag, string/array bounds, NaN/Inf.
 	badPayloads := [][]byte{
 		{0x03, 1, 2, 3},                // truncated number
 		{0x7f},                         // unknown tag

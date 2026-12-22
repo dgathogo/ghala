@@ -260,13 +260,13 @@ func TestJSONB_EncodeAndLargeContainerAllocs(t *testing.T) {
 			t.Fatal(e)
 		}
 	})
-	// Previously 1205 objects in an array triggered ~2400+ allocs & O(N^2) prefix copies.
-	// With pooled scratch + decoder reuse, only key strings inside kvPair remain bounded.
+	// Previously 1205 objects in an array triggered ~2400+ allocs and O(N^2) prefix copies.
+	// With pooled scratch and decoder reuse, allocations stay linear in token count.
 	if allocs > 1300 {
 		t.Fatalf("Encode large container allocs = %.1f, want <= 1300 (non-quadratic)", allocs)
 	}
 
-	// Number parity check (-0 -> float64, large int -> float64).
+	// Number parity check (-0 encodes as float64 TypeNumber).
 	negZero, err := Encode([]byte("-0"))
 	if err != nil || len(negZero) != 9 || Type(negZero[0]) != TypeNumber {
 		t.Fatalf("-0 encoded = (%x, %v), want TypeNumber", negZero, err)

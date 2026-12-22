@@ -269,11 +269,11 @@ func TestPersistAndDependencyOrderedReload(t *testing.T) {
 
 	// Build a rich schema in a WriteTx:
 	// - Enum Role (ID=7)
-	// - Nested composites: Geo -> Address -> Profile
+	// - Nested composites: Address -> Profile
 	// - Table "orgs" (ClusteredPK=true, int PK + autoincrement + sequence watermark)
 	// - Table "users" (ClusteredPK=true, non-contiguous ColumnIDs [1,3,4,5,6], InitialDefault StructValue, FK -> orgs(id), CHECK, Unique email, Enum role)
-	// - Table "items" (ClusteredPK=false, composite PK {tenant, code} + secondary PK-backing unique index!)
-	// - Secondary unique expression index + covering INCLUDE index + text indexes ("words" & "trigram")
+	// - Table "items" (ClusteredPK=false, composite PK {tenant, code} + secondary PK-backing unique index)
+	// - Secondary unique expression index + covering INCLUDE index + text index ("trigram")
 	// - Views (v_active_users -> users, v_summary -> v_active_users)
 	var (
 		orgsRoot       page.ID
@@ -888,8 +888,7 @@ func TestCorruptSysSchema_HostileDecoderAndBTreeRejection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 3. Corrupt SchemaRootPageID pointing out of bounds -> ErrCorruptCatalog.
-	// Also test orphan TableMeta without Table -> ErrCorruptCatalog.
+	// 3. Orphan TableMeta without Table -> ErrCorruptCatalog.
 	p2 := openMemPager(t, fsys, "orphan.db", false)
 	tx2, err := p2.BeginWrite(ctx)
 	if err != nil {
@@ -1221,8 +1220,7 @@ func TestSequenceMVCCIsolation_Race(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 
-	// Create two tables in sys_schema, then delete/omit KindSequence or write without pre-seeded seq rows
-	// by writing tables directly in sys_schema without KindSequence rows, testing intra-tx allocation.
+	// Seed two tables in sys_schema without KindSequence rows to test intra-tx allocation.
 	tx0, err := p.BeginWrite(ctx)
 	if err != nil {
 		t.Fatalf("BeginWrite 0: %v", err)
@@ -1313,7 +1311,7 @@ func TestSequenceMVCCIsolation_Race(t *testing.T) {
 		t.Fatalf("Commit 1: %v", err)
 	}
 
-	// Old ReadTx MUST still see SequenceVal == 0 (never leaked via m.Latest() or CatalogForReadTx!).
+	// Old ReadTx must still see SequenceVal == 0 (never leaked via mgr.Latest() or CatalogForReadTx).
 	if v, ok, err := ReadSequenceWatermark(ctx, oldReadTx, "seq_a"); err != nil || !ok || v != 0 {
 		t.Fatalf("oldReadTx ReadSequenceWatermark(seq_a) = (%d, %v, %v), want (0, true, nil)", v, ok, err)
 	}
@@ -1509,7 +1507,7 @@ func TestBuilder_IndexValidationAndCoercedDefaults(t *testing.T) {
 	}
 
 	// 5. Enum-coerced DefaultExprText, date-coerced DefaultExprText, enum-referencing expr index,
-	// nested composite path index, and synchronized tbl.Checks -> persist & reload!
+	// nested composite path index, and synchronized tbl.Checks -> persist and reload.
 	fsys := vfs.NewMemFS()
 	p := openMemPager(t, fsys, "coerce.db", false)
 	tx, err := p.BeginWrite(ctx)

@@ -128,7 +128,7 @@ func FuzzRoundTrip(f *testing.F) {
 			t.Fatalf("re-encode of rendered JSON failed: %v (rendered: %s)", err, rendered)
 		}
 
-		// Render again: canonical form must be identical, proving stability.
+		// A second render must produce identical canonical bytes.
 		rendered2, err := ToJSON(bin2)
 		if err != nil {
 			t.Fatalf("second render failed: %v", err)

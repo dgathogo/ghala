@@ -108,7 +108,7 @@ func TestUnboxedHashParityAllScalarTypes(t *testing.T) {
 		}
 	}
 
-	// Verify Int(42) and Float(42.0), Int(MinInt64) and Float(-0x1p63), +0.0 and -0.0 hash identically.
+	// Verify Int(42) and Float(42.0), and +0.0 and -0.0, hash identically.
 	for _, seed := range seeds {
 		if hashSingleUnboxed(seed, record.IntValue(42)) != hashSingleUnboxed(seed, record.FloatValue(42.0)) {
 			t.Fatalf("int/float 42 hash mismatch")

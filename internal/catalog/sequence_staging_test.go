@@ -526,18 +526,14 @@ func TestWriteCatalog_SequenceStagingEdgeCases(t *testing.T) {
 	if _, err := wPart.NextSequenceVal(ctx, "e2"); err != nil { // 1
 		t.Fatalf("NextSequenceVal e2: %v", err)
 	}
-	// Trigger FlushSequences on e1 only, or fail partway after 1 key is written?
-	// Simulate partial failure by corrupting wPart.seqs["e2"] into a canceled context mid-Flush:
-	// FlushSequences checks ctx once upfront, so verify flushing with valid ctx updates w.staged.
+	// Verify FlushSequences with a valid context updates wPart.staged.
 	if err := wPart.FlushSequences(ctx); err != nil {
 		t.Fatalf("FlushSequences wPart: %v", err)
 	}
 	if t1, ok := wPart.staged.Table("e1"); !ok || t1.SequenceVal != 6 {
 		t.Fatalf("wPart.staged e1.SequenceVal = %d, want 6", t1.SequenceVal)
 	}
-	// Simulate second key failure by verifying partial state update via defer:
-	// mark e1 dirty (val=7) and e3 dirty (val=9) with an invalid canceled write in e3 via wrapper?
-	// Instead use a failing rw wrapper on the 2nd Put call to exercise partial FlushSequences!
+	// Use a failing rw wrapper on the 2nd WritePage call to exercise partial FlushSequences recovery.
 	failRW := &failAfterNPutsRW{PageReadWriter: txPart, failOnPut: 2}
 	wPart.rw = failRW
 	if _, err := wPart.NextSequenceVal(ctx, "e1"); err != nil { // 7
@@ -549,7 +545,7 @@ func TestWriteCatalog_SequenceStagingEdgeCases(t *testing.T) {
 	if err := wPart.FlushSequences(ctx); !errors.Is(err, errInjectedPut) {
 		t.Fatalf("partial FlushSequences err = %v, want errInjectedPut", err)
 	}
-	// e1 was flushed before e2 failed, so wPart.staged MUST already reflect e1.SequenceVal == 7!
+	// e1 was flushed before e2 failed, so wPart.staged must already reflect e1.SequenceVal == 7.
 	if t1, ok := wPart.staged.Table("e1"); !ok || t1.SequenceVal != 7 {
 		t.Fatalf("after partial FlushSequences failure w.staged e1.SequenceVal = %d, want 7", t1.SequenceVal)
 	}
