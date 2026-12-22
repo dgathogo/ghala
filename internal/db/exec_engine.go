@@ -284,7 +284,7 @@ func (e *Engine) execLoweredInWriteTx(
 				if cdml, cerr := stmt.CompileDML(curCat, s); cerr == nil {
 					e.planCache.putDML(curCat.Epoch(), query, cdml, spec)
 					return e.executeCompiledDMLInTx(
-						ctx, cdml, spec, pa, rw, wcat, needRows, materialize, skipStmtSavepoint,
+						ctx, cdml, spec, pa, nil, rw, wcat, needRows, materialize, skipStmtSavepoint,
 					)
 				}
 			}
@@ -324,6 +324,7 @@ func (e *Engine) executeCompiledDMLInTx(
 	cd *stmt.CompiledDML,
 	spec stmtParamSpec,
 	pa parsedArgs,
+	wtx *WriteTx,
 	rw pager.PageReadWriter,
 	wcat *catalog.WriteCatalog,
 	needRows bool,
@@ -334,8 +335,20 @@ func (e *Engine) executeCompiledDMLInTx(
 	if err != nil {
 		return nil, ExecResult{}, err
 	}
-	sctx := e.newStmtContext(rw, wcat, params)
-	sctx.SkipStmtSavepoint = skipStmtSavepoint
+	var sctx *stmt.StmtContext
+	reused := false
+	if wtx != nil && (!needRows || len(returningAssignments(cd.Stmt())) == 0) {
+		sctx = wtx.stmtContextForExec(params, skipStmtSavepoint)
+		reused = sctx == &wtx.stmtCtx
+	} else {
+		sctx = e.newStmtContext(rw, wcat, params)
+		sctx.SkipStmtSavepoint = skipStmtSavepoint
+	}
+	if reused {
+		defer func() {
+			sctx.Params = nil
+		}()
+	}
 	op, res, err := stmt.ExecuteCompiledDML(ctx, sctx, cd)
 	if err != nil {
 		return nil, ExecResult{}, NormalizeError(err)

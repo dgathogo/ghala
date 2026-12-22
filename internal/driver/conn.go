@@ -174,7 +174,8 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 	if err := c.checkOpen(); err != nil {
 		return nil, err
 	}
-	goArgs, err := convertNamedValues(args)
+	var argBuf [8]any
+	goArgs, err := convertNamedValuesInto(args, &argBuf)
 	if err != nil {
 		return nil, mapDriverErr(err)
 	}
@@ -198,7 +199,8 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 	if err := c.checkOpen(); err != nil {
 		return nil, err
 	}
-	goArgs, err := convertNamedValues(args)
+	var argBuf [8]any
+	goArgs, err := convertNamedValuesInto(args, &argBuf)
 	if err != nil {
 		return nil, mapDriverErr(err)
 	}
@@ -219,6 +221,11 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 }
 
 func convertNamedValues(args []driver.NamedValue) ([]any, error) {
+	var buf [8]any
+	return convertNamedValuesInto(args, &buf)
+}
+
+func convertNamedValuesInto(args []driver.NamedValue, buf *[8]any) ([]any, error) {
 	if len(args) == 0 {
 		return nil, nil
 	}
@@ -232,8 +239,9 @@ func convertNamedValues(args []driver.NamedValue) ([]any, error) {
 	}
 	hasNamed := false
 	hasPos := false
+	sequential := true
 	maxOrd := 0
-	for _, nv := range args {
+	for i, nv := range args {
 		if nv.Name != "" {
 			hasNamed = true
 		} else {
@@ -248,6 +256,9 @@ func convertNamedValues(args []driver.NamedValue) ([]any, error) {
 					nv.Ordinal,
 					db.MaxParamIndex,
 				)
+			}
+			if nv.Ordinal > 0 && nv.Ordinal != i+1 {
+				sequential = false
 			}
 			if nv.Ordinal > maxOrd {
 				maxOrd = nv.Ordinal
@@ -273,8 +284,25 @@ func convertNamedValues(args []driver.NamedValue) ([]any, error) {
 		)
 	}
 	n := len(args)
-	out := make([]any, n)
-	seen := make([]bool, n)
+	var out []any
+	if n <= len(buf) {
+		out = buf[:n]
+	} else {
+		out = make([]any, n)
+	}
+	if sequential {
+		for i, nv := range args {
+			out[i] = nv.Value
+		}
+		return out, nil
+	}
+	var seenBuf [8]bool
+	var seen []bool
+	if n <= len(seenBuf) {
+		seen = seenBuf[:n]
+	} else {
+		seen = make([]bool, n)
+	}
 	for i, nv := range args {
 		idx := i
 		if nv.Ordinal > 0 {
@@ -400,7 +428,8 @@ func (s *stmt) ExecContext(ctx context.Context, args []driver.NamedValue) (drive
 	if s.ps == nil {
 		return nil, mapDriverErr(db.ErrClosed)
 	}
-	goArgs, err := convertNamedValues(args)
+	var argBuf [8]any
+	goArgs, err := convertNamedValuesInto(args, &argBuf)
 	if err != nil {
 		return nil, mapDriverErr(err)
 	}
@@ -434,7 +463,8 @@ func (s *stmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driv
 	if s.ps == nil {
 		return nil, mapDriverErr(db.ErrClosed)
 	}
-	goArgs, err := convertNamedValues(args)
+	var argBuf [8]any
+	goArgs, err := convertNamedValuesInto(args, &argBuf)
 	if err != nil {
 		return nil, mapDriverErr(err)
 	}

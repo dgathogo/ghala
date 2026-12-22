@@ -14,6 +14,7 @@ import (
 	"ghala.dev/internal/plan"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/record"
 	"ghala.dev/internal/stmt"
 )
 
@@ -403,7 +404,8 @@ func (ps *PreparedStmt) execAutocommit(
 		_, qt = ps.eng.beginQueryTrace(ctx, ps.query, stmtKind, wantRows, false, false)
 		return nil, ExecResult{}, err
 	}
-	pa, err := parseArgs(args)
+	var posBuf [8]record.Value
+	pa, err := parseArgsInto(args, &posBuf)
 	if err != nil {
 		_, qt = ps.eng.beginQueryTrace(ctx, ps.query, stmtKind, wantRows, false, false)
 		return nil, ExecResult{}, err
@@ -481,7 +483,7 @@ func (ps *PreparedStmt) execAutocommit(
 		}
 		ctx, qt = ps.eng.beginQueryTrace(ctx, ps.query, stmtKind, false, cacheHit, false)
 		r, res, xerr := ps.eng.executeCompiledDMLInTx(
-			ctx, curDML, curSpec, pa, wtx.tx, wtx.wcat, wantRows, true, true,
+			ctx, curDML, curSpec, pa, wtx, wtx.tx, wtx.wcat, wantRows, true, true,
 		)
 		if xerr != nil {
 			return xerr
@@ -657,7 +659,8 @@ func (ps *PreparedStmt) execWriteTx(
 	if wtx.wcat.HasUncommittedDDL() {
 		return delegatePrepared(ctx, wantRows, ps.query, args, &delegated, wtx.Query, wtx.Exec)
 	}
-	pa, err := parseArgs(args)
+	var posBuf [8]record.Value
+	pa, err := parseArgsInto(args, &posBuf)
 	if err != nil {
 		_, qt = wtx.engine.beginQueryTrace(ctx, ps.query, stmtKind, false, false, true)
 		return nil, ExecResult{}, err
@@ -685,7 +688,7 @@ func (ps *PreparedStmt) execWriteTx(
 	}
 	ctx, qt = wtx.engine.beginQueryTrace(ctx, ps.query, stmtKind, false, cacheHit, true)
 	rows, res, err := wtx.engine.executeCompiledDMLInTx(
-		ctx, cd, spec, pa, wtx.tx, wtx.wcat, wantRows, true, false,
+		ctx, cd, spec, pa, wtx, wtx.tx, wtx.wcat, wantRows, true, false,
 	)
 	if err != nil {
 		return nil, ExecResult{}, err

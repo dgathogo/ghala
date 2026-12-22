@@ -458,6 +458,11 @@ type parsedArgs struct {
 }
 
 func parseArgs(args []any) (parsedArgs, error) {
+	var buf [8]record.Value
+	return parseArgsInto(args, &buf)
+}
+
+func parseArgsInto(args []any, buf *[8]record.Value) (parsedArgs, error) {
 	if len(args) == 0 {
 		return parsedArgs{}, nil
 	}
@@ -493,7 +498,12 @@ func parseArgs(args []any) (parsedArgs, error) {
 		return parsedArgs{isNamed: true, named: named}, nil
 	}
 
-	pos := make(eval.Params, len(args))
+	var pos eval.Params
+	if len(args) <= len(buf) {
+		pos = buf[:len(args)]
+	} else {
+		pos = make(eval.Params, len(args))
+	}
 	for i, arg := range args {
 		val, err := toRecordValue(arg)
 		if err != nil {

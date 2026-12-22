@@ -43,7 +43,8 @@ func (e *Engine) Query(ctx context.Context, query string, args ...any) (rowsOut 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	pa, err := parseArgs(args)
+	var posBuf [8]record.Value
+	pa, err := parseArgsInto(args, &posBuf)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +91,8 @@ func (e *Engine) Exec(ctx context.Context, query string, args ...any) (resOut Ex
 	if err := ctx.Err(); err != nil {
 		return ExecResult{}, err
 	}
-	pa, err := parseArgs(args)
+	var posBuf [8]record.Value
+	pa, err := parseArgsInto(args, &posBuf)
 	if err != nil {
 		return ExecResult{}, err
 	}
@@ -213,7 +215,7 @@ func (e *Engine) tryExecuteCached(
 				}
 			}
 			r, res, xerr := e.executeCompiledDMLInTx(
-				ctx, curDML, curSpec, pa, wtx.tx, wtx.wcat, wantRows, true, true,
+				ctx, curDML, curSpec, pa, wtx, wtx.tx, wtx.wcat, wantRows, true, true,
 			)
 			if xerr != nil {
 				return xerr
@@ -317,7 +319,7 @@ func (e *Engine) runStatelessScript(
 								e.planCache.putDML(curCat.Epoch(), query, cdml, spec)
 							}
 							r, res, xerr := e.executeCompiledDMLInTx(
-								ctx, cdml, spec, pa, wtx.tx, wtx.wcat, wantRows, true, true,
+								ctx, cdml, spec, pa, wtx, wtx.tx, wtx.wcat, wantRows, true, true,
 							)
 							if xerr != nil {
 								return xerr

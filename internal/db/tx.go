@@ -11,9 +11,12 @@ import (
 	"time"
 
 	"ghala.dev/internal/catalog"
+	"ghala.dev/internal/eval"
 	"ghala.dev/internal/pager"
 	"ghala.dev/internal/prql"
 	"ghala.dev/internal/prql/ir"
+	"ghala.dev/internal/record"
+	"ghala.dev/internal/stmt"
 )
 
 type txState uint8
@@ -702,6 +705,38 @@ type WriteTx struct {
 	traceLockWait time.Duration
 	spRollbacks   int64
 	traceDone     bool
+	mem           *eval.MemoryAccount
+	stmtVT        lazyVirtualTableProvider
+	stmtCtx       stmt.StmtContext
+}
+
+func (tx *WriteTx) stmtContextForExec(params eval.Params, skipStmtSavepoint bool) *stmt.StmtContext {
+	if tx.engine.collectQueryStats() {
+		sctx := tx.engine.newStmtContext(tx.tx, tx.wcat, params)
+		sctx.SkipStmtSavepoint = skipStmtSavepoint
+		return sctx
+	}
+	if tx.mem == nil {
+		tx.mem = tx.engine.newMemoryAccount()
+		tx.stmtVT = lazyVirtualTableProvider{
+			eng:    tx.engine,
+			reader: tx.tx,
+			wcat:   tx.wcat,
+		}
+		tx.stmtCtx = stmt.StmtContext{
+			RW:            tx.tx,
+			WCat:          tx.wcat,
+			Mem:           tx.mem,
+			VirtualTables: &tx.stmtVT,
+			FS:            tx.engine.extFS,
+			MaxValueBytes: tx.engine.maxValueBytes,
+			Checks:        &tx.engine.checkCache,
+		}
+	}
+	tx.stmtCtx.Params = params
+	tx.stmtCtx.Now = tx.engine.now()
+	tx.stmtCtx.SkipStmtSavepoint = skipStmtSavepoint
+	return &tx.stmtCtx
 }
 
 func (tx *WriteTx) emitWriteTxDone(err error) {
@@ -861,7 +896,8 @@ func (tx *WriteTx) Query(ctx context.Context, query string, args ...any) (rowsOu
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	pa, err := parseArgs(args)
+	var posBuf [8]record.Value
+	pa, err := parseArgsInto(args, &posBuf)
 	if err != nil {
 		return nil, err
 	}
@@ -882,7 +918,7 @@ func (tx *WriteTx) Query(ctx context.Context, query string, args ...any) (rowsOu
 			}
 			if cd != nil {
 				rows, _, err := tx.engine.executeCompiledDMLInTx(
-					ctx, cd, spec, pa, tx.tx, tx.wcat, true, true, false,
+					ctx, cd, spec, pa, tx, tx.tx, tx.wcat, true, true, false,
 				)
 				if err != nil {
 					return nil, err
@@ -930,7 +966,8 @@ func (tx *WriteTx) Exec(ctx context.Context, query string, args ...any) (resOut 
 	if err := ctx.Err(); err != nil {
 		return ExecResult{}, err
 	}
-	pa, err := parseArgs(args)
+	var posBuf [8]record.Value
+	pa, err := parseArgsInto(args, &posBuf)
 	if err != nil {
 		return ExecResult{}, err
 	}
@@ -954,7 +991,7 @@ func (tx *WriteTx) Exec(ctx context.Context, query string, args ...any) (resOut 
 			}
 			if cd != nil {
 				rows, res, err := tx.engine.executeCompiledDMLInTx(
-					ctx, cd, spec, pa, tx.tx, tx.wcat, false, true, false,
+					ctx, cd, spec, pa, tx, tx.tx, tx.wcat, false, true, false,
 				)
 				if rows != nil {
 					_ = rows.Close()
