@@ -86,23 +86,6 @@ func OpenReaderAt(ctx context.Context, r io.ReaderAt, size int64, opts ...Option
 	return &DB{eng: eng}, nil
 }
 
-// OpenSQL opens a database/sql handle at path (with optional DSN query parameters and Option overrides).
-func OpenSQL(path string, opts ...Option) (*sql.DB, error) {
-	cleanPath, cfg, err := driver.ParseDSN(path)
-	defer func() { clear(cfg.EncryptionKey) }()
-	if err != nil {
-		return nil, mapError(err)
-	}
-	if err := applyOptions(&cfg, opts); err != nil {
-		return nil, err
-	}
-	eng, err := db.Open(context.Background(), cleanPath, cfg)
-	if err != nil {
-		return nil, mapError(err)
-	}
-	return sql.OpenDB(driver.NewEngineConnector(eng, true)), nil
-}
-
 // SQLDB returns a shared *sql.DB adapter backed by d without transferring ownership of d.
 // The returned *sql.DB is lazily initialized once and closed automatically when d.Close() runs.
 func (d *DB) SQLDB() *sql.DB {
@@ -494,17 +477,13 @@ func (f explainOptionFunc) apply(o *db.ExplainOptions) {
 	f(o)
 }
 
-// WithExplainAnalyze executes the query during Explain to populate runtime operator metrics.
+// WithExplainAnalyze controls runtime ANALYZE execution during Explain.
+// Passing true executes the query to collect operator metrics.
+// Passing false explicitly forbids ANALYZE execution even if the query begins with "explain analyze".
 func WithExplainAnalyze(analyze bool) ExplainOption {
 	return explainOptionFunc(func(o *db.ExplainOptions) {
 		o.Analyze = analyze
-	})
-}
-
-// WithExplainAllowAnalyze controls whether Explain permits executing runtime analyze pipelines.
-func WithExplainAllowAnalyze(allow bool) ExplainOption {
-	return explainOptionFunc(func(o *db.ExplainOptions) {
-		o.DisallowAnalyze = !allow
+		o.DisallowAnalyze = !analyze
 	})
 }
 
@@ -752,15 +731,6 @@ func (tx *ReadTx) Query(ctx context.Context, prql string, args ...any) (*Rows, e
 func (tx *ReadTx) QueryRow(ctx context.Context, prql string, args ...any) *Row {
 	rows, err := tx.Query(ctx, prql, args...)
 	return &Row{rows: rows, err: err}
-}
-
-// Exec rejects mutating or transaction-control statements inside ReadTx.
-func (tx *ReadTx) Exec(ctx context.Context, prql string, args ...any) (ExecResult, error) {
-	if tx == nil || tx.tx == nil {
-		return ExecResult{}, ErrTxState
-	}
-	res, err := tx.tx.Exec(ctx, prql, translateArgs(args)...)
-	return convertExecResult(res), mapError(err)
 }
 
 // Verify verifies the database as of this ReadTx snapshot, returning any partial

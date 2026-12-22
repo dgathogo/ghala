@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
-
-	"ghala.dev"
 )
 
 func opsWorkload(stations []station) []benchCase {
@@ -233,7 +231,7 @@ func opsWorkload(stations []station) []benchCase {
 				}
 				recDir = dir
 				seedPath := filepath.Join(dir, "seed.ghala")
-				seedDB, err := ghala.OpenSQL(seedPath + "?durability=os-crash")
+				seedDB, err := sql.Open("ghala", seedPath+"?durability=os-crash")
 				if err != nil {
 					return err
 				}
@@ -287,7 +285,7 @@ func opsWorkload(stations []station) []benchCase {
 				return nil
 			},
 			run: func(ctx context.Context, _ *sql.DB, _ string, i int) error {
-				rdb, err := ghala.OpenSQL(openRecPath)
+				rdb, err := sql.Open("ghala", openRecPath)
 				if err != nil {
 					return err
 				}

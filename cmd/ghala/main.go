@@ -236,7 +236,7 @@ func newFlagSet(
 	fs.StringVar(&cf.durability, "durability", "os-crash", "WAL durability: process-crash, os-crash, power-loss")
 	fs.DurationVar(&cf.busyTimeout, "busy-timeout", 0, "write lock wait timeout (default 5s; explicit 0 disables wait)")
 	fs.Int64Var(&cf.cacheSize, "cache-size", 0, "buffer pool size in bytes")
-	fs.StringVar(&cf.workMem, "work-mem", "", `per-query working memory limit in bytes or "unlimited"`)
+	fs.StringVar(&cf.workMem, "work-mem", "", `per-query working memory limit in bytes (0 = default 64 MiB)`)
 	fs.Int64Var(&cf.maxWALSize, "max-wal-size", 0, "maximum WAL size in bytes before backpressure")
 	fs.Int64Var(&cf.maxValueBytes, "max-value-bytes", 0, "maximum TOASTed value size in bytes")
 	fs.Int64Var(&cf.autoCheckpoint, "auto-checkpoint", 0, "WAL page threshold triggering auto-checkpoint (0 disables)")
@@ -487,19 +487,14 @@ func buildNumericOptions(cf *commonFlags, setFlags map[string]bool) ([]ghala.Opt
 		opts = append(opts, ghala.WithCacheSize(cf.cacheSize))
 	}
 	if setFlags["work-mem"] {
-		trimmed := strings.TrimSpace(cf.workMem)
-		if strings.EqualFold(trimmed, "unlimited") {
-			opts = append(opts, ghala.WithUnlimitedWorkMem())
-		} else {
-			n, err := strconv.ParseInt(trimmed, 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("invalid --work-mem %q: %w", cf.workMem, err)
-			}
-			if n < 0 {
-				return nil, fmt.Errorf("negative --work-mem %d", n)
-			}
-			opts = append(opts, ghala.WithWorkMem(n))
+		n, err := strconv.ParseInt(strings.TrimSpace(cf.workMem), 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("invalid --work-mem %q: %w", cf.workMem, err)
 		}
+		if n < 0 {
+			return nil, fmt.Errorf("negative --work-mem %d", n)
+		}
+		opts = append(opts, ghala.WithWorkMem(n))
 	}
 	if setFlags["max-wal-size"] {
 		if cf.maxWALSize < 0 {

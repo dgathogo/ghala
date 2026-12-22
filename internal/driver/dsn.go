@@ -83,11 +83,6 @@ func ParseDSN(dsn string) (cleanPath string, opts db.Options, err error) {
 			}
 			opts.CacheSizeBytes = n
 		case "work_mem":
-			if strings.EqualFold(v, "unlimited") {
-				opts.UnlimitedWorkMem = true
-				opts.WorkMemBytes = 0
-				continue
-			}
 			n, perr := parseNonNegInt64(k, v)
 			if perr != nil {
 				return "", db.Options{}, perr

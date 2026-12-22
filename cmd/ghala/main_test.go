@@ -502,33 +502,27 @@ func TestCLI_ReviewEdgeCases(t *testing.T) {
 	}
 }
 
-func TestCLI_WorkMemUnlimitedAndValidation(t *testing.T) {
+func TestCLI_WorkMemValidation(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "cli_workmem.ghala")
 	var out, errBuf bytes.Buffer
 	if code := run(
 		[]string{
-			"exec", "--db", dbPath, "--work-mem", "unlimited",
+			"exec", "--db", dbPath, "--work-mem", "9223372036854775807",
 			`create table w { id = int primary_key }; insert w [{ id = 1 }, { id = 2 }];`,
 		},
 		strings.NewReader(""), &out, &errBuf,
 	); code != 0 {
-		t.Fatalf("exec --work-mem unlimited failed (%d): %s", code, errBuf.String())
+		t.Fatalf("exec --work-mem large cap failed (%d): %s", code, errBuf.String())
 	}
 	out.Reset()
 	errBuf.Reset()
-	if code := run(
-		[]string{"query", "--db", dbPath, "--work-mem", "UNLIMITED", `from w | sort { -id } | take 1`},
-		strings.NewReader(""), &out, &errBuf,
-	); code != 0 {
-		t.Fatalf("query --work-mem UNLIMITED failed (%d): %s", code, errBuf.String())
-	}
 	if code := run(
 		[]string{"query", "--db", dbPath, "--work-mem", "0", `from w | take 1`},
 		strings.NewReader(""), &out, &errBuf,
 	); code != 0 {
 		t.Fatalf("query --work-mem 0 failed (%d): %s", code, errBuf.String())
 	}
-	for _, bad := range []string{"-1", "bogus", ""} {
+	for _, bad := range []string{"unlimited", "UNLIMITED", "-1", "bogus", ""} {
 		out.Reset()
 		errBuf.Reset()
 		if code := run(
@@ -744,5 +738,20 @@ func TestCLI_ExplainJSONAndText(t *testing.T) {
 		strings.NewReader(""), &out, &errBuf,
 	); code != 0 || strings.TrimSpace(out.String()) == "" {
 		t.Fatalf("explain --format text failed (%d): out=%q err=%s", code, out.String(), errBuf.String())
+	}
+
+	// Inline `explain analyze` must continue working without requiring --analyze.
+	out.Reset()
+	errBuf.Reset()
+	if code := run(
+		[]string{"explain", "--db", dbPath, "--format", "json", `explain analyze from items | filter id == 1`},
+		strings.NewReader(""), &out, &errBuf,
+	); code != 0 || !strings.Contains(out.String(), `"analyze": true`) {
+		t.Fatalf(
+			"inline explain analyze without --analyze failed (%d): out=%q err=%s",
+			code,
+			out.String(),
+			errBuf.String(),
+		)
 	}
 }

@@ -20,7 +20,7 @@
 Ghala provides two Go entry points:
 
 - **Native API (`*ghala.DB`):** `ghala.Open(path, opts...)`, `ghala.OpenWithContext(ctx, path, opts...)`, `ghala.OpenReaderAt(ctx, r, size, opts...)`
-- **`database/sql` API (`*sql.DB`):** `ghala.OpenSQL(dsn, opts...)`, `sql.Open("ghala", dsn)`, or `db.SQLDB()` on an already-open `*ghala.DB`
+- **`database/sql` API (`*sql.DB`):** `sql.Open("ghala", dsn)` or `db.SQLDB()` on an already-open `*ghala.DB`
 
 The path/DSN is a filesystem path, or `:memory:` for an isolated transient in-memory database:
 
@@ -50,7 +50,7 @@ Open-time options are passed as `ghala.Option` values or DSN query parameters. U
 | `durability` | `process-crash`, `os-crash`, `power-loss` | `process-crash` | `ghala.WithDurability(mode)` |
 | `busy_timeout` | Go duration (`5000ms`, `2s`, or `0s` to disable) | `5s` | `ghala.WithBusyTimeout(d)` |
 | `cache_size` | Non-negative byte size (`0` = default `32 MiB`) | `32 MiB` | `ghala.WithCacheSize(bytes)` |
-| `work_mem` | Non-negative byte size (`0` = default `64 MiB`), or `unlimited` | `64 MiB` | `ghala.WithWorkMem(bytes)` / `ghala.WithUnlimitedWorkMem()` |
+| `work_mem` | Non-negative byte size (`0` = default `64 MiB`; up to `math.MaxInt64`) | `64 MiB` | `ghala.WithWorkMem(bytes)` |
 | `max_wal_size` | Non-negative byte size (`0` = unbounded) | `0` | `ghala.WithMaxWALSize(bytes)` |
 | `max_value_bytes` | Non-negative integer up to `2 GiB - 1` (`0` = default `256 MiB`) | `256 MiB` | `ghala.WithMaxValueBytes(bytes)` |
 | `auto_checkpoint` | Page threshold (`0` disables background checkpointing) | `1000` pages | `ghala.WithAutoCheckpoint(pages)` |
@@ -61,14 +61,14 @@ Open-time options are passed as `ghala.Option` values or DSN query parameters. U
 | `slow_query_capacity` | Integer in `0..4096` (`0` disables) | `0` | `ghala.WithSlowQueryLog(threshold, cap)` |
 | `encryption_key` | 64-char hex 32-byte key | plaintext | `ghala.WithEncryption(key)` |
 
-Native Go options without DSN equivalents include `ghala.WithFS`, `ghala.WithLogger`, `ghala.WithTraceHooks`, and `ghala.WithNow`. Note that combining `ghala.WithUnlimitedWorkMem()` (or `?work_mem=unlimited`) with `ghala.WithWorkMem(n > 0)` returns `ghala.ErrInvalidArgument` at open, and Go callers disabling background checkpointing should pass `ghala.WithAutoCheckpoint(0)`.
+Native Go options without DSN equivalents include `ghala.WithFS`, `ghala.WithLogger`, `ghala.WithTraceHooks`, and `ghala.WithNow`. Go callers disabling background checkpointing should pass `ghala.WithAutoCheckpoint(0)`.
 
 ```go
 // Native *ghala.DB (default: process-crash durability).
 db, _ := ghala.Open("./data.ghala")
 
 // Survive power loss via database/sql.
-sqlDB, _ := ghala.OpenSQL("./data.ghala?durability=power-loss&busy_timeout=2s")
+sqlDB, _ := sql.Open("ghala", "./data.ghala?durability=power-loss&busy_timeout=2s")
 
 // Read-only handle (shared OS lock, zero disk writes).
 ro, _ := ghala.Open("./data.ghala", ghala.WithReadOnly(true))
@@ -123,7 +123,7 @@ Ghala exposes zero-dependency local-only telemetry, tracing hooks, structured lo
 * **Per-object storage utilization (`(*DB).StorageStats` & `information_schema.storage`):** Walks B+Tree, overflow/TOAST, and FTS page headers in an MVCC snapshot (`ghala.WithIncludeToast(true|false)`) to report per-table, index, TOAST, and FTS page counts, heights, and fill factors without decoding row payloads.
 * **Active readers (`(*DB).ActiveReaders` & `information_schema.active_readers`):** Lists open `ReadTx` handles pinning snapshots or blocking WAL checkpoints/resets; opt into `ghala.WithTrackReaderStacks(true)` to capture caller stacks for leak triage (`0` allocation overhead when disabled).
 * **Slow-query & recent-error ring buffer (`ghala.WithSlowQueryLog(threshold, capacity)` & `information_schema.slow_queries`):** Bounds up to 4,096 slow or errored statements by execution active time (excluding caller think-time), automatically replacing inline literals with `?`.
-* **Structured `EXPLAIN` (`(*DB).Explain`):** Returns `ghala.ExplainReport` (`Plan`, `Text`, `Analyze`, `PlanCacheHit`, `CompileDuration`, `WorkMemLimitBytes`, `WorkMemPeakBytes`) via `WithExplainAnalyze`, `WithExplainArgs`, and `WithExplainAllowAnalyze`.
+* **Structured `EXPLAIN` (`(*DB).Explain`):** Returns `ghala.ExplainReport` (`Plan`, `Text`, `Analyze`, `PlanCacheHit`, `CompileDuration`, `WorkMemLimitBytes`, `WorkMemPeakBytes`) via `WithExplainAnalyze` (`false` forbids inline `explain analyze ...`) and `WithExplainArgs`.
 
 ```prql
 from information_schema.telemetry

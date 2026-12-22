@@ -138,7 +138,7 @@ func TestDBCheckpoint_PreservesPartialResultOnError(t *testing.T) {
 	}
 }
 
-func TestDBExplain_AllowAnalyzeGuard(t *testing.T) {
+func TestDBExplain_AnalyzeOptionBehavior(t *testing.T) {
 	ctx := t.Context()
 	d, err := Open(":memory:")
 	if err != nil {
@@ -150,21 +150,32 @@ func TestDBExplain_AllowAnalyzeGuard(t *testing.T) {
 	}
 	if _, err := d.Explain(
 		ctx,
-		`from t`,
-		WithExplainAllowAnalyze(false),
-		WithExplainAnalyze(true),
+		`explain analyze from t`,
+		WithExplainAnalyze(false),
 	); !errors.Is(err, ErrReadOnly) {
-		t.Fatalf("WithExplainAllowAnalyze(false)+WithExplainAnalyze(true) = %v, want ErrReadOnly", err)
+		t.Fatalf("inline explain analyze with WithExplainAnalyze(false) = %v, want ErrReadOnly", err)
 	}
 	if _, err := d.Explain(
 		ctx,
 		`explain analyze from t`,
-		WithExplainAllowAnalyze(false),
+		WithExplainAnalyze(true),
+		WithExplainAnalyze(false),
 	); !errors.Is(err, ErrReadOnly) {
-		t.Fatalf("inline explain analyze with AllowAnalyze(false) = %v, want ErrReadOnly", err)
+		t.Fatalf("inline explain analyze with trailing WithExplainAnalyze(false) = %v, want ErrReadOnly", err)
 	}
-	if _, err := d.Explain(ctx, `from t`, WithExplainAllowAnalyze(false)); err != nil {
-		t.Fatalf("non-analyze explain with AllowAnalyze(false): %v", err)
+	if rep, err := d.Explain(
+		ctx,
+		`from t`,
+		WithExplainAnalyze(false),
+		WithExplainAnalyze(true),
+	); err != nil || !rep.Analyze {
+		t.Fatalf("explain with trailing WithExplainAnalyze(true) = (%v, %v), want Analyze=true", rep, err)
+	}
+	if _, err := d.Explain(ctx, `from t`, WithExplainAnalyze(false)); err != nil {
+		t.Fatalf("non-analyze explain with WithExplainAnalyze(false): %v", err)
+	}
+	if rep, err := d.Explain(ctx, `explain analyze from t`); err != nil || !rep.Analyze {
+		t.Fatalf("inline explain analyze without option = (%v, %v), want Analyze=true", rep, err)
 	}
 }
 

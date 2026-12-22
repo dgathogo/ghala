@@ -60,7 +60,6 @@ type Options struct {
 	ReservedBytes         uint16
 	CacheSizeBytes        int64
 	WorkMemBytes          int64
-	UnlimitedWorkMem      bool
 	MaxValueBytes         uint32
 	MaxWALSizeBytes       int64
 	Durability            pager.DurabilityMode
@@ -99,7 +98,6 @@ type Engine struct {
 	extFS                   vfs.FS
 	readOnly                bool
 	workMemBytes            int64
-	unlimitedWorkMem        bool
 	cacheSizeBytes          int64
 	maxValueBytes           uint32
 	busyTimeout             time.Duration
@@ -138,13 +136,6 @@ func ParseDurabilityMode(s string) (pager.DurabilityMode, error) {
 func (o Options) Validate() error {
 	if o.WorkMemBytes < 0 {
 		return fmt.Errorf("%w: negative WorkMemBytes %d", ErrInvalidArgument, o.WorkMemBytes)
-	}
-	if o.UnlimitedWorkMem && o.WorkMemBytes > 0 {
-		return fmt.Errorf(
-			"%w: UnlimitedWorkMem and WorkMemBytes (%d) cannot both be set",
-			ErrInvalidArgument,
-			o.WorkMemBytes,
-		)
 	}
 	if o.MaxValueBytes > record.MaxAllowedValueBytes {
 		return fmt.Errorf(
@@ -236,7 +227,7 @@ func validateAndNormalizeOptions(path string, opts Options, isReaderAt bool) (Op
 	if err := opts.Validate(); err != nil {
 		return opts, err
 	}
-	if !opts.UnlimitedWorkMem && opts.WorkMemBytes == 0 {
+	if opts.WorkMemBytes == 0 {
 		opts.WorkMemBytes = eval.DefaultWorkMemBytes
 	}
 	if opts.MaxValueBytes == 0 {
@@ -400,24 +391,23 @@ func initEngineFromPager(ctx context.Context, p *pager.Pager, extFS vfs.FS, opts
 	}
 
 	return &Engine{
-		pager:            p,
-		catMgr:           mgr,
-		telemetry:        NewCollector(),
-		planCache:        newPlanCache(opts.PlanCacheSize),
-		ftsCache:         ftsindex.NewSegmentCache(ftsCacheBudget(opts.CacheSizeBytes)),
-		extFS:            extFS,
-		readOnly:         opts.ReadOnly || p.ReadOnly(),
-		workMemBytes:     opts.WorkMemBytes,
-		unlimitedWorkMem: opts.UnlimitedWorkMem,
-		cacheSizeBytes:   opts.CacheSizeBytes,
-		maxValueBytes:    opts.MaxValueBytes,
-		busyTimeout:      opts.BusyTimeout,
-		noBusyTimeout:    opts.NoBusyTimeout,
-		planCacheSize:    opts.PlanCacheSize,
-		traceHooks:       opts.TraceHooks,
-		slowLog:          newSlowQueryLog(opts.SlowQueryThreshold, opts.SlowQueryCapacity),
-		logger:           opts.Logger,
-		nowFn:            opts.Now,
+		pager:          p,
+		catMgr:         mgr,
+		telemetry:      NewCollector(),
+		planCache:      newPlanCache(opts.PlanCacheSize),
+		ftsCache:       ftsindex.NewSegmentCache(ftsCacheBudget(opts.CacheSizeBytes)),
+		extFS:          extFS,
+		readOnly:       opts.ReadOnly || p.ReadOnly(),
+		workMemBytes:   opts.WorkMemBytes,
+		cacheSizeBytes: opts.CacheSizeBytes,
+		maxValueBytes:  opts.MaxValueBytes,
+		busyTimeout:    opts.BusyTimeout,
+		noBusyTimeout:  opts.NoBusyTimeout,
+		planCacheSize:  opts.PlanCacheSize,
+		traceHooks:     opts.TraceHooks,
+		slowLog:        newSlowQueryLog(opts.SlowQueryThreshold, opts.SlowQueryCapacity),
+		logger:         opts.Logger,
+		nowFn:          opts.Now,
 	}, nil
 }
 
@@ -824,9 +814,6 @@ func sequenceWatermarkReader(
 }
 
 func (e *Engine) newMemoryAccount() *eval.MemoryAccount {
-	if e.unlimitedWorkMem {
-		return eval.NewUnlimitedMemoryAccount(nil)
-	}
 	return eval.NewMemoryAccount(e.workMemBytes, nil)
 }
 

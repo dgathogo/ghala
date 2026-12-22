@@ -29,9 +29,9 @@ func TestDifferentialSQLiteOracle(t *testing.T) {
 	}
 	defer func() { _ = sqDB.Close() }()
 
-	gSQL, err := ghala.OpenSQL(ghalaSQLPath + "?durability=process-crash")
+	gSQL, err := sql.Open("ghala", ghalaSQLPath+"?durability=process-crash")
 	if err != nil {
-		t.Fatalf("ghala.OpenSQL: %v", err)
+		t.Fatalf("sql.Open ghala: %v", err)
 	}
 	defer func() { _ = gSQL.Close() }()
 
@@ -421,9 +421,9 @@ func TestDifferentialSQLiteOracle(t *testing.T) {
 	if err := gNative.Close(); err != nil {
 		t.Fatalf("gNative.Close before reopen: %v", err)
 	}
-	gSQL, err = ghala.OpenSQL(ghalaSQLPath + "?durability=process-crash")
+	gSQL, err = sql.Open("ghala", ghalaSQLPath+"?durability=process-crash")
 	if err != nil {
-		t.Fatalf("reopen ghala.OpenSQL: %v", err)
+		t.Fatalf("reopen sql.Open ghala: %v", err)
 	}
 	defer func() { _ = gSQL.Close() }()
 	gNative, err = ghala.Open(ghalaNativePath, ghala.WithDurability(ghala.DurabilityProcessCrash))

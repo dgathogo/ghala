@@ -44,7 +44,7 @@ Leaf packages (stdlib only): internal/vfs, internal/page, internal/jsonb, intern
 | `internal/stmt` | Transactional DML, `CHECK`/`UNIQUE`/`FK` enforcement, `ON CONFLICT`, `RETURNING`, CSV import, and index builds |
 | `internal/db` | Engine coordinator, `SchemaEpoch`-keyed LRU plan cache, `EXPLAIN [ANALYZE]`, `information_schema.*` virtual tables, telemetry, sessions, canonical errors, and `VerifyDatabase` |
 | `internal/driver` | Thin `database/sql/driver` connector and DSN parser (`ghala` driver); never imports root `ghala.dev` |
-| `ghala` *(root)* | Public `*ghala.DB` API, `Open`, `OpenReaderAt`, `OpenSQL`, `(*DB).SQLDB`, `Option`s, `(*Rows).ScanStruct`, `VerifyFile`, and sentinel errors |
+| `ghala` *(root)* | Public `*ghala.DB` API, `Open`, `OpenReaderAt`, `(*DB).SQLDB`, `Option`s, `(*Rows).ScanStruct`, `VerifyFile`, and sentinel errors |
 | `internal/jsonb` | Stdlib-only leaf package for binary JSONB codecs |
 | `internal/fts`, `internal/ftsindex` | Text tokenizers, BM25F scoring, and paged full-text index primitives |
 | `inspect` | Read-only offline forensic inspection (`Header`, `WAL`, `Page`, `Freelist`) for database and WAL files |

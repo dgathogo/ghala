@@ -205,14 +205,15 @@ func ExampleWithEncryption() {
 	// sealed
 }
 
-func ExampleOpenSQL() {
+func ExampleDB_SQLDB() {
 	ctx := context.Background()
-	sqlDB, err := ghala.OpenSQL(":memory:")
+	d, err := ghala.Open(":memory:")
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer func() { _ = sqlDB.Close() }()
+	defer func() { _ = d.Close() }()
 
+	sqlDB := d.SQLDB()
 	if _, err := sqlDB.ExecContext(ctx, `
 		create table tasks { id = int primary_key autoincrement, title = text not_null }
 		insert tasks [{ title = "ship v1" }]

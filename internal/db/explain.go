@@ -129,9 +129,6 @@ func (e *Engine) Explain(ctx context.Context, query string, opts ExplainOptions)
 		text := execTree.Format(analyze)
 
 		limitBytes := e.workMemBytes
-		if e.unlimitedWorkMem {
-			limitBytes = 0
-		}
 		report = &ExplainReport{
 			Plan:              execTree,
 			Text:              text,

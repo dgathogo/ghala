@@ -174,7 +174,11 @@ func runExplain(ctx context.Context, args []string, stdin io.Reader, stdout, std
 	}
 	defer closeDB(db, &retErr)
 
-	rep, err := db.Explain(ctx, queryText, ghala.WithExplainAnalyze(analyze))
+	var explainOpts []ghala.ExplainOption
+	if analyze {
+		explainOpts = append(explainOpts, ghala.WithExplainAnalyze(true))
+	}
+	rep, err := db.Explain(ctx, queryText, explainOpts...)
 	if err != nil {
 		return err
 	}

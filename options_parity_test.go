@@ -39,7 +39,6 @@ func TestWithOptionsReflectionParity(t *testing.T) {
 
 	// Verify paired boolean flags are also configurable.
 	cfgPairs, err := buildDBOptions([]Option{
-		WithUnlimitedWorkMem(),
 		WithAutoCheckpoint(0),
 		WithBusyTimeout(0),
 	})

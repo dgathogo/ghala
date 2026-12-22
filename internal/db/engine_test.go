@@ -71,18 +71,6 @@ func TestEngine_OpenOptionsMemoryEmbedReaderAtVerifyFile(t *testing.T) {
 	if _, err := db.Open(
 		ctx,
 		"a.db",
-		db.Options{UnlimitedWorkMem: true, WorkMemBytes: 1024},
-	); !errors.Is(err, db.ErrInvalidArgument) {
-		t.Fatalf("UnlimitedWorkMem+WorkMemBytes err = %v, want ErrInvalidArgument", err)
-	}
-	okUnlimZero, err := db.Open(ctx, ":memory:", db.Options{UnlimitedWorkMem: true, WorkMemBytes: 0})
-	if err != nil {
-		t.Fatalf("UnlimitedWorkMem+WorkMemBytes(0) err = %v", err)
-	}
-	_ = okUnlimZero.Close()
-	if _, err := db.Open(
-		ctx,
-		"a.db",
 		db.Options{MaxValueBytes: record.MaxAllowedValueBytes + 1},
 	); !errors.Is(
 		err,
@@ -127,26 +115,11 @@ func TestEngine_OpenOptionsMemoryEmbedReaderAtVerifyFile(t *testing.T) {
 	if rep.VerifiedTables != 1 {
 		t.Fatalf("VerifyFile VerifiedTables = %d, want 1", rep.VerifiedTables)
 	}
-	if _, err := db.VerifyFile(
-		ctx,
-		bkpPath,
-		db.Options{UnlimitedWorkMem: true, WorkMemBytes: 1024},
-	); !errors.Is(err, db.ErrInvalidArgument) {
-		t.Fatalf("VerifyFile UnlimitedWorkMem+WorkMemBytes err = %v, want ErrInvalidArgument", err)
-	}
 
 	// OpenReaderAt over the backup bytes.
 	rawBytes, err := os.ReadFile(bkpPath)
 	if err != nil {
 		t.Fatalf("ReadFile(%s): %v", bkpPath, err)
-	}
-	if _, err := db.OpenReaderAt(
-		ctx,
-		bytes.NewReader(rawBytes),
-		int64(len(rawBytes)),
-		db.Options{UnlimitedWorkMem: true, WorkMemBytes: 1024},
-	); !errors.Is(err, db.ErrInvalidArgument) {
-		t.Fatalf("OpenReaderAt UnlimitedWorkMem+WorkMemBytes err = %v, want ErrInvalidArgument", err)
 	}
 	raEng, err := db.OpenReaderAt(ctx, bytes.NewReader(rawBytes), int64(len(rawBytes)), db.Options{})
 	if err != nil {
@@ -1788,7 +1761,6 @@ func TestOptionsValidateAndParseDurabilityMode(t *testing.T) {
 		want error
 	}{
 		{"negative_work_mem", db.Options{WorkMemBytes: -1}, db.ErrInvalidArgument},
-		{"conflict_work_mem", db.Options{UnlimitedWorkMem: true, WorkMemBytes: 128}, db.ErrInvalidArgument},
 		{"bad_max_val", db.Options{MaxValueBytes: record.MaxAllowedValueBytes + 1}, db.ErrInvalidArgument},
 		{"neg_cache", db.Options{CacheSizeBytes: -1}, db.ErrInvalidArgument},
 		{"neg_wal", db.Options{MaxWALSizeBytes: -1}, db.ErrInvalidArgument},

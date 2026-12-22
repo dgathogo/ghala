@@ -710,7 +710,6 @@ func TestParseDSNOptionParity(t *testing.T) {
 		"ReservedBytes":         true,
 		"CacheSizeBytes":        true,
 		"WorkMemBytes":          true,
-		"UnlimitedWorkMem":      true, // work_mem=unlimited
 		"MaxValueBytes":         true,
 		"MaxWALSizeBytes":       true,
 		"Durability":            true,
@@ -738,7 +737,7 @@ func TestParseDSNOptionParity(t *testing.T) {
 		if dsnCovered[f.Name] {
 			val := reflect.ValueOf(opts).FieldByName(f.Name)
 			switch f.Name {
-			case "NoCreate", "UnlimitedWorkMem", "DisableAutoCheckpoint", "NoBusyTimeout":
+			case "NoCreate", "DisableAutoCheckpoint", "NoBusyTimeout":
 				continue
 			}
 			if val.IsZero() {
@@ -754,37 +753,30 @@ func TestParseDSNOptionParity(t *testing.T) {
 		":memory:?slow_query_capacity=-1",
 		":memory:?slow_query_capacity=999999",
 		":memory:?slow_query_capacity=notint",
+		":memory:?work_mem=unlimited",
+		":memory:?work_mem=UNLIMITED",
 	} {
 		if _, _, err := ghaladriver.ParseDSN(badDSN); !errors.Is(err, db.ErrInvalidArgument) {
 			t.Fatalf("ParseDSN(%q) err = %v, want ErrInvalidArgument", badDSN, err)
 		}
 	}
 
-	_, unlimOpts, err := ghaladriver.ParseDSN("parity.ghala?work_mem=unlimited")
-	if err != nil || !unlimOpts.UnlimitedWorkMem || unlimOpts.WorkMemBytes != 0 {
-		t.Fatalf("ParseDSN work_mem=unlimited = (%+v, %v), want UnlimitedWorkMem=true", unlimOpts, err)
-	}
-	_, unlimUpper, err := ghaladriver.ParseDSN("parity.ghala?work_mem=UNLIMITED")
-	if err != nil || !unlimUpper.UnlimitedWorkMem || unlimUpper.WorkMemBytes != 0 {
-		t.Fatalf("ParseDSN work_mem=UNLIMITED = (%+v, %v), want UnlimitedWorkMem=true", unlimUpper, err)
-	}
-
-	sqlDB, err := sql.Open("ghala", ":memory:?work_mem=unlimited")
+	sqlDB, err := sql.Open("ghala", ":memory:?work_mem=9223372036854775807")
 	if err != nil {
-		t.Fatalf("sql.Open work_mem=unlimited: %v", err)
+		t.Fatalf("sql.Open large work_mem: %v", err)
 	}
 	defer func() { _ = sqlDB.Close() }()
 	if _, err := sqlDB.ExecContext(context.Background(), `
-		create table t_unlim { id = int primary_key, v = text };
-		insert t_unlim [{ id = 1, v = "a" }, { id = 2, v = "b" }];
+		create table t_large_mem { id = int primary_key, v = text };
+		insert t_large_mem [{ id = 1, v = "a" }, { id = 2, v = "b" }];
 	`); err != nil {
-		t.Fatalf("Exec unlimited: %v", err)
+		t.Fatalf("Exec large work_mem: %v", err)
 	}
 	var topID int64
 	if err := sqlDB.QueryRowContext(
 		context.Background(),
-		`from t_unlim | sort { -id } | select { id } | take 1`,
+		`from t_large_mem | sort { -id } | select { id } | take 1`,
 	).Scan(&topID); err != nil || topID != 2 {
-		t.Fatalf("Query unlimited sort = (%d, %v), want (2, nil)", topID, err)
+		t.Fatalf("Query large work_mem sort = (%d, %v), want (2, nil)", topID, err)
 	}
 }

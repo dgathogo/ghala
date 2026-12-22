@@ -77,7 +77,7 @@ type User struct {
 func main() {
 	ctx := context.Background()
 
-	// Use ghala.OpenSQL("./data.ghala") for *sql.DB, or ":memory:" for in-memory.
+	// Use db.SQLDB() or sql.Open("ghala", "./data.ghala") for *sql.DB, or ":memory:" for in-memory.
 	db, err := ghala.Open("./data.ghala")
 	if err != nil {
 		log.Fatalf("open: %v", err)

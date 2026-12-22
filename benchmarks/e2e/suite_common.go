@@ -8,8 +8,6 @@ import (
 	"runtime"
 	"slices"
 	"time"
-
-	"ghala.dev"
 )
 
 type suiteConfig struct {
@@ -79,7 +77,7 @@ func openEngine(ctx context.Context, engine, path, durability, sqliteSync string
 			return nil, err
 		}
 	case "ghala":
-		db, err = ghala.OpenSQL(path + "?durability=" + durability)
+		db, err = sql.Open("ghala", path+"?durability="+durability)
 		if err != nil {
 			return nil, err
 		}

@@ -80,20 +80,13 @@ func WithCacheSize(bytes int64) Option {
 }
 
 // WithWorkMem sets the per-query operator working memory limit in bytes.
+// Passing 0 uses the default (64 MiB); pass a large cap (up to math.MaxInt64) for no practical limit.
 func WithWorkMem(bytes int64) Option {
 	return optionFunc(func(cfg *db.Options) error {
 		if bytes < 0 {
 			return fmt.Errorf("%w: negative work memory %d", ErrInvalidArgument, bytes)
 		}
 		cfg.WorkMemBytes = bytes
-		return nil
-	})
-}
-
-// WithUnlimitedWorkMem disables the per-query operator working memory cap.
-func WithUnlimitedWorkMem() Option {
-	return optionFunc(func(cfg *db.Options) error {
-		cfg.UnlimitedWorkMem = true
 		return nil
 	})
 }

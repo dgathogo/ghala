@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -413,12 +414,6 @@ func TestTransactionsSessionPreparedStmtAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginRead: %v", err)
 	}
-	if _, err := rtx.Exec(ctx, `insert users [{ id = 6, name = "X", email = "x@example.com" }]`); !errors.Is(
-		err,
-		ghala.ErrReadOnly,
-	) {
-		t.Fatalf("rtx write err = %v, want ErrReadOnly", err)
-	}
 	if err := rtx.QueryRow(ctx, `from users | filter id == 5 | select { name }`).Scan(&gotName); err != nil ||
 		gotName != "Eve" {
 		t.Fatalf("rtx QueryRow name=%q err=%v", gotName, err)
@@ -541,9 +536,6 @@ func TestNilSafetyAndClosedGuards(t *testing.T) {
 	}
 	if err := nilRTx.QueryRow(ctx, "from t").Err(); !errors.Is(err, ghala.ErrTxState) {
 		t.Fatalf("nilRTx.QueryRow = %v", err)
-	}
-	if _, err := nilRTx.Exec(ctx, "from t"); !errors.Is(err, ghala.ErrTxState) {
-		t.Fatalf("nilRTx.Exec = %v", err)
 	}
 	if _, err := nilRTx.Verify(ctx); !errors.Is(err, ghala.ErrTxState) {
 		t.Fatalf("nilRTx.Verify = %v", err)
@@ -1325,17 +1317,14 @@ func TestPublicAPISurfaceAndNestedPointers(t *testing.T) {
 	wg.Wait()
 }
 
-func TestOpenSQLAndDBSQLDB(t *testing.T) {
+func TestSQLOpenAndDBSQLDB(t *testing.T) {
 	ctx := t.Context()
 	dbPath := filepath.Join(t.TempDir(), "opensql.ghala")
 
-	// OpenSQL with DSN query params + Option overrides.
-	sqlDB, err := ghala.OpenSQL(
-		dbPath+"?durability=os-crash&busy_timeout=1s",
-		ghala.WithCacheSize(2<<20),
-	)
+	// sql.Open("ghala", dsn) with DSN query params.
+	sqlDB, err := sql.Open("ghala", dbPath+"?durability=os-crash&busy_timeout=1s&cache_size=2097152")
 	if err != nil {
-		t.Fatalf("OpenSQL: %v", err)
+		t.Fatalf("sql.Open: %v", err)
 	}
 	if _, err := sqlDB.ExecContext(ctx, `create table t { id = int primary_key, v = text }`); err != nil {
 		_ = sqlDB.Close()
@@ -1355,13 +1344,13 @@ func TestOpenSQLAndDBSQLDB(t *testing.T) {
 		t.Fatalf("got = %q, want one", got)
 	}
 	if err := sqlDB.Close(); err != nil {
-		t.Fatalf("OpenSQL Close: %v", err)
+		t.Fatalf("sqlDB Close: %v", err)
 	}
 
-	// Reopen via ghala.Open (proves OpenSQL.Close released the exclusive lock & closed the engine).
+	// Reopen via ghala.Open (proves sqlDB.Close released the exclusive lock & closed the engine).
 	d, err := ghala.Open(dbPath, ghala.WithNoCreate(true))
 	if err != nil {
-		t.Fatalf("ghala.Open after OpenSQL.Close: %v", err)
+		t.Fatalf("ghala.Open after sqlDB.Close: %v", err)
 	}
 	defer func() { _ = d.Close() }()
 
@@ -1391,22 +1380,21 @@ func TestOpenSQLAndDBSQLDB(t *testing.T) {
 		t.Fatalf("d.Close: %v", err)
 	}
 
-	// OpenSQL with DSN encryption_key overridden by WithEncryption Option.
+	// Encrypted DB shared with database/sql via (*DB).SQLDB().
 	encPath := filepath.Join(t.TempDir(), "enc_override.ghala")
-	dsnKeyHex := "0000000000000000000000000000000000000000000000000000000000000001"
 	optKey := bytes.Repeat([]byte{0x7e}, 32)
-	encDB, err := ghala.OpenSQL(encPath+"?encryption_key="+dsnKeyHex, ghala.WithEncryption(optKey))
+	encNative, err := ghala.Open(encPath, ghala.WithEncryption(optKey))
 	if err != nil {
-		t.Fatalf("OpenSQL WithEncryption override: %v", err)
+		t.Fatalf("ghala.Open WithEncryption: %v", err)
 	}
-	if _, err := encDB.ExecContext(ctx, `create table k { id = int primary_key }`); err != nil {
-		_ = encDB.Close()
-		t.Fatalf("encDB DDL: %v", err)
+	if _, err := encNative.SQLDB().ExecContext(ctx, `create table k { id = int primary_key }`); err != nil {
+		_ = encNative.Close()
+		t.Fatalf("encNative.SQLDB DDL: %v", err)
 	}
-	if err := encDB.Close(); err != nil {
-		t.Fatalf("encDB.Close: %v", err)
+	if err := encNative.Close(); err != nil {
+		t.Fatalf("encNative.Close: %v", err)
 	}
-	// Reopen with optKey confirms optKey won over DSN key.
+	// Reopen with optKey confirms encryption was applied.
 	reopenDB, err := ghala.Open(encPath, ghala.WithEncryption(optKey), ghala.WithNoCreate(true))
 	if err != nil {
 		t.Fatalf("reopen encrypted with optKey: %v", err)
@@ -1610,39 +1598,43 @@ func TestDB_DumpSchemaAndOptionToDSNParity(t *testing.T) {
 		t.Fatalf("DumpSchema restore row count = %d, want 0", cnt)
 	}
 
-	// Verify Option-over-DSN precedence and parity via OpenSQL for all string-serializable options.
-	key := bytes.Repeat([]byte{0x7a}, 32)
+	// Verify DSN parity via sql.Open("ghala", dsn) for all string-serializable options.
+	keyHex := strings.Repeat("7a", 32)
 	dbPath := filepath.Join(t.TempDir(), "parity.ghala")
 	dsn := dbPath + "?durability=process-crash&cache_size=2097152&work_mem=1048576" +
 		"&max_wal_size=8388608&max_value_bytes=65536&busy_timeout=1500ms" +
-		"&auto_checkpoint=32&read_only=false" +
-		"&no_create=false&reserved_bytes=32&plan_cache_size=16"
-	sqlDB, err := ghala.OpenSQL(dsn, ghala.WithEncryption(key), ghala.WithPlanCacheSize(32))
+		"&auto_checkpoint=32&read_only=false&encryption_key=" + keyHex +
+		"&no_create=false&reserved_bytes=32&plan_cache_size=32"
+	sqlDB, err := sql.Open("ghala", dsn)
 	if err != nil {
-		t.Fatalf("OpenSQL parity: %v", err)
+		t.Fatalf("sql.Open parity: %v", err)
 	}
 	if _, err := sqlDB.ExecContext(ctx, `create table t { id = int primary_key }; insert t [{ id = 1 }];`); err != nil {
 		_ = sqlDB.Close()
-		t.Fatalf("OpenSQL Exec: %v", err)
+		t.Fatalf("sql.Open Exec: %v", err)
 	}
 	_ = sqlDB.Close()
 
-	roSQL, err := ghala.OpenSQL(dbPath+"?read_only=true", ghala.WithEncryption(key))
+	roSQL, err := sql.Open("ghala", dbPath+"?read_only=true&encryption_key="+keyHex)
 	if err != nil {
-		t.Fatalf("OpenSQL read_only: %v", err)
+		t.Fatalf("sql.Open read_only: %v", err)
 	}
 	defer func() { _ = roSQL.Close() }()
 	var got int64
 	if err := roSQL.QueryRowContext(ctx, `from t | select { id }`).Scan(&got); err != nil || got != 1 {
-		t.Fatalf("OpenSQL ro query = (%d, %v), want (1, nil)", got, err)
+		t.Fatalf("sql.Open ro query = (%d, %v), want (1, nil)", got, err)
 	}
 	if _, err := roSQL.ExecContext(ctx, `insert t [{ id = 2 }]`); !errors.Is(err, ghala.ErrReadOnly) {
-		t.Fatalf("OpenSQL ro write = %v, want ErrReadOnly", err)
+		t.Fatalf("sql.Open ro write = %v, want ErrReadOnly", err)
 	}
 	_ = roSQL.Close()
-	noCreateSQL, err := ghala.OpenSQL(dbPath+"?no_create=true", ghala.WithEncryption(key))
+	noCreateSQL, err := sql.Open("ghala", dbPath+"?no_create=true&encryption_key="+keyHex)
 	if err != nil {
-		t.Fatalf("OpenSQL no_create: %v", err)
+		t.Fatalf("sql.Open no_create: %v", err)
+	}
+	if err := noCreateSQL.PingContext(ctx); err != nil {
+		_ = noCreateSQL.Close()
+		t.Fatalf("sql.Open no_create ping: %v", err)
 	}
 	_ = noCreateSQL.Close()
 }
@@ -1702,55 +1694,35 @@ func TestPublicAPI_SentinelsUnimplementedAndGrammarHeadroom(t *testing.T) {
 	}
 }
 
-func TestWithUnlimitedWorkMem(t *testing.T) {
+func TestWithLargeWorkMemCap(t *testing.T) {
 	ctx := t.Context()
 
-	if _, err := ghala.Open(
-		":memory:",
-		ghala.WithUnlimitedWorkMem(),
-		ghala.WithWorkMem(1024),
-	); !errors.Is(err, ghala.ErrInvalidArgument) {
-		t.Fatalf("Unlimited+WorkMem err = %v, want ErrInvalidArgument", err)
-	}
-	if _, err := ghala.Open(
-		":memory:",
-		ghala.WithWorkMem(1024),
-		ghala.WithUnlimitedWorkMem(),
-	); !errors.Is(err, ghala.ErrInvalidArgument) {
-		t.Fatalf("WorkMem+Unlimited err = %v, want ErrInvalidArgument", err)
-	}
-	dZero, err := ghala.Open(":memory:", ghala.WithUnlimitedWorkMem(), ghala.WithWorkMem(0))
-	if err != nil {
-		t.Fatalf("Unlimited+WorkMem(0) failed: %v", err)
-	}
-	_ = dZero.Close()
-
-	// Prove a tiny WorkMemBytes fails the same sort/DML workload that UnlimitedWorkMem completes.
+	// Prove a tiny WorkMemBytes fails the same sort/DML workload that a large cap completes.
 	tiny, err := ghala.Open(":memory:", ghala.WithWorkMem(128))
 	if err != nil {
 		t.Fatalf("Open tiny: %v", err)
 	}
 	defer func() { _ = tiny.Close() }()
-	unlim, err := ghala.Open(":memory:", ghala.WithUnlimitedWorkMem())
+	large, err := ghala.Open(":memory:", ghala.WithWorkMem(math.MaxInt64))
 	if err != nil {
-		t.Fatalf("Open unlimited: %v", err)
+		t.Fatalf("Open large: %v", err)
 	}
-	defer func() { _ = unlim.Close() }()
+	defer func() { _ = large.Close() }()
 
 	setup := `create table nums { id = int primary_key, payload = text };`
 	if _, err := tiny.Exec(ctx, setup); err != nil {
 		t.Fatalf("tiny create: %v", err)
 	}
-	if _, err := unlim.Exec(ctx, setup); err != nil {
-		t.Fatalf("unlim create: %v", err)
+	if _, err := large.Exec(ctx, setup); err != nil {
+		t.Fatalf("large create: %v", err)
 	}
 	for i := range 25 {
 		q := fmt.Sprintf(`insert nums [{ id = %d, payload = "%s" }]`, i, strings.Repeat("x", 128))
 		if _, err := tiny.Exec(ctx, q); err != nil {
 			t.Fatalf("tiny insert %d: %v", i, err)
 		}
-		if _, err := unlim.Exec(ctx, q); err != nil {
-			t.Fatalf("unlim insert %d: %v", i, err)
+		if _, err := large.Exec(ctx, q); err != nil {
+			t.Fatalf("large insert %d: %v", i, err)
 		}
 	}
 
@@ -1766,50 +1738,31 @@ func TestWithUnlimitedWorkMem(t *testing.T) {
 		t.Fatalf("tiny sort err = %v, want ErrMemoryLimitExceeded", err)
 	}
 
-	uRows, err := unlim.Query(ctx, sortQuery)
+	lRows, err := large.Query(ctx, sortQuery)
 	if err != nil {
-		t.Fatalf("unlimited sort query: %v", err)
+		t.Fatalf("large sort query: %v", err)
 	}
 	var count int
-	for uRows.Next() {
+	for lRows.Next() {
 		count++
 	}
-	if err := uRows.Err(); err != nil {
-		_ = uRows.Close()
-		t.Fatalf("unlimited sort rows: %v", err)
+	if err := lRows.Err(); err != nil {
+		_ = lRows.Close()
+		t.Fatalf("large sort rows: %v", err)
 	}
-	_ = uRows.Close()
+	_ = lRows.Close()
 	if count != 25 {
-		t.Fatalf("unlimited sort rows = %d, want 25", count)
+		t.Fatalf("large sort rows = %d, want 25", count)
 	}
 
-	// Prove newStmtContext enforces tight WorkMem (and bypasses under WithUnlimitedWorkMem).
+	// Prove newStmtContext enforces tight WorkMem (and completes with large cap).
 	ddlStmt := `create text index idx_nums_payload on nums { payload }`
 	if _, err := tiny.Exec(ctx, ddlStmt); !errors.Is(err, ghala.ErrMemoryLimitExceeded) {
 		t.Fatalf("tiny DDL err = %v, want ErrMemoryLimitExceeded", err)
 	}
-	if _, err := unlim.Exec(ctx, ddlStmt); err != nil {
-		t.Fatalf("unlimited DDL err = %v", err)
+	if _, err := large.Exec(ctx, ddlStmt); err != nil {
+		t.Fatalf("large DDL err = %v", err)
 	}
-
-	// Prove OpenSQL rejects conflicting DSN work_mem + Option and accepts compatible WithWorkMem(0).
-	if _, err := ghala.OpenSQL(":memory:?work_mem=unlimited", ghala.WithWorkMem(1024)); !errors.Is(
-		err,
-		ghala.ErrInvalidArgument,
-	) {
-		t.Fatalf("OpenSQL unlimited+WorkMem err = %v, want ErrInvalidArgument", err)
-	}
-	if _, err := ghala.OpenSQL(":memory:?work_mem=1024", ghala.WithUnlimitedWorkMem()); !errors.Is(
-		err,
-		ghala.ErrInvalidArgument,
-	) {
-		t.Fatalf("OpenSQL 1024+Unlimited err = %v, want ErrInvalidArgument", err)
-	}
-	sqlUnlim, err := ghala.OpenSQL(":memory:?work_mem=unlimited", ghala.WithWorkMem(0))
-	if err != nil {
-		t.Fatalf("OpenSQL unlimited+WorkMem(0) failed: %v", err)
-	}
-	_ = sqlUnlim.Close()
 }
 
 func TestDB_StorageStats(t *testing.T) {
@@ -2321,10 +2274,10 @@ func TestSQLDB_PublicSyntaxAndSemanticErrors(t *testing.T) {
 
 	const createItems = `create table items { id = int primary_key, name = text not_null }`
 
-	t.Run("OpenSQL", func(t *testing.T) {
-		sqlDB, err := ghala.OpenSQL(":memory:")
+	t.Run("sql_Open", func(t *testing.T) {
+		sqlDB, err := sql.Open("ghala", ":memory:")
 		if err != nil {
-			t.Fatalf("OpenSQL: %v", err)
+			t.Fatalf("sql.Open: %v", err)
 		}
 		defer func() { _ = sqlDB.Close() }()
 		if _, err := sqlDB.ExecContext(ctx, createItems); err != nil {

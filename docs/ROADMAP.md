@@ -36,7 +36,7 @@ Ghala is a pure-Go (`CGO_ENABLED=0`), zero-dependency, embedded relational datab
    - Vectorized execution pairs `internal/eval`'s typed columnar `Chunk` vectors and per-query `MemoryAccount` (`WorkMem` cap) with `internal/exec`'s uniform operator traits (`Children()`, `Explain()`, `Stats()`, `Rebind()`), returning `ErrMemoryLimitExceeded` instead of OOMing on large unindexed sorts, joins, or aggregations.
 6. **Native `*ghala.DB` Go API and `database/sql` Adapter (`ghala`, `internal/db`, `internal/driver`)**
    - `*ghala.DB` (`ghala.Open(path, opts...)`) is the primary public Go API with typed functional `Option`s (`WithDurability`, `WithCacheSize`, `WithWorkMem`, `WithMaxWALSize`, `WithReadOnly`, `WithFS`, `WithEncryption`, `WithTraceHooks`), zero-allocation `rows.ScanStruct(&u)`, lock diagnostics, and explicit instance ownership.
-   - `database/sql` support sits on top via `ghala.OpenSQL` / `db.SQLDB()` / `driver.Connector`.
+   - `database/sql` support sits on top via `db.SQLDB()` / `sql.Open("ghala", dsn)` / `driver.Connector`.
 
 ---
 

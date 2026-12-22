@@ -253,6 +253,24 @@ func TestHandler_AllRoutesAndGuards(t *testing.T) {
 			t.Fatalf("GET /explain status=%d want 405", getExp.Code)
 		}
 
+		// Default handler allows inline `explain analyze` even when request analyze is omitted/false.
+		inlineRec := httptest.NewRecorder()
+		inlineReq := httptest.NewRequest(
+			http.MethodPost,
+			"/explain",
+			strings.NewReader(`{"query":"explain analyze from notes"}`),
+		)
+		h.ServeHTTP(inlineRec, inlineReq)
+		if inlineRec.Code != http.StatusOK {
+			t.Fatalf("default inline explain analyze status=%d want 200 (%s)", inlineRec.Code, inlineRec.Body.String())
+		}
+		var inlineRep struct {
+			Analyze bool `json:"analyze"`
+		}
+		if err := json.Unmarshal(inlineRec.Body.Bytes(), &inlineRep); err != nil || !inlineRep.Analyze {
+			t.Fatalf("default inline explain analyze report = (%+v, %v), want analyze=true", inlineRep, err)
+		}
+
 		// AllowExplainAnalyze(false) rejects analyze:true with 403
 		hNoAnalyze := diag.NewHandler(d, diag.WithAllowExplainAnalyze(false))
 		forbRec := httptest.NewRecorder()

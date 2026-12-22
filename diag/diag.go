@@ -52,7 +52,8 @@ func WithMaxExplainBodyBytes(n int64) Option {
 	}
 }
 
-// WithAllowExplainAnalyze controls whether POST /explain permits {"analyze": true} execution (default true).
+// WithAllowExplainAnalyze controls whether POST /explain permits {"analyze": true}
+// and inline `explain analyze ...` execution (default true).
 func WithAllowExplainAnalyze(allow bool) Option {
 	return func(c *config) {
 		c.allowExplainAnalyze = allow
@@ -332,12 +333,13 @@ func NewHandler(db *ghala.DB, opts ...Option) http.Handler {
 			writeMappedDBError(w, fmt.Errorf("%w: explain analyze is disabled", ghala.ErrReadOnly))
 			return
 		}
-		rep, err := d.Explain(
-			r.Context(),
-			req.Query,
-			ghala.WithExplainAnalyze(req.Analyze),
-			ghala.WithExplainAllowAnalyze(cfg.allowExplainAnalyze),
-		)
+		var explainOpts []ghala.ExplainOption
+		if !cfg.allowExplainAnalyze {
+			explainOpts = append(explainOpts, ghala.WithExplainAnalyze(false))
+		} else if req.Analyze {
+			explainOpts = append(explainOpts, ghala.WithExplainAnalyze(true))
+		}
+		rep, err := d.Explain(r.Context(), req.Query, explainOpts...)
 		if err != nil {
 			writeMappedDBError(w, err)
 			return
