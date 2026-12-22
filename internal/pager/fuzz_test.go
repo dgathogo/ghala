@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"ghala.dev/internal/page"
+	"ghala.dev/internal/vfs"
 	"ghala.dev/internal/vfs/simvfs"
 )
 
@@ -148,6 +149,134 @@ func FuzzPagerCrashRecovery(f *testing.F) {
 				t.Fatalf("Close: %v", err)
 			}
 			p = nil
+		}
+	})
+}
+
+func FuzzCorruptFileOpenAndInspect(f *testing.F) {
+	readMemFile := func(fs vfs.FS, path string) []byte {
+		fh, err := fs.Open(path, vfs.OpenOptions{ReadOnly: true})
+		if err != nil {
+			return nil
+		}
+		defer func() { _ = fh.Close() }()
+		sz, err := fh.Size()
+		if err != nil || sz <= 0 {
+			return nil
+		}
+		out := make([]byte, sz)
+		n, _ := fh.ReadAt(out, 0)
+		return out[:n]
+	}
+
+	buildSeed := func(encrypted bool) ([]byte, []byte) {
+		fs := vfs.NewMemFS()
+		var key []byte
+		if encrypted {
+			key = testKey(9)
+		}
+		ctx := f.Context()
+		p, err := Open(ctx, "seed.db", Options{
+			FS:             fs,
+			EncryptionKey:  key,
+			CacheSizeBytes: MinCacheFrames * page.PageSize,
+			Durability:     DurabilityProcessCrash,
+		})
+		if err != nil {
+			f.Fatalf("seed Open: %v", err)
+		}
+		if err := p.Update(ctx, func(rw PageReadWriter) error {
+			w, err := rw.AllocPage(ctx, page.KindTableLeaf)
+			if err != nil {
+				return err
+			}
+			writePatternPage(w, 42)
+			w.Release()
+			return nil
+		}); err != nil {
+			f.Fatalf("seed Update: %v", err)
+		}
+		if err := p.Close(); err != nil {
+			f.Fatalf("seed Close: %v", err)
+		}
+		return readMemFile(fs, "seed.db"), readMemFile(fs, "seed.db-wal")
+	}
+
+	plainDB, plainWAL := buildSeed(false)
+	encDB, encWAL := buildSeed(true)
+	f.Add(plainDB, plainWAL, false)
+	f.Add(encDB, encWAL, true)
+	f.Add([]byte{}, []byte{}, false)
+	f.Add(make([]byte, 512), make([]byte, 128), false)
+	f.Add(plainDB[:min(len(plainDB), page.PageSize)], []byte{1, 2, 3}, false)
+
+	f.Fuzz(func(t *testing.T, dbBytes, walBytes []byte, encrypted bool) {
+		const maxFileBytes = 64 << 10
+		if len(dbBytes) > maxFileBytes {
+			dbBytes = dbBytes[:maxFileBytes]
+		}
+		if len(walBytes) > maxFileBytes {
+			walBytes = walBytes[:maxFileBytes]
+		}
+		fs := vfs.NewMemFS()
+		writeFile := func(name string, data []byte) {
+			fh, err := fs.Open(name, vfs.OpenOptions{Create: true, Truncate: true})
+			if err != nil {
+				t.Fatalf("fs.Open(%s): %v", name, err)
+			}
+			if len(data) > 0 {
+				if _, err := fh.WriteAt(data, 0); err != nil {
+					_ = fh.Close()
+					t.Fatalf("WriteAt(%s): %v", name, err)
+				}
+			}
+			if err := fh.Close(); err != nil {
+				t.Fatalf("Close(%s): %v", name, err)
+			}
+		}
+		writeFile("fuzz.db", dbBytes)
+		if len(walBytes) > 0 {
+			writeFile("fuzz.db-wal", walBytes)
+		}
+
+		var key []byte
+		if encrypted {
+			key = testKey(9)
+		}
+		iopts := InspectOptions{FS: fs, EncryptionKey: key}
+		_, _ = InspectHeader(fs, "fuzz.db", iopts)
+		_, _ = InspectWAL(fs, "fuzz.db", iopts)
+		_, _ = InspectPage(fs, "fuzz.db", page.ID(0), iopts)
+		_, _ = InspectPage(fs, "fuzz.db", page.ID(1), iopts)
+		_, _ = InspectFreelist(fs, "fuzz.db", iopts)
+
+		ctx := t.Context()
+		for _, ro := range []bool{true, false} {
+			p, err := Open(ctx, "fuzz.db", Options{
+				FS:             fs,
+				ReadOnly:       ro,
+				EncryptionKey:  key,
+				CacheSizeBytes: MinCacheFrames * page.PageSize,
+				Durability:     DurabilityProcessCrash,
+				NoCreate:       true,
+			})
+			if err != nil {
+				continue
+			}
+			_ = p.View(ctx, func(rtx *ReadTx) error {
+				if v, verr := rtx.ReadPage(ctx, page.ID(0)); verr == nil {
+					v.Release()
+				}
+				if v, verr := rtx.ReadPage(ctx, page.ID(1)); verr == nil {
+					v.Release()
+				}
+				_, _ = p.VerifyFreeList(ctx, rtx)
+				if pinned := rtx.PinnedCount(); pinned != 0 {
+					t.Fatalf("pin leak (ro=%v): %d", ro, pinned)
+				}
+				return nil
+			})
+			_ = p.Close()
 		}
 	})
 }

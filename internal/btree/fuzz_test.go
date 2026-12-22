@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	"ghala.dev/internal/page"
+	"ghala.dev/internal/pager"
 	"ghala.dev/internal/record"
+	"ghala.dev/internal/vfs"
 )
 
 func FuzzTableBTreeOps(f *testing.F) {
@@ -253,6 +255,181 @@ func FuzzSecondaryIndexOps(f *testing.F) {
 		}
 		if err != nil || idx != len(wantEntries) {
 			t.Fatalf("index cursor scan count=%d want=%d err=%v", idx, len(wantEntries), err)
+		}
+	})
+}
+
+func FuzzCorruptBTreePageDecode(f *testing.F) {
+	// Extract valid table leaf and index leaf payload images as seeds.
+	extractSeed := func(isIndex bool) []byte {
+		p, err := pager.Open(f.Context(), "seed_btree.db", pager.Options{
+			FS:         vfs.NewMemFS(),
+			Durability: pager.DurabilityProcessCrash,
+		})
+		if err != nil {
+			f.Fatalf("seed Open: %v", err)
+		}
+		defer func() { _ = p.Close() }()
+		ctx := f.Context()
+		var root page.ID
+		if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+			if isIndex {
+				idx, err := CreateIndex(ctx, rw, true)
+				if err != nil {
+					return err
+				}
+				root = idx.Root
+				spec := []record.KeyColumnSpec{{Type: record.TypeInt, NullsFirst: true}}
+				k, err := record.EncodeKey(nil, spec, []record.Value{record.IntValue(7)})
+				if err != nil {
+					return err
+				}
+				return idx.Insert(ctx, rw, k, false, 42, []byte("inc"))
+			}
+			tbl, err := CreateTable(ctx, rw)
+			if err != nil {
+				return err
+			}
+			root = tbl.Root
+			return tbl.Insert(ctx, rw, 7, []byte("hello-world"))
+		}); err != nil {
+			f.Fatalf("seed setup: %v", err)
+		}
+		var out []byte
+		if err := p.View(ctx, func(rtx *pager.ReadTx) error {
+			v, err := rtx.ReadPage(ctx, root)
+			if err != nil {
+				return err
+			}
+			defer v.Release()
+			hdr := v.TypeHeader()
+			pay := v.Payload()
+			out = make([]byte, len(hdr)+len(pay))
+			copy(out, hdr)
+			copy(out[len(hdr):], pay)
+			return nil
+		}); err != nil {
+			f.Fatalf("seed read: %v", err)
+		}
+		return out
+	}
+
+	tblSeed := extractSeed(false)
+	idxSeed := extractSeed(true)
+	f.Add(tblSeed, uint8(0), int64(7))
+	f.Add(idxSeed, uint8(2), int64(7))
+	f.Add(tblSeed[:min(len(tblSeed), 16)], uint8(1), int64(0))
+	f.Add([]byte{}, uint8(3), int64(-1))
+	f.Add(make([]byte, 64), uint8(0), int64(1))
+
+	f.Fuzz(func(t *testing.T, raw []byte, mode uint8, key int64) {
+		ctx := t.Context()
+		p := openMemPager(t, false, 0)
+		defer func() { _ = p.Close() }()
+
+		isIndex := mode&2 != 0
+		var kind page.Kind
+		switch mode & 3 {
+		case 0:
+			kind = page.KindTableLeaf
+		case 1:
+			kind = page.KindTableInterior
+		case 2:
+			kind = page.KindIndexLeaf
+		case 3:
+			kind = page.KindIndexInterior
+		}
+
+		var (
+			tbl Table
+			idx Index
+		)
+		if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+			var root page.ID
+			if isIndex {
+				var err error
+				idx, err = CreateIndex(ctx, rw, mode&4 != 0)
+				if err != nil {
+					return err
+				}
+				root = idx.Root
+			} else {
+				var err error
+				tbl, err = CreateTable(ctx, rw)
+				if err != nil {
+					return err
+				}
+				root = tbl.Root
+			}
+			w, err := rw.WritePage(ctx, root)
+			if err != nil {
+				return err
+			}
+			if err := w.SetKind(kind); err != nil {
+				w.Release()
+				return err
+			}
+			hdr := w.TypeHeader()
+			pay := w.Payload()
+			clear(hdr)
+			clear(pay)
+			if len(raw) > 0 {
+				nHdr := copy(hdr, raw)
+				if nHdr < len(raw) {
+					copy(pay, raw[nHdr:])
+				}
+			}
+			w.Release()
+			return nil
+		}); err != nil {
+			t.Fatalf("setup corrupt root: %v", err)
+		}
+
+		if err := p.View(ctx, func(rtx *pager.ReadTx) error {
+			const maxScanSteps = 512
+			if isIndex {
+				var keyBuf [8]byte
+				binary.BigEndian.PutUint64(keyBuf[:], uint64(key))
+				_, _, _, _ = idx.LookupUnique(ctx, rtx, keyBuf[:])
+				if cur, cerr := idx.OpenCursor(ctx, rtx); cerr == nil {
+					ok, serr := cur.First(ctx)
+					steps := 0
+					for serr == nil && ok {
+						steps++
+						if steps > maxScanSteps {
+							_ = cur.Close()
+							t.Fatalf("index cursor exceeded %d steps on corrupt page", maxScanSteps)
+						}
+						_, _ = cur.Include(ctx)
+						ok, serr = cur.Next(ctx)
+					}
+					_ = cur.Close()
+				}
+				_, _, _ = Verify(ctx, rtx, idx.Root, VerifyOptions{ExpectedKind: page.KindIndexLeaf})
+			} else {
+				_, _, _ = tbl.GetInto(ctx, rtx, key, nil)
+				if cur, cerr := tbl.OpenCursor(ctx, rtx); cerr == nil {
+					ok, serr := cur.First(ctx)
+					steps := 0
+					for serr == nil && ok {
+						steps++
+						if steps > maxScanSteps {
+							_ = cur.Close()
+							t.Fatalf("table cursor exceeded %d steps on corrupt page", maxScanSteps)
+						}
+						_, _ = cur.Value(ctx)
+						ok, serr = cur.Next(ctx)
+					}
+					_ = cur.Close()
+				}
+				_, _, _ = Verify(ctx, rtx, tbl.Root, VerifyOptions{ExpectedKind: page.KindTableLeaf})
+			}
+			if pinned := rtx.PinnedCount(); pinned != 0 {
+				t.Fatalf("pin leak after corrupt page operations: %d", pinned)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("View: %v", err)
 		}
 	})
 }
