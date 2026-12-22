@@ -87,13 +87,11 @@ func (m *Manager) PersistCatalog(ctx context.Context, rw pager.PageReadWriter, c
 // ReadSequenceWatermark reads table's persisted sequence watermark from r's MVCC snapshot.
 // If the table exists without a KindSequence row yet, it returns (0, true, nil).
 func ReadSequenceWatermark(ctx context.Context, r pager.PageReader, table string) (int64, bool, error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return 0, false, err
-		}
-	}
-	if r == nil || table == "" {
+	if ctx == nil || r == nil || table == "" {
 		return 0, false, ErrInvalidArgument
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, false, err
 	}
 	sb := r.Superblock()
 	if sb.SchemaRootPageID == page.SuperblockPageID {
@@ -119,12 +117,14 @@ func ReadSequenceWatermark(ctx context.Context, r pager.PageReader, table string
 		tableFound bool
 		hasSeq     bool
 		seqVal     int64
+		buf        []byte
 	)
 	for ok {
-		val, err := cur.Value(ctx)
+		val, err := cur.ValueInto(ctx, buf)
 		if err != nil {
 			return 0, false, wrapCatalogErr(ctx, err)
 		}
+		buf = val
 		row, err := decodeSysRow(val)
 		if err != nil {
 			return 0, false, err
@@ -155,4 +155,58 @@ func ReadSequenceWatermark(ctx context.Context, r pager.PageReader, table string
 		return 0, true, nil
 	}
 	return seqVal, true, nil
+}
+
+// ReadAllSequenceWatermarks returns all persisted sequence watermarks keyed by
+// lowercased table name in a single sys_schema scan.
+func ReadAllSequenceWatermarks(ctx context.Context, r pager.PageReader) (map[string]int64, error) {
+	if ctx == nil || r == nil {
+		return nil, ErrInvalidArgument
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	sb := r.Superblock()
+	if sb.SchemaRootPageID == page.SuperblockPageID {
+		return nil, nil
+	}
+	if uint32(sb.SchemaRootPageID) >= r.TotalPages() {
+		return nil, ErrCorruptCatalog
+	}
+
+	sysTbl := btree.Table{Root: sb.SchemaRootPageID}
+	cur, err := sysTbl.OpenCursor(ctx, r)
+	if err != nil {
+		return nil, wrapCatalogErr(ctx, err)
+	}
+	defer func() { _ = cur.Close() }()
+
+	ok, err := cur.First(ctx)
+	if err != nil {
+		return nil, wrapCatalogErr(ctx, err)
+	}
+	out := make(map[string]int64)
+	var buf []byte
+	for ok {
+		val, err := cur.ValueInto(ctx, buf)
+		if err != nil {
+			return nil, wrapCatalogErr(ctx, err)
+		}
+		buf = val
+		row, err := decodeSysRow(val)
+		if err != nil {
+			return nil, err
+		}
+		if row.kind == KindSequence {
+			out[strings.ToLower(row.seq.tableName)] = row.seq.sequenceVal
+		}
+		ok, err = cur.Next(ctx)
+		if err != nil {
+			return nil, wrapCatalogErr(ctx, err)
+		}
+	}
+	if err := cur.Close(); err != nil {
+		return nil, wrapCatalogErr(ctx, err)
+	}
+	return out, nil
 }

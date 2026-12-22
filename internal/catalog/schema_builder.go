@@ -561,6 +561,17 @@ func buildValidatedTable(cat *Catalog, t TableDef) (*TableDef, error) {
 		if col.PrimaryKey {
 			col.Nullable = false
 		}
+	}
+	if tbl.maxColumnID < maxColID {
+		tbl.maxColumnID = maxColID
+	}
+
+	if err := syncTablePK(tbl, seenCols); err != nil {
+		return nil, err
+	}
+	// Validate Nullable-dependent InitialDefault and AutoIncrement after PKColumns promotion.
+	for i := range tbl.Columns {
+		col := &tbl.Columns[i]
 		if col.HasInitialDefault && !col.Nullable && col.InitialDefault.IsNull() {
 			return nil, fmt.Errorf("%w: non-nullable column %s.%s cannot have NULL InitialDefault",
 				ErrInvalidSchema, tbl.Name, col.Name)
@@ -576,11 +587,7 @@ func buildValidatedTable(cat *Catalog, t TableDef) (*TableDef, error) {
 			autoIncCol = col.Name
 		}
 	}
-	if tbl.maxColumnID < maxColID {
-		tbl.maxColumnID = maxColID
-	}
-
-	if err := syncTablePKAndSequence(tbl, seenCols, autoIncCol); err != nil {
+	if err := syncTableSequence(tbl, seenCols, autoIncCol); err != nil {
 		return nil, err
 	}
 	if err := syncAndValidateTableChecks(cat, tbl, seenCols); err != nil {
@@ -626,12 +633,16 @@ func syncAndValidateTableChecks(cat *Catalog, tbl *TableDef, seenCols map[string
 	}
 
 	var synced []CheckDef
+	var prqlCols []ir.Column
 	for i := range tbl.Columns {
 		col := &tbl.Columns[i]
 		if col.CheckText == "" {
 			continue
 		}
-		normalized, err := validateTableColumnCheck(cat, tbl, i)
+		if prqlCols == nil {
+			prqlCols = cat.TablePRQLColumns(tbl)
+		}
+		normalized, err := validateTableColumnCheck(cat, tbl, i, prqlCols)
 		if err != nil {
 			return fmt.Errorf("%w: %s.%s check: %w", ErrInvalidSchema, tbl.Name, col.Name, err)
 		}
@@ -650,9 +661,9 @@ func syncAndValidateTableChecks(cat *Catalog, tbl *TableDef, seenCols map[string
 	return nil
 }
 
-func validateTableColumnCheck(cat *Catalog, tbl *TableDef, targetIdx int) (string, error) {
+func validateTableColumnCheck(cat *Catalog, tbl *TableDef, targetIdx int, prqlCols []ir.Column) (string, error) {
 	col := tbl.Columns[targetIdx]
-	expr, err := prql.CompileTableExpr(col.CheckText, tbl.Name, cat.TablePRQLColumns(tbl), cat)
+	expr, err := prql.CompileTableExpr(col.CheckText, tbl.Name, prqlCols, cat)
 	if err != nil {
 		return "", fmt.Errorf("invalid check expression %q: %w", col.CheckText, err)
 	}
@@ -665,7 +676,7 @@ func validateTableColumnCheck(cat *Catalog, tbl *TableDef, targetIdx int) (strin
 	return ir.FormatExpr(expr)
 }
 
-func syncTablePKAndSequence(tbl *TableDef, seenCols map[string]int, autoIncCol string) error {
+func syncTablePK(tbl *TableDef, seenCols map[string]int) error {
 	if len(tbl.PKColumns) == 0 {
 		for _, col := range tbl.Columns {
 			if col.PrimaryKey {
@@ -673,14 +684,27 @@ func syncTablePKAndSequence(tbl *TableDef, seenCols map[string]int, autoIncCol s
 			}
 		}
 	} else {
+		seenPK := make(map[string]struct{}, len(tbl.PKColumns))
 		for i, pkName := range tbl.PKColumns {
 			idx, ok := seenCols[strings.ToLower(pkName)]
 			if !ok {
 				return fmt.Errorf("%w: primary key column %q not found in %q", ErrInvalidSchema, pkName, tbl.Name)
 			}
+			pkKey := strings.ToLower(tbl.Columns[idx].Name)
+			if _, dup := seenPK[pkKey]; dup {
+				return fmt.Errorf("%w: duplicate primary key column %q", ErrInvalidSchema, pkName)
+			}
+			seenPK[pkKey] = struct{}{}
 			tbl.PKColumns[i] = tbl.Columns[idx].Name
 			tbl.Columns[idx].PrimaryKey = true
 			tbl.Columns[idx].Nullable = false
+		}
+		for _, col := range tbl.Columns {
+			if col.PrimaryKey {
+				if _, ok := seenPK[strings.ToLower(col.Name)]; !ok {
+					return fmt.Errorf("%w: conflicting primary key definitions on %q", ErrInvalidSchema, tbl.Name)
+				}
+			}
 		}
 	}
 
@@ -690,7 +714,10 @@ func syncTablePKAndSequence(tbl *TableDef, seenCols map[string]int, autoIncCol s
 	} else {
 		tbl.ClusteredPK = false
 	}
+	return nil
+}
 
+func syncTableSequence(tbl *TableDef, seenCols map[string]int, autoIncCol string) error {
 	if tbl.SequenceVal < 0 {
 		return fmt.Errorf("%w: negative SequenceVal %d on table %q", ErrInvalidSchema, tbl.SequenceVal, tbl.Name)
 	}
@@ -908,6 +935,18 @@ func formatTableCanonicalDDL(cat *Catalog, tbl *TableDef) (string, error) {
 					return "", err
 				}
 				col.DefaultExpr = defExpr
+			} else {
+				return "", fmt.Errorf("%w: %s.%s has HasDefault=true with empty default expression",
+					ErrInvalidSchema, tbl.Name, col.Name)
+			}
+			if err := validateExprPurity(defExpr, false, true); err != nil {
+				return "", fmt.Errorf("%w: %s.%s default: %w", ErrInvalidSchema, tbl.Name, col.Name, err)
+			}
+			if !col.Nullable {
+				if lit, isLit := defExpr.(*ir.Literal); isLit && (lit.Type == ir.TypeNull || lit.Value == nil) {
+					return "", fmt.Errorf("%w: non-nullable column %s.%s cannot default to null",
+						ErrInvalidSchema, tbl.Name, col.Name)
+				}
 			}
 		}
 		if col.CheckText != "" && col.CheckName == "" {

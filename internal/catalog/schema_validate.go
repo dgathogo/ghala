@@ -14,7 +14,7 @@ import (
 func (b *Builder) validateForeignKeys(cat *Catalog) error {
 	for _, t := range cat.Tables() {
 		for i := range t.ForeignKeys {
-			if err := validateForeignKeyDef(cat, t, &t.ForeignKeys[i]); err != nil {
+			if err := validateForeignKeyDef(cat, t, &t.ForeignKeys[i], true); err != nil {
 				return err
 			}
 		}

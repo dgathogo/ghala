@@ -79,7 +79,7 @@ func copyCatalogToBuilder(b *Builder, cat *Catalog, opts catalogCopyOpts) error 
 	return nil
 }
 
-func validateForeignKeyDef(cat *Catalog, srcTbl *TableDef, fk *ForeignKeyDef) error {
+func validateForeignKeyDef(cat *Catalog, srcTbl *TableDef, fk *ForeignKeyDef, requireBackingIndex bool) error {
 	fk.TableName = srcTbl.Name
 	fk.OnDelete = strings.ToLower(fk.OnDelete)
 	switch fk.OnDelete {
@@ -117,7 +117,7 @@ func validateForeignKeyDef(cat *Catalog, srcTbl *TableDef, fk *ForeignKeyDef) er
 		return fmt.Errorf("%w: foreign key %s.%s (%s) type mismatches %s.%s (%s)",
 			ErrInvalidSchema, srcTbl.Name, srcCol.Name, srcCol.TypeName, refTbl.Name, refCol.Name, refCol.TypeName)
 	}
-	if !isUniqueSingleColumn(refTbl, refCol.Name) {
+	if !isUniqueSingleColumn(refTbl, refCol.Name, requireBackingIndex) {
 		return fmt.Errorf("%w: foreign key %s.%s target %s.%s must be primary key or unique",
 			ErrInvalidSchema, srcTbl.Name, srcCol.Name, refTbl.Name, refCol.Name)
 	}
@@ -126,7 +126,7 @@ func validateForeignKeyDef(cat *Catalog, srcTbl *TableDef, fk *ForeignKeyDef) er
 	return nil
 }
 
-func isUniqueSingleColumn(tbl *TableDef, colName string) bool {
+func isUniqueSingleColumn(tbl *TableDef, colName string, requireBackingIndex bool) bool {
 	if len(tbl.PKColumns) == 1 && strings.EqualFold(tbl.PKColumns[0], colName) {
 		return true
 	}
@@ -134,7 +134,7 @@ func isUniqueSingleColumn(tbl *TableDef, colName string) bool {
 	if !ok {
 		return false
 	}
-	if col.Unique {
+	if !requireBackingIndex && col.Unique {
 		return true
 	}
 	for _, idx := range tbl.Indexes {
@@ -142,7 +142,14 @@ func isUniqueSingleColumn(tbl *TableDef, colName string) bool {
 			continue
 		}
 		k := idx.Keys[0]
-		if k.Expr == nil && k.ExprText == "" && len(k.Segments) == 1 && strings.EqualFold(k.Segments[0], colName) {
+		if k.Expr != nil || k.ExprText != "" {
+			continue
+		}
+		if len(k.Segments) == 1 {
+			if strings.EqualFold(k.Segments[0], colName) {
+				return true
+			}
+		} else if len(k.Segments) == 0 && strings.EqualFold(k.ColumnName, colName) {
 			return true
 		}
 	}
@@ -150,12 +157,16 @@ func isUniqueSingleColumn(tbl *TableDef, colName string) bool {
 }
 
 func validateTableChecksPurity(cat *Catalog, tbl *TableDef) error {
+	var prqlCols []ir.Column
 	for i := range tbl.Columns {
 		col := &tbl.Columns[i]
 		if col.CheckText == "" {
 			continue
 		}
-		norm, err := validateTableColumnCheck(cat, tbl, i)
+		if prqlCols == nil {
+			prqlCols = cat.TablePRQLColumns(tbl)
+		}
+		norm, err := validateTableColumnCheck(cat, tbl, i, prqlCols)
 		if err != nil {
 			return fmt.Errorf("%w: %s.%s check: %w", ErrInvalidSchema, tbl.Name, col.Name, err)
 		}

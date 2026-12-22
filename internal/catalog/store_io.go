@@ -125,22 +125,25 @@ func LoadCatalogFromReader(ctx context.Context, r pager.PageReader) (*Catalog, e
 	b := NewBuilder(sb.SchemaEpoch, sb.SchemaRootPageID)
 	cat := NewEmptyCatalog(sb.SchemaEpoch, sb.SchemaRootPageID)
 
+	seenRoots := make(map[page.ID]struct{}, len(scanned.tables)+len(scanned.indexes)+len(scanned.textIndexes))
 	if err := replayEnums(cat, b, scanned.enums); err != nil {
 		return nil, err
 	}
 	if err := replayComposites(cat, b, scanned.types); err != nil {
 		return nil, err
 	}
-	if err := replayTables(cat, b, scanned.tables, scanned.metas, sb.SchemaRootPageID, totalPages); err != nil {
+	if err := replayTables(
+		cat, b, scanned.tables, scanned.metas, sb.SchemaRootPageID, totalPages, seenRoots,
+	); err != nil {
 		return nil, err
 	}
 	if err := replaySequences(b, scanned.seqs); err != nil {
 		return nil, err
 	}
-	if err := replayIndexes(cat, b, scanned.indexes, sb.SchemaRootPageID, totalPages); err != nil {
+	if err := replayIndexes(cat, b, scanned.indexes, sb.SchemaRootPageID, totalPages, seenRoots); err != nil {
 		return nil, err
 	}
-	if err := replayTextIndexes(cat, b, scanned.textIndexes, sb.SchemaRootPageID, totalPages); err != nil {
+	if err := replayTextIndexes(cat, b, scanned.textIndexes, sb.SchemaRootPageID, totalPages, seenRoots); err != nil {
 		return nil, err
 	}
 	if err := replayViews(cat, b, scanned.views); err != nil {
@@ -248,6 +251,7 @@ func replayTables(
 	metas map[string]sysTableMeta,
 	schemaRoot page.ID,
 	totalPages uint32,
+	seenRoots map[page.ID]struct{},
 ) error {
 	if len(rows) != len(metas) {
 		return ErrCorruptCatalog
@@ -257,6 +261,10 @@ func replayTables(
 		if !ok || !validateDataPageID(meta.rootPageID, schemaRoot, totalPages) {
 			return ErrCorruptCatalog
 		}
+		if _, dup := seenRoots[meta.rootPageID]; dup {
+			return fmt.Errorf("%w: duplicate root page ID %d", ErrCorruptCatalog, meta.rootPageID)
+		}
+		seenRoots[meta.rootPageID] = struct{}{}
 		stmts, err := prql.Compile(r.canonicalDDL, cat)
 		if err != nil {
 			return fmt.Errorf("%w: table %q DDL compile failed: %w", ErrCorruptCatalog, r.name, err)
@@ -296,6 +304,13 @@ func assembleTableFromDDLAndMeta(
 	var checks []CheckDef
 	var pkCols []string
 
+	pkSet := make(map[string]bool, len(ct.PrimaryKeySegments))
+	for _, segs := range ct.PrimaryKeySegments {
+		if len(segs) == 1 {
+			pkSet[strings.ToLower(segs[0])] = true
+		}
+	}
+
 	for i, c := range ct.Columns {
 		mc := meta.cols[i]
 		if c.Name != mc.columnName {
@@ -313,14 +328,15 @@ func assembleTableFromDDLAndMeta(
 				return TableDef{}, ErrCorruptCatalog
 			}
 		}
+		isPK := c.PrimaryKey || pkSet[strings.ToLower(c.Name)]
 		colDef := ColumnDef{
 			ColumnID:        mc.columnID,
 			Name:            c.Name,
 			Type:            typ,
 			TypeName:        typeName,
 			EnumID:          enumID,
-			Nullable:        !c.NotNull && !c.PrimaryKey,
-			PrimaryKey:      c.PrimaryKey,
+			Nullable:        !c.NotNull && !isPK,
+			PrimaryKey:      isPK,
 			AutoIncrement:   c.AutoIncrement,
 			Unique:          c.Unique,
 			DefaultExprText: defExprText,
@@ -430,11 +446,16 @@ func replayIndexes(
 	rows []sysIndexRow,
 	schemaRoot page.ID,
 	totalPages uint32,
+	seenRoots map[page.ID]struct{},
 ) error {
 	for _, r := range rows {
 		if !validateDataPageID(r.rootPageID, schemaRoot, totalPages) {
 			return ErrCorruptCatalog
 		}
+		if _, dup := seenRoots[r.rootPageID]; dup {
+			return fmt.Errorf("%w: duplicate root page ID %d", ErrCorruptCatalog, r.rootPageID)
+		}
+		seenRoots[r.rootPageID] = struct{}{}
 		tbl, ok := cat.Table(r.tableName)
 		if !ok {
 			return ErrCorruptCatalog
@@ -506,10 +527,17 @@ func replayTextIndexes(
 	rows []sysTextIndexRow,
 	schemaRoot page.ID,
 	totalPages uint32,
+	seenRoots map[page.ID]struct{},
 ) error {
 	for _, r := range rows {
-		if r.rootPageID != page.SuperblockPageID && !validateDataPageID(r.rootPageID, schemaRoot, totalPages) {
-			return ErrCorruptCatalog
+		if r.rootPageID != page.SuperblockPageID {
+			if !validateDataPageID(r.rootPageID, schemaRoot, totalPages) {
+				return ErrCorruptCatalog
+			}
+			if _, dup := seenRoots[r.rootPageID]; dup {
+				return fmt.Errorf("%w: duplicate root page ID %d", ErrCorruptCatalog, r.rootPageID)
+			}
+			seenRoots[r.rootPageID] = struct{}{}
 		}
 		tbl, ok := cat.Table(r.tableName)
 		if !ok {

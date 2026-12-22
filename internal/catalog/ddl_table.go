@@ -3,8 +3,10 @@ package catalog
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"ghala.dev/internal/btree"
 	"ghala.dev/internal/page"
@@ -125,6 +127,11 @@ func (w *WriteCatalog) prepareNewTableDef(stmt *ir.CreateTableStmt) (TableDef, e
 			seenPK[pkKey] = struct{}{}
 			cols[idx].PrimaryKey = true
 			cols[idx].Nullable = false
+			if lit, isLit := cols[idx].DefaultExpr.(*ir.Literal); isLit &&
+				(lit.Type == ir.TypeNull || lit.Value == nil) {
+				return TableDef{}, fmt.Errorf("%w: non-nullable column %s.%s cannot default to null",
+					ErrInvalidSchema, stmt.Name, cols[idx].Name)
+			}
 			pkCols[i] = cols[idx].Name
 		}
 		for _, c := range cols {
@@ -157,7 +164,7 @@ func (w *WriteCatalog) prepareNewTableDef(stmt *ir.CreateTableStmt) (TableDef, e
 		return TableDef{}, err
 	}
 	for i := range tbl.ForeignKeys {
-		if err := validateForeignKeyDef(w.staged, &tbl, &tbl.ForeignKeys[i]); err != nil {
+		if err := validateForeignKeyDef(w.staged, &tbl, &tbl.ForeignKeys[i], false); err != nil {
 			return TableDef{}, err
 		}
 	}
@@ -287,15 +294,43 @@ func plannedTableIndexes(tblDef *TableDef, usedNames map[string]struct{}, root p
 }
 
 func allocateUniqueIndexName(used map[string]struct{}, base string) string {
-	candidate := base
+	var hash string
+	capWithSuffix := func(tail string) string {
+		cand := base + tail
+		if len(cand) <= maxIdentBytes {
+			return cand
+		}
+		if hash == "" {
+			h := fnv.New32a()
+			_, _ = h.Write([]byte(base))
+			hash = fmt.Sprintf("%08x", h.Sum32())
+		}
+		fullTail := "_" + hash + tail
+		return truncateUTF8(base, maxIdentBytes-len(fullTail)) + fullTail
+	}
+	candidate := capWithSuffix("")
 	for suffix := 2; ; suffix++ {
 		key := strings.ToLower(candidate)
 		if _, dup := used[key]; !dup {
 			used[key] = struct{}{}
 			return candidate
 		}
-		candidate = fmt.Sprintf("%s_%d", base, suffix)
+		candidate = capWithSuffix(fmt.Sprintf("_%d", suffix))
 	}
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= 0 {
+		return ""
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
 }
 
 // AddColumn appends a column with a pre-evaluated InitialDefault to an existing table.
@@ -352,7 +387,7 @@ func (w *WriteCatalog) AddColumn(
 	}
 	if fk != nil {
 		lastFK := &updatedTbl.ForeignKeys[len(updatedTbl.ForeignKeys)-1]
-		if err := validateForeignKeyDef(w.staged, updatedTbl, lastFK); err != nil {
+		if err := validateForeignKeyDef(w.staged, updatedTbl, lastFK, false); err != nil {
 			return nil, err
 		}
 	}

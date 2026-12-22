@@ -730,14 +730,35 @@ func FormatTableWithDeferredFKs(
 		return "", nil, fmt.Errorf("%w: expected CreateTableStmt, got %T", ErrCorruptCatalog, stmts[0])
 	}
 
+	normDefer := make(map[string]bool, len(deferCols))
+	for k, v := range deferCols {
+		if v {
+			normDefer[strings.ToLower(k)] = true
+		}
+	}
+	if len(normDefer) == 0 {
+		return tbl.canonicalDDL, nil, nil
+	}
+	for _, segs := range ct.PrimaryKeySegments {
+		if len(segs) > 0 && normDefer[strings.ToLower(segs[0])] {
+			return "", nil, fmt.Errorf("%w: cannot defer primary key column %q", ErrInvalidSchema, segs[0])
+		}
+	}
+
 	var kept []ir.ColumnDef
 	var deferred []ir.ColumnDef
 	for _, c := range ct.Columns {
-		if deferCols[strings.ToLower(c.Name)] {
+		if normDefer[strings.ToLower(c.Name)] {
+			if c.PrimaryKey {
+				return "", nil, fmt.Errorf("%w: cannot defer primary key column %q", ErrInvalidSchema, c.Name)
+			}
 			deferred = append(deferred, c)
 		} else {
 			kept = append(kept, c)
 		}
+	}
+	if len(kept) == 0 {
+		return "", nil, fmt.Errorf("%w: cannot defer all columns of table %q", ErrInvalidSchema, ct.Name)
 	}
 	createDDL, err = ir.FormatCanonicalDDL(&ir.CreateTableStmt{
 		Name:               ct.Name,
@@ -747,8 +768,35 @@ func FormatTableWithDeferredFKs(
 	if err != nil {
 		return "", nil, err
 	}
+	// Verify kept CHECK constraints still compile without deferred columns.
+	if _, cerr := prql.Compile(createDDL, cat); cerr != nil {
+		return "", nil, fmt.Errorf("%w: kept table %q DDL invalid after deferring columns: %w",
+			ErrInvalidSchema, ct.Name, cerr)
+	}
+	allPRQLCols := cat.TablePRQLColumns(tbl)
+	prqlColByLower := make(map[string]ir.Column, len(allPRQLCols))
+	for _, pc := range allPRQLCols {
+		prqlColByLower[strings.ToLower(pc.Name)] = pc
+	}
+	prqlColsSoFar := make([]ir.Column, 0, len(allPRQLCols))
+	for _, c := range kept {
+		if pc, found := prqlColByLower[strings.ToLower(c.Name)]; found {
+			prqlColsSoFar = append(prqlColsSoFar, pc)
+		}
+	}
 	tblIdent := ir.FormatIdent(ct.Name)
 	for _, dc := range deferred {
+		if pc, found := prqlColByLower[strings.ToLower(dc.Name)]; found {
+			prqlColsSoFar = append(prqlColsSoFar, pc)
+		}
+		if dc.CheckText != "" {
+			if _, cerr := prql.CompileTableExpr(dc.CheckText, ct.Name, prqlColsSoFar, cat); cerr != nil {
+				return "", nil, fmt.Errorf(
+					"%w: deferred column %s.%s check invalid before later deferred columns: %w",
+					ErrInvalidSchema, ct.Name, dc.Name, cerr,
+				)
+			}
+		}
 		wrapDDL, werr := ir.FormatCanonicalDDL(&ir.CreateTableStmt{
 			Name:    "_t",
 			Columns: []ir.ColumnDef{dc},
