@@ -56,9 +56,12 @@ Open-time options are passed as `ghala.Option` values or DSN query parameters. U
 | `auto_checkpoint` | Page threshold (`0` disables background checkpointing) | `1000` pages | `ghala.WithAutoCheckpoint(pages)` |
 | `plan_cache_size` | Non-negative integer (`0` disables) | `256` | `ghala.WithPlanCacheSize(n)` |
 | `reserved_bytes` | `uint16` per-page reserve | `0` (`40` encrypted default, `28..256`) | `ghala.WithReservedBytes(n)` |
+| `track_reader_stacks` | `true`, `false` | `false` | `ghala.WithTrackReaderStacks(bool)` |
+| `slow_query_threshold` | Non-negative Go duration (`0s` captures all when capacity > 0) | `0s` | `ghala.WithSlowQueryLog(threshold, cap)` |
+| `slow_query_capacity` | Integer in `0..4096` (`0` disables) | `0` | `ghala.WithSlowQueryLog(threshold, cap)` |
 | `encryption_key` | 64-char hex 32-byte key | plaintext | `ghala.WithEncryption(key)` |
 
-Native Go options without DSN equivalents include `ghala.WithFS`, `ghala.WithLogger`, `ghala.WithTraceHooks`, `ghala.WithTrackReaderStacks`, `ghala.WithSlowQueryLog`, and `ghala.WithNow`. Note that combining `ghala.WithUnlimitedWorkMem()` (or `?work_mem=unlimited`) with `ghala.WithWorkMem(n > 0)` returns `ghala.ErrInvalidArgument` at open, and Go callers disabling background checkpointing should pass `ghala.WithAutoCheckpoint(0)`.
+Native Go options without DSN equivalents include `ghala.WithFS`, `ghala.WithLogger`, `ghala.WithTraceHooks`, and `ghala.WithNow`. Note that combining `ghala.WithUnlimitedWorkMem()` (or `?work_mem=unlimited`) with `ghala.WithWorkMem(n > 0)` returns `ghala.ErrInvalidArgument` at open, and Go callers disabling background checkpointing should pass `ghala.WithAutoCheckpoint(0)`.
 
 ```go
 // Native *ghala.DB (default: process-crash durability).

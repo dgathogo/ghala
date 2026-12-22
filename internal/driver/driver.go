@@ -103,11 +103,21 @@ type dsnConnector struct {
 }
 
 func (c *dsnConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, mapDriverErr(err)
+		}
+	}
 	if c.closed.Load() {
 		return nil, mapDriverErr(db.ErrClosed)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, mapDriverErr(err)
+		}
+	}
 	if c.closed.Load() {
 		return nil, mapDriverErr(db.ErrClosed)
 	}
@@ -123,7 +133,10 @@ func (c *dsnConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		c.opts.EncryptionKey = nil
 		c.eng = eng
 	}
-	return &conn{eng: c.eng}, nil
+	if c.eng.IsClosed() {
+		return nil, mapDriverErr(db.ErrClosed)
+	}
+	return &conn{eng: c.eng, parentClosed: &c.closed}, nil
 }
 
 func (c *dsnConnector) Driver() driver.Driver {
@@ -131,19 +144,22 @@ func (c *dsnConnector) Driver() driver.Driver {
 }
 
 func (c *dsnConnector) Close() error {
-	if c.closed.Swap(true) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed.Load() {
 		return nil
 	}
-	c.mu.Lock()
-	eng := c.eng
-	owned := c.owned
+	var err error
+	if c.owned && c.eng != nil {
+		err = c.eng.Close()
+		// Keep c.eng intact and closed=false on retryable ErrTxState.
+		if errors.Is(err, db.ErrTxState) {
+			return mapDriverErr(err)
+		}
+	}
+	c.closed.Store(true)
 	c.eng = nil
 	clear(c.opts.EncryptionKey)
 	c.opts.EncryptionKey = nil
-	c.mu.Unlock()
-
-	if owned && eng != nil {
-		return mapDriverErr(eng.Close())
-	}
-	return nil
+	return mapDriverErr(err)
 }

@@ -4,18 +4,22 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"sync/atomic"
 
 	"ghala.dev/internal/db"
 )
 
 type conn struct {
-	eng      *db.Engine
-	closeEng bool
-	closed   atomic.Bool
-	tx       *tx
+	eng          *db.Engine
+	closeEng     bool
+	parentClosed *atomic.Bool
+	closeMu      sync.Mutex
+	closed       atomic.Bool
+	tx           atomic.Pointer[tx]
 }
 
 var (
@@ -31,23 +35,32 @@ var (
 )
 
 func (c *conn) checkOpen() error {
-	if c == nil || c.closed.Load() || c.eng == nil {
+	if c == nil || c.closed.Load() || (c.parentClosed != nil && c.parentClosed.Load()) ||
+		c.eng == nil || c.eng.IsClosed() {
 		return mapDriverErr(db.ErrClosed)
 	}
 	return nil
 }
 
 func (c *conn) Close() error {
-	if c.closed.Swap(true) {
+	c.closeMu.Lock()
+	defer c.closeMu.Unlock()
+	if c.closed.Load() {
 		return nil
 	}
-	if c.tx != nil {
-		_ = c.tx.Rollback()
-		c.tx = nil
+	if activeTx := c.tx.Swap(nil); activeTx != nil {
+		_ = activeTx.Rollback()
 	}
 	if c.closeEng && c.eng != nil {
-		return mapDriverErr(c.eng.Close())
+		err := c.eng.Close()
+		// Keep c.closed false on retryable ErrTxState so callers can retry after rows drain.
+		if errors.Is(err, db.ErrTxState) {
+			return mapDriverErr(err)
+		}
+		c.closed.Store(true)
+		return mapDriverErr(err)
 	}
+	c.closed.Store(true)
 	return nil
 }
 
@@ -71,15 +84,16 @@ func (c *conn) ResetSession(_ context.Context) error {
 	if err := c.checkOpen(); err != nil {
 		return driver.ErrBadConn
 	}
-	if c.tx != nil {
-		_ = c.tx.Rollback()
-		c.tx = nil
+	if activeTx := c.tx.Swap(nil); activeTx != nil {
+		_ = activeTx.Rollback()
 	}
 	return nil
 }
 
 func (c *conn) IsValid() bool {
-	return c != nil && !c.closed.Load() && c.eng != nil
+	return c != nil && !c.closed.Load() &&
+		(c.parentClosed == nil || !c.parentClosed.Load()) &&
+		c.eng != nil && !c.eng.IsClosed()
 }
 
 func (c *conn) CheckNamedValue(nv *driver.NamedValue) error {
@@ -102,7 +116,7 @@ func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, e
 	if err := c.checkOpen(); err != nil {
 		return nil, err
 	}
-	if c.tx != nil {
+	if c.tx.Load() != nil {
 		return nil, mapDriverErr(db.ErrTxState)
 	}
 	switch sql.IsolationLevel(opts.Isolation) {
@@ -118,7 +132,10 @@ func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, e
 			return nil, mapDriverErr(err)
 		}
 		t := &tx{conn: c, rtx: rtx, readOnly: true}
-		c.tx = t
+		if !c.tx.CompareAndSwap(nil, t) {
+			_ = rtx.Close()
+			return nil, mapDriverErr(db.ErrTxState)
+		}
 		return t, nil
 	}
 	wtx, err := c.eng.BeginWrite(ctx)
@@ -126,7 +143,10 @@ func (c *conn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, e
 		return nil, mapDriverErr(err)
 	}
 	t := &tx{conn: c, wtx: wtx}
-	c.tx = t
+	if !c.tx.CompareAndSwap(nil, t) {
+		_ = wtx.Rollback()
+		return nil, mapDriverErr(db.ErrTxState)
+	}
 	return t, nil
 }
 
@@ -159,11 +179,11 @@ func (c *conn) ExecContext(ctx context.Context, query string, args []driver.Name
 		return nil, mapDriverErr(err)
 	}
 	var res db.ExecResult
-	if c.tx != nil {
-		if c.tx.readOnly {
-			res, err = c.tx.rtx.Exec(ctx, query, goArgs...)
+	if curTx := c.tx.Load(); curTx != nil {
+		if curTx.readOnly {
+			res, err = curTx.rtx.Exec(ctx, query, goArgs...)
 		} else {
-			res, err = c.tx.wtx.Exec(ctx, query, goArgs...)
+			res, err = curTx.wtx.Exec(ctx, query, goArgs...)
 		}
 	} else {
 		res, err = c.eng.Exec(ctx, query, goArgs...)
@@ -183,11 +203,11 @@ func (c *conn) QueryContext(ctx context.Context, query string, args []driver.Nam
 		return nil, mapDriverErr(err)
 	}
 	var r *db.Rows
-	if c.tx != nil {
-		if c.tx.readOnly {
-			r, err = c.tx.rtx.Query(ctx, query, goArgs...)
+	if curTx := c.tx.Load(); curTx != nil {
+		if curTx.readOnly {
+			r, err = curTx.rtx.Query(ctx, query, goArgs...)
 		} else {
-			r, err = c.tx.wtx.Query(ctx, query, goArgs...)
+			r, err = curTx.wtx.Query(ctx, query, goArgs...)
 		}
 	} else {
 		r, err = c.eng.Query(ctx, query, goArgs...)
@@ -202,6 +222,14 @@ func convertNamedValues(args []driver.NamedValue) ([]any, error) {
 	if len(args) == 0 {
 		return nil, nil
 	}
+	if len(args) > db.MaxParamIndex {
+		return nil, fmt.Errorf(
+			"%w: parameter count %d exceeds maximum %d",
+			db.ErrInvalidArgument,
+			len(args),
+			db.MaxParamIndex,
+		)
+	}
 	hasNamed := false
 	hasPos := false
 	maxOrd := 0
@@ -210,6 +238,17 @@ func convertNamedValues(args []driver.NamedValue) ([]any, error) {
 			hasNamed = true
 		} else {
 			hasPos = true
+			if nv.Ordinal < 0 {
+				return nil, fmt.Errorf("%w: negative parameter ordinal %d", db.ErrInvalidArgument, nv.Ordinal)
+			}
+			if nv.Ordinal > db.MaxParamIndex {
+				return nil, fmt.Errorf(
+					"%w: parameter ordinal %d exceeds maximum %d",
+					db.ErrInvalidArgument,
+					nv.Ordinal,
+					db.MaxParamIndex,
+				)
+			}
 			if nv.Ordinal > maxOrd {
 				maxOrd = nv.Ordinal
 			}
@@ -225,63 +264,92 @@ func convertNamedValues(args []driver.NamedValue) ([]any, error) {
 		}
 		return out, nil
 	}
-	n := max(maxOrd, len(args))
+	if maxOrd > len(args) {
+		return nil, fmt.Errorf(
+			"%w: sparse parameter ordinal %d exceeds argument count %d",
+			db.ErrInvalidArgument,
+			maxOrd,
+			len(args),
+		)
+	}
+	n := len(args)
 	out := make([]any, n)
+	seen := make([]bool, n)
 	for i, nv := range args {
 		idx := i
 		if nv.Ordinal > 0 {
 			idx = nv.Ordinal - 1
 		}
+		if seen[idx] {
+			return nil, fmt.Errorf("%w: duplicate parameter ordinal %d", db.ErrInvalidArgument, idx+1)
+		}
+		seen[idx] = true
 		out[idx] = nv.Value
+	}
+	for j, ok := range seen {
+		if !ok {
+			return nil, fmt.Errorf("%w: missing parameter ordinal %d", db.ErrInvalidArgument, j+1)
+		}
 	}
 	return out, nil
 }
 
+type txState uint8
+
+const (
+	txActive txState = iota
+	txCommitted
+	txRolledBack
+)
+
 type tx struct {
-	conn       *conn
-	rtx        *db.ReadTx
-	wtx        *db.WriteTx
-	readOnly   bool
-	done       atomic.Bool
-	committed  atomic.Bool
-	rolledBack atomic.Bool
+	conn     *conn
+	rtx      *db.ReadTx
+	wtx      *db.WriteTx
+	readOnly bool
+	mu       sync.Mutex
+	state    txState
 }
 
 func (t *tx) Commit() error {
-	if !t.done.CompareAndSwap(false, true) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.state != txActive {
 		return mapDriverErr(db.ErrTxState)
 	}
-	if t.conn != nil && t.conn.tx == t {
-		t.conn.tx = nil
+	if t.conn != nil {
+		t.conn.tx.CompareAndSwap(t, nil)
 	}
 	if t.readOnly {
 		if err := t.rtx.Close(); err != nil {
+			t.state = txRolledBack
 			return mapDriverErr(err)
 		}
-		t.committed.Store(true)
+		t.state = txCommitted
 		return nil
 	}
 	if err := t.wtx.Commit(context.Background()); err != nil {
 		// Release writer serialization if Commit left the WriteTx active (e.g. ErrPinnedPages).
 		_ = t.wtx.Rollback()
-		t.rolledBack.Store(true)
+		t.state = txRolledBack
 		return mapDriverErr(err)
 	}
-	t.committed.Store(true)
+	t.state = txCommitted
 	return nil
 }
 
 func (t *tx) Rollback() error {
-	if t.committed.Load() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch t.state {
+	case txCommitted:
 		return mapDriverErr(db.ErrTxState)
-	}
-	if t.rolledBack.Load() {
+	case txRolledBack:
 		return nil
 	}
-	t.done.Store(true)
-	t.rolledBack.Store(true)
-	if t.conn != nil && t.conn.tx == t {
-		t.conn.tx = nil
+	t.state = txRolledBack
+	if t.conn != nil {
+		t.conn.tx.CompareAndSwap(t, nil)
 	}
 	if t.readOnly {
 		return mapDriverErr(t.rtx.Close())
@@ -337,11 +405,11 @@ func (s *stmt) ExecContext(ctx context.Context, args []driver.NamedValue) (drive
 		return nil, mapDriverErr(err)
 	}
 	var res db.ExecResult
-	if s.conn.tx != nil {
-		if s.conn.tx.readOnly {
-			res, err = s.ps.ExecReadTx(ctx, s.conn.tx.rtx, goArgs...)
+	if curTx := s.conn.tx.Load(); curTx != nil {
+		if curTx.readOnly {
+			res, err = s.ps.ExecReadTx(ctx, curTx.rtx, goArgs...)
 		} else {
-			res, err = s.ps.ExecWriteTx(ctx, s.conn.tx.wtx, goArgs...)
+			res, err = s.ps.ExecWriteTx(ctx, curTx.wtx, goArgs...)
 		}
 	} else {
 		res, err = s.ps.Exec(ctx, goArgs...)
@@ -371,11 +439,11 @@ func (s *stmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driv
 		return nil, mapDriverErr(err)
 	}
 	var r *db.Rows
-	if s.conn.tx != nil {
-		if s.conn.tx.readOnly {
-			r, err = s.ps.QueryReadTx(ctx, s.conn.tx.rtx, goArgs...)
+	if curTx := s.conn.tx.Load(); curTx != nil {
+		if curTx.readOnly {
+			r, err = s.ps.QueryReadTx(ctx, curTx.rtx, goArgs...)
 		} else {
-			r, err = s.ps.QueryWriteTx(ctx, s.conn.tx.wtx, goArgs...)
+			r, err = s.ps.QueryWriteTx(ctx, curTx.wtx, goArgs...)
 		}
 	} else {
 		r, err = s.ps.Query(ctx, goArgs...)

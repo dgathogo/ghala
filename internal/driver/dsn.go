@@ -101,8 +101,21 @@ func ParseDSN(dsn string) (cleanPath string, opts db.Options, err error) {
 			opts.MaxWALSizeBytes = n
 		case "max_value_bytes":
 			u, perr := strconv.ParseUint(v, 10, 32)
-			if perr != nil || u > math.MaxInt32 {
-				return "", db.Options{}, fmt.Errorf("%w: invalid max_value_bytes %q", db.ErrInvalidArgument, v)
+			if perr != nil {
+				return "", db.Options{}, fmt.Errorf(
+					"%w: invalid max_value_bytes %q: %w",
+					db.ErrInvalidArgument,
+					v,
+					perr,
+				)
+			}
+			if u > math.MaxInt32 {
+				return "", db.Options{}, fmt.Errorf(
+					"%w: max_value_bytes %d exceeds %d",
+					db.ErrInvalidArgument,
+					u,
+					math.MaxInt32,
+				)
 			}
 			opts.MaxValueBytes = uint32(u)
 		case "auto_checkpoint":
@@ -121,8 +134,16 @@ func ParseDSN(dsn string) (cleanPath string, opts db.Options, err error) {
 			}
 		case "plan_cache_size":
 			n, perr := strconv.Atoi(v)
-			if perr != nil || n < 0 {
-				return "", db.Options{}, fmt.Errorf("%w: invalid plan_cache_size %q", db.ErrInvalidArgument, v)
+			if perr != nil {
+				return "", db.Options{}, fmt.Errorf(
+					"%w: invalid plan_cache_size %q: %w",
+					db.ErrInvalidArgument,
+					v,
+					perr,
+				)
+			}
+			if n < 0 {
+				return "", db.Options{}, fmt.Errorf("%w: negative plan_cache_size %d", db.ErrInvalidArgument, n)
 			}
 			if n == 0 {
 				opts.PlanCacheSize = -1
@@ -148,17 +169,41 @@ func ParseDSN(dsn string) (cleanPath string, opts db.Options, err error) {
 			opts.TrackReaderStacks = b
 		case "slow_query_threshold":
 			d, perr := time.ParseDuration(v)
-			if perr != nil || d < 0 {
-				return "", db.Options{}, fmt.Errorf("%w: invalid slow_query_threshold %q", db.ErrInvalidArgument, v)
+			if perr != nil {
+				return "", db.Options{}, fmt.Errorf(
+					"%w: invalid slow_query_threshold %q: %w",
+					db.ErrInvalidArgument,
+					v,
+					perr,
+				)
+			}
+			if d < 0 {
+				return "", db.Options{}, fmt.Errorf("%w: negative slow_query_threshold %s", db.ErrInvalidArgument, d)
 			}
 			opts.SlowQueryThreshold = d
 		case "slow_query_capacity":
 			n, perr := strconv.Atoi(v)
-			if perr != nil || n < 0 || n > db.MaxSlowQueryLogCapacity {
-				return "", db.Options{}, fmt.Errorf("%w: invalid slow_query_capacity %q", db.ErrInvalidArgument, v)
+			if perr != nil {
+				return "", db.Options{}, fmt.Errorf(
+					"%w: invalid slow_query_capacity %q: %w",
+					db.ErrInvalidArgument,
+					v,
+					perr,
+				)
+			}
+			if n < 0 || n > db.MaxSlowQueryLogCapacity {
+				return "", db.Options{}, fmt.Errorf(
+					"%w: slow_query_capacity %d must be between 0 and %d",
+					db.ErrInvalidArgument,
+					n,
+					db.MaxSlowQueryLogCapacity,
+				)
 			}
 			opts.SlowQueryCapacity = n
 		case "encryption_key":
+			if len(v) != 64 {
+				return "", db.Options{}, fmt.Errorf("%w: %s must be 64 hex characters (32 bytes)", db.ErrInvalidKey, k)
+			}
 			key, kerr := hex.DecodeString(v)
 			if kerr != nil || len(key) != 32 {
 				clear(key)

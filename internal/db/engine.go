@@ -28,6 +28,7 @@ import (
 const (
 	DefaultBusyTimeout      = 5 * time.Second
 	DefaultPlanCacheSize    = 256
+	MaxParamIndex           = prql.MaxParamIndex
 	defaultSlowLogThreshold = 100 * time.Millisecond
 )
 
@@ -542,6 +543,11 @@ func (e *Engine) Close() error {
 	}
 	e.closed.Store(true)
 	return nil
+}
+
+// IsClosed reports whether the engine handle is nil or closed.
+func (e *Engine) IsClosed() bool {
+	return e == nil || e.closed.Load()
 }
 
 // ReadOnly reports whether the engine was opened in read-only mode.
