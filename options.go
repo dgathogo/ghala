@@ -181,11 +181,13 @@ func WithFS(fsys fs.FS) Option {
 
 // WithEncryption enables AES-256-GCM page encryption using the 32-byte key.
 func WithEncryption(key []byte) Option {
+	if len(key) != 32 {
+		return optionFunc(func(_ *db.Options) error {
+			return fmt.Errorf("%w: encryption key must be 32 bytes", ErrInvalidKey)
+		})
+	}
 	cloned := bytes.Clone(key)
 	return optionFunc(func(cfg *db.Options) error {
-		if len(cloned) != 32 {
-			return fmt.Errorf("%w: encryption key must be 32 bytes", ErrInvalidKey)
-		}
 		cfg.EncryptionKey = bytes.Clone(cloned)
 		return nil
 	})

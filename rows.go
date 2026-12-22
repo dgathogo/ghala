@@ -31,21 +31,24 @@ func (r *Rows) ColumnTypes() []ColumnType {
 	if r == nil || r.rows == nil {
 		return nil
 	}
-	names := r.Columns()
-	cts := r.rows.ColumnTypes()
-	n := max(len(names), len(cts))
-	if n == 0 {
-		return nil
+	names := r.rows.ColumnNamesRef()
+	out := make([]ColumnType, len(names))
+	for i, name := range names {
+		out[i].Name = name
+		if typeName, nullable, ok := r.rows.ColumnTypeInfo(i); ok {
+			out[i].TypeName = typeName
+			out[i].Nullable = nullable
+		}
 	}
-	out := make([]ColumnType, n)
-	for i := range n {
-		if i < len(names) {
-			out[i].Name = names[i]
+	for i := len(names); ; i++ {
+		typeName, nullable, ok := r.rows.ColumnTypeInfo(i)
+		if !ok {
+			break
 		}
-		if i < len(cts) {
-			out[i].TypeName = cts[i].Type.String()
-			out[i].Nullable = cts[i].Nullable
-		}
+		out = append(out, ColumnType{TypeName: typeName, Nullable: nullable})
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }

@@ -54,7 +54,13 @@ type SyntaxError struct {
 // Error implements error.
 func (e *SyntaxError) Error() string {
 	if e.Line > 0 && e.Column > 0 {
-		return fmt.Sprintf("syntax error at line %d, column %d: %s", e.Line, e.Column, e.Message)
+		if e.Message != "" {
+			return fmt.Sprintf("syntax error at line %d, column %d: %s", e.Line, e.Column, e.Message)
+		}
+		if e.Err != nil {
+			return fmt.Sprintf("syntax error at line %d, column %d: %s", e.Line, e.Column, e.Err.Error())
+		}
+		return fmt.Sprintf("syntax error at line %d, column %d", e.Line, e.Column)
 	}
 	if e.Message != "" {
 		return "syntax error: " + e.Message
@@ -251,26 +257,7 @@ func convertExecResult(r db.ExecResult) ExecResult {
 }
 
 func convertPagerStats(p pager.Stats) PagerStats {
-	return PagerStats{
-		CacheHits:            p.CacheHits,
-		CacheMisses:          p.CacheMisses,
-		CacheEvictions:       p.CacheEvictions,
-		DirtySpills:          p.DirtySpills,
-		InPlaceSlotReuses:    p.InPlaceSlotReuses,
-		WALFramesWritten:     p.WALFramesWritten,
-		WALFramesCommitted:   p.WALFramesCommitted,
-		WALFramesReplayed:    p.WALFramesReplayed,
-		BackgroundErrors:     p.BackgroundErrors,
-		EncryptedPageWrites:  p.EncryptedPageWrites,
-		WALSizeBytes:         p.WALSizeBytes,
-		ActiveReaders:        p.ActiveReaders,
-		PinnedFrames:         p.PinnedFrames,
-		OldestReaderLSN:      p.OldestReaderLSN,
-		OldestReaderAge:      p.OldestReaderAge,
-		CheckpointsCompleted: p.CheckpointsCompleted,
-		FreePagesAvailable:   p.FreePagesAvailable,
-		FreePagesPending:     p.FreePagesPending,
-	}
+	return PagerStats(p)
 }
 
 func convertStats(s db.Stats) Stats {

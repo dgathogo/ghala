@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -257,6 +258,7 @@ func (d *DB) Update(ctx context.Context, fn func(*WriteTx) error) error {
 }
 
 // Checkpoint flushes committed WAL frames to the base database file.
+// On error, any partial diagnostic fields populated by the pager are returned alongside err.
 func (d *DB) Checkpoint(ctx context.Context, mode CheckpointMode) (CheckpointResult, error) {
 	if err := d.checkOpen(); err != nil {
 		return CheckpointResult{}, err
@@ -265,10 +267,7 @@ func (d *DB) Checkpoint(ctx context.Context, mode CheckpointMode) (CheckpointRes
 		return CheckpointResult{}, fmt.Errorf("%w: invalid checkpoint mode %d", ErrInvalidArgument, mode)
 	}
 	res, err := d.eng.Checkpoint(ctx, pager.CheckpointMode(mode))
-	if err != nil {
-		return CheckpointResult{}, mapError(err)
-	}
-	return CheckpointResult{
+	out := CheckpointResult{
 		Mode:               CheckpointMode(res.Mode),
 		SafeCommitLSN:      res.SafeCommitLSN,
 		PagesCheckpointed:  res.PagesCheckpointed,
@@ -278,7 +277,11 @@ func (d *DB) Checkpoint(ctx context.Context, mode CheckpointMode) (CheckpointRes
 		BlockedByReaderLSN: res.BlockedByReaderLSN,
 		WALResetBytes:      res.WALResetBytes,
 		SyncDuration:       res.SyncDuration,
-	}, nil
+	}
+	if err != nil {
+		return out, mapError(err)
+	}
+	return out, nil
 }
 
 // Backup writes an online consistent snapshot of the database to dstPath.
@@ -674,19 +677,21 @@ func (d *DB) IsClosed() bool {
 }
 
 // Close closes the database and releases its resources.
+// When an active transaction prevents closing (ErrTxState), d and its SQLDB remain open for retry.
 func (d *DB) Close() error {
 	if d == nil || d.eng == nil {
 		return nil
 	}
 	d.sqlMu.Lock()
 	defer d.sqlMu.Unlock()
+	err := d.eng.Close()
+	if errors.Is(err, db.ErrTxState) {
+		return mapError(err)
+	}
+	d.closed.Store(true)
 	if d.sqlDB != nil {
 		_ = d.sqlDB.Close()
 		d.sqlDB = nil
-	}
-	err := d.eng.Close()
-	if err == nil {
-		d.closed.Store(true)
 	}
 	return mapError(err)
 }

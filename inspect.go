@@ -82,7 +82,7 @@ type SuperblockInspect struct {
 	CipherSuite          uint32                   `json:"cipher_suite"`
 	KDFParams            uint32                   `json:"kdf_params"`
 	Decrypted            bool                     `json:"decrypted"`
-	ActiveSlot           int                      `json:"active_slot"`
+	ActiveSlot           int                      `json:"active_slot"` // -1 when no active slot was decoded
 	Slots                [2]SuperblockSlotInspect `json:"slots"`
 	ActiveMeta           *SuperblockMetaInspect   `json:"active_meta,omitempty"`
 	Error                string                   `json:"error,omitempty"`
@@ -201,7 +201,11 @@ func buildInspectOptions(opts []InspectOption) pager.InspectOptions {
 	cfg := pager.InspectOptions{FS: vfs.NewOSFS()}
 	for _, opt := range opts {
 		if opt != nil {
+			prevKey := cfg.EncryptionKey
 			opt.apply(&cfg)
+			if len(prevKey) > 0 && (len(cfg.EncryptionKey) == 0 || &prevKey[0] != &cfg.EncryptionKey[0]) {
+				clear(prevKey)
+			}
 		}
 	}
 	return cfg
@@ -216,6 +220,8 @@ func mapInspectError(err error) error {
 }
 
 // InspectHeader inspects Page 0 of path strictly read-only without WAL replay or writes.
+// When Page 0 verification fails after reading the file header, the returned report retains
+// partial metadata alongside the error; on pre-decode failures, Superblock.ActiveSlot is -1.
 func InspectHeader(path string, opts ...InspectOption) (HeaderInspectReport, error) {
 	cfg := buildInspectOptions(opts)
 	defer clear(cfg.EncryptionKey)
@@ -226,6 +232,9 @@ func InspectHeader(path string, opts ...InspectOption) (HeaderInspectReport, err
 		Superblock:     convertSuperblockInspect(raw.Superblock),
 	}
 	if err != nil {
+		if !rep.Superblock.Slots[0].Valid && !rep.Superblock.Slots[1].Valid && rep.Superblock.ActiveMeta == nil {
+			rep.Superblock.ActiveSlot = -1
+		}
 		return rep, mapInspectError(err)
 	}
 	return rep, nil
