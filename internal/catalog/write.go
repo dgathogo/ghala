@@ -637,5 +637,8 @@ func (c *Catalog) withSequenceUpdates(updates []flushedSeq, maxSysKey int64) *Ca
 			}
 		}
 	}
+	if len(c.incomingFKs) > 0 {
+		out.buildIncomingFKs()
+	}
 	return out
 }

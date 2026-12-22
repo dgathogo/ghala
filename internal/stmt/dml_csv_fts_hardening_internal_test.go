@@ -430,10 +430,10 @@ func TestCascadeDeleteState_WorkMemAccountingAndSkipNonCascade(t *testing.T) {
 		t.Fatalf("mem.Used() after release = %d, want 0", mem.Used())
 	}
 
-	if tableHasIncomingCascade([]incomingFK{{fk: catalog.ForeignKeyDef{OnDelete: "restrict"}}}) {
+	if tableHasIncomingCascade([]catalog.IncomingFK{{FK: catalog.ForeignKeyDef{OnDelete: "restrict"}}}) {
 		t.Fatal("restrict FK should not be treated as cascade")
 	}
-	if !tableHasIncomingCascade([]incomingFK{{fk: catalog.ForeignKeyDef{OnDelete: "CASCADE"}}}) {
+	if !tableHasIncomingCascade([]catalog.IncomingFK{{FK: catalog.ForeignKeyDef{OnDelete: "CASCADE"}}}) {
 		t.Fatal("CASCADE FK should be treated as cascade")
 	}
 }

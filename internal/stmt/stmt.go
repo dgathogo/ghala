@@ -78,7 +78,6 @@ type execState struct {
 	now           time.Time
 	maxValueBytes uint32
 	checkCache    map[string]cachedTableChecks
-	fkCache       map[string][]incomingFK
 	fts           *ftsStmtBuffer
 	rowScratch    []byte
 	encScratch    []byte

@@ -533,7 +533,7 @@ func deleteOneTableRow(
 		return false, err
 	}
 	st.rowScratch = retainScratch(st.rowScratch, oldRowBytes)
-	if depth > 0 || tableHasIncomingCascade(st.getIncomingFKs(cat, tbl)) {
+	if depth > 0 || tableHasIncomingCascade(cat.IncomingFKs(tbl.Name)) {
 		if err := fkState.markVisited(tbl.Name, rowKey); err != nil {
 			return false, err
 		}

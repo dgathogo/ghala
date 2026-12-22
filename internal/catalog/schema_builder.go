@@ -245,6 +245,7 @@ func (b *Builder) Build() (*Catalog, error) {
 	if err := b.buildViews(cat); err != nil {
 		return nil, err
 	}
+	cat.buildIncomingFKs()
 	return cat, nil
 }
 

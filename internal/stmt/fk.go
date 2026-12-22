@@ -21,16 +21,9 @@ const (
 	fkVisitedEntryBytes = 64
 )
 
-type incomingFK struct {
-	childTbl    *catalog.TableDef
-	fk          catalog.ForeignKeyDef
-	childColIdx int
-	refColIdx   int
-}
-
-func tableHasIncomingCascade(incoming []incomingFK) bool {
+func tableHasIncomingCascade(incoming []catalog.IncomingFK) bool {
 	for i := range incoming {
-		if strings.EqualFold(incoming[i].fk.OnDelete, "cascade") {
+		if strings.EqualFold(incoming[i].FK.OnDelete, "cascade") {
 			return true
 		}
 	}
@@ -84,39 +77,6 @@ func (s *cascadeDeleteState) markVisited(table string, rowKey int64) error {
 func (s *cascadeDeleteState) isVisited(table string, rowKey int64) bool {
 	_, ok := s.visited[cascadeKey{table: strings.ToLower(table), rowKey: rowKey}]
 	return ok
-}
-
-func (st *execState) getIncomingFKs(cat *catalog.Catalog, parentTbl *catalog.TableDef) []incomingFK {
-	key := strings.ToLower(parentTbl.Name)
-	if st.fkCache != nil {
-		if cached, ok := st.fkCache[key]; ok {
-			return cached
-		}
-	}
-	var out []incomingFK
-	for _, childTbl := range cat.Tables() {
-		for _, fk := range childTbl.ForeignKeys {
-			if !strings.EqualFold(fk.ReferencedTable, parentTbl.Name) {
-				continue
-			}
-			_, childColIdx, hasChild := childTbl.Column(fk.ColumnName)
-			_, refColIdx, hasRef := parentTbl.Column(fk.ReferencedColumn)
-			if !hasChild || !hasRef {
-				continue
-			}
-			out = append(out, incomingFK{
-				childTbl:    childTbl,
-				fk:          fk,
-				childColIdx: childColIdx,
-				refColIdx:   refColIdx,
-			})
-		}
-	}
-	if st.fkCache == nil {
-		st.fkCache = make(map[string][]incomingFK)
-	}
-	st.fkCache[key] = out
-	return out
 }
 
 func validateChildForeignKeys(
@@ -212,32 +172,32 @@ func validateParentKeyUpdateRestrict(
 	parentTbl *catalog.TableDef,
 	oldVals, newVals []record.Value,
 ) error {
-	incoming := st.getIncomingFKs(cat, parentTbl)
+	incoming := cat.IncomingFKs(parentTbl.Name)
 	if len(incoming) == 0 {
 		return nil
 	}
 	schema := parentTbl.RecordSchema()
 	for _, inc := range incoming {
-		oldVal := oldVals[inc.refColIdx]
+		oldVal := oldVals[inc.RefColIdx]
 		if oldVal.IsNull() {
 			continue
 		}
-		refCol := parentTbl.Columns[inc.refColIdx]
+		refCol := parentTbl.Columns[inc.RefColIdx]
 		var err error
 		relOld := func() {}
 		if oldVal.IsToast() {
 			oldVal, relOld, err = detoastSingleCol(
-				st.ctx, st.sctx.RW, st.mem, schema, inc.refColIdx, oldVal, st.maxValueBytes,
+				st.ctx, st.sctx.RW, st.mem, schema, inc.RefColIdx, oldVal, st.maxValueBytes,
 			)
 			if err != nil {
 				return err
 			}
 		}
-		newVal := newVals[inc.refColIdx]
+		newVal := newVals[inc.RefColIdx]
 		relNew := func() {}
 		if newVal.IsToast() {
 			newVal, relNew, err = detoastSingleCol(
-				st.ctx, st.sctx.RW, st.mem, schema, inc.refColIdx, newVal, st.maxValueBytes,
+				st.ctx, st.sctx.RW, st.mem, schema, inc.RefColIdx, newVal, st.maxValueBytes,
 			)
 			if err != nil {
 				relOld()
@@ -262,7 +222,7 @@ func validateParentKeyUpdateRestrict(
 			relNew()
 		}
 
-		exists, _, release, err := findReferencingChildRows(st, inc.childTbl, inc.childColIdx, oldVal, true)
+		exists, _, release, err := findReferencingChildRows(st, inc.ChildTable, inc.ChildColIdx, oldVal, true)
 		release()
 		relOld()
 		if err != nil {
@@ -273,9 +233,9 @@ func validateParentKeyUpdateRestrict(
 				"%w: cannot update %s.%s referenced by %s.%s",
 				ErrForeignKeyViolation,
 				parentTbl.Name,
-				inc.fk.ReferencedColumn,
-				inc.childTbl.Name,
-				inc.fk.ColumnName,
+				inc.FK.ReferencedColumn,
+				inc.ChildTable.Name,
+				inc.FK.ColumnName,
 			)
 		}
 	}
@@ -290,22 +250,22 @@ func handleParentDeleteFKs(
 	depth int,
 	state *cascadeDeleteState,
 ) error {
-	incoming := st.getIncomingFKs(cat, parentTbl)
+	incoming := cat.IncomingFKs(parentTbl.Name)
 	if len(incoming) == 0 {
 		return nil
 	}
 
 	// Pass 1: Enforce all RESTRICT / NO ACTION constraints before any child mutations.
 	for _, inc := range incoming {
-		action := strings.ToLower(inc.fk.OnDelete)
+		action := strings.ToLower(inc.FK.OnDelete)
 		if action != "" && action != "restrict" && action != "no action" {
 			continue
 		}
-		refVal := refVals[inc.refColIdx]
+		refVal := refVals[inc.RefColIdx]
 		if refVal.IsNull() {
 			continue
 		}
-		exists, _, release, err := findReferencingChildRows(st, inc.childTbl, inc.childColIdx, refVal, true)
+		exists, _, release, err := findReferencingChildRows(st, inc.ChildTable, inc.ChildColIdx, refVal, true)
 		release()
 		if err != nil {
 			return err
@@ -315,19 +275,19 @@ func handleParentDeleteFKs(
 				"%w: cannot delete %s row referenced by %s.%s",
 				ErrForeignKeyViolation,
 				parentTbl.Name,
-				inc.childTbl.Name,
-				inc.fk.ColumnName,
+				inc.ChildTable.Name,
+				inc.FK.ColumnName,
 			)
 		}
 	}
 
 	// Pass 2: Execute SET NULL and CASCADE actions.
 	for _, inc := range incoming {
-		action := strings.ToLower(inc.fk.OnDelete)
+		action := strings.ToLower(inc.FK.OnDelete)
 		if action != "set null" && action != "cascade" {
 			continue
 		}
-		refVal := refVals[inc.refColIdx]
+		refVal := refVals[inc.RefColIdx]
 		if refVal.IsNull() {
 			continue
 		}
@@ -341,13 +301,13 @@ func handleParentDeleteFKs(
 func applyParentDeleteAction(
 	st *execState,
 	cat *catalog.Catalog,
-	inc incomingFK,
+	inc catalog.IncomingFK,
 	action string,
 	refVal record.Value,
 	depth int,
 	state *cascadeDeleteState,
 ) error {
-	_, childKeys, release, err := findReferencingChildRows(st, inc.childTbl, inc.childColIdx, refVal, false)
+	_, childKeys, release, err := findReferencingChildRows(st, inc.ChildTable, inc.ChildColIdx, refVal, false)
 	if err != nil {
 		release()
 		return err
@@ -358,8 +318,8 @@ func applyParentDeleteAction(
 		return nil
 	}
 
-	childTbl := inc.childTbl
-	childCol := childTbl.Columns[inc.childColIdx]
+	childTbl := inc.ChildTable
+	childCol := childTbl.Columns[inc.ChildColIdx]
 	childPRQL := cat.TablePRQLColumns(childTbl)
 	childBT := btree.Table{Root: childTbl.RootPageID, MaxValueBytes: st.maxValueBytes}
 
@@ -374,7 +334,7 @@ func applyParentDeleteAction(
 			)
 		}
 		var fkColBuf [1]int
-		fkColBuf[0] = inc.childColIdx
+		fkColBuf[0] = inc.ChildColIdx
 		setNullAffected := computeAffectedIndexesForCols(childTbl, fkColBuf[:])
 		var childRowScratch []byte
 		for _, childRK := range childKeys {
@@ -390,14 +350,14 @@ func applyParentDeleteAction(
 			if err != nil {
 				return err
 			}
-			curFKVal := childOldVals[inc.childColIdx]
+			curFKVal := childOldVals[inc.ChildColIdx]
 			if curFKVal.IsNull() {
 				continue
 			}
 			relCurFK := func() {}
 			if curFKVal.IsToast() {
 				curFKVal, relCurFK, err = detoastSingleCol(
-					st.ctx, st.sctx.RW, st.mem, childTbl.RecordSchema(), inc.childColIdx, curFKVal, st.maxValueBytes,
+					st.ctx, st.sctx.RW, st.mem, childTbl.RecordSchema(), inc.ChildColIdx, curFKVal, st.maxValueBytes,
 				)
 				if err != nil {
 					return err
@@ -421,7 +381,7 @@ func applyParentDeleteAction(
 			}
 
 			childNewVals := slices.Clone(childOldVals)
-			childNewVals[inc.childColIdx] = record.NullValue()
+			childNewVals[inc.ChildColIdx] = record.NullValue()
 			var dummyRes ExecResult
 			if _, err := applyRowUpdate(
 				st, cat, childTbl, childPRQL, childBT, childRK, childRowBytes, childOldVals, childNewVals,
@@ -458,7 +418,7 @@ func detoastIncomingRefCols(
 	rawVals []record.Value,
 ) ([]record.Value, func(), error) {
 	noop := func() {}
-	incoming := st.getIncomingFKs(cat, tbl)
+	incoming := cat.IncomingFKs(tbl.Name)
 	if len(incoming) == 0 {
 		return rawVals, noop, nil
 	}
@@ -473,7 +433,7 @@ func detoastIncomingRefCols(
 		releases = nil
 	}
 	for _, inc := range incoming {
-		if !out[inc.refColIdx].IsToast() {
+		if !out[inc.RefColIdx].IsToast() {
 			continue
 		}
 		if !cloned {
@@ -481,14 +441,14 @@ func detoastIncomingRefCols(
 			cloned = true
 		}
 		v, rel, err := detoastSingleCol(
-			st.ctx, st.sctx.RW, st.mem, schema, inc.refColIdx, out[inc.refColIdx], st.maxValueBytes,
+			st.ctx, st.sctx.RW, st.mem, schema, inc.RefColIdx, out[inc.RefColIdx], st.maxValueBytes,
 		)
 		if err != nil {
 			release()
 			return nil, noop, err
 		}
 		releases = append(releases, rel)
-		out[inc.refColIdx] = v
+		out[inc.RefColIdx] = v
 	}
 	return out, release, nil
 }

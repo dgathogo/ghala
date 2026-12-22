@@ -128,7 +128,7 @@ func TestOnDeleteSetNullTargetNotNullColumnRollback(t *testing.T) {
 			RootPageID: childBT.Root,
 			Columns: []catalog.ColumnDef{
 				{Name: "id", Type: ir.TypeInt, PrimaryKey: true, Nullable: false},
-				{Name: "pid", Type: ir.TypeInt, Nullable: false},
+				{Name: "pid", Type: ir.TypeInt, Nullable: true},
 			},
 			ForeignKeys: []catalog.ForeignKeyDef{
 				{
@@ -137,7 +137,7 @@ func TestOnDeleteSetNullTargetNotNullColumnRollback(t *testing.T) {
 					ColumnName:       "pid",
 					ReferencedTable:  "p_nn",
 					ReferencedColumn: "id",
-					OnDelete:         "restrict",
+					OnDelete:         "set null",
 				},
 			},
 		}); err != nil {
@@ -149,7 +149,7 @@ func TestOnDeleteSetNullTargetNotNullColumnRollback(t *testing.T) {
 		}
 		pTbl, _ := customCat.Table("p_nn")
 		cTbl, _ := customCat.Table("c_nn")
-		cTbl.ForeignKeys[0].OnDelete = "set null"
+		cTbl.Columns[1].Nullable = false
 		pRow, err := record.EncodeRow(nil, pTbl.RecordSchema(), []record.Value{record.IntValue(1)})
 		if err != nil {
 			return err

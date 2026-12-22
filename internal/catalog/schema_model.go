@@ -294,12 +294,66 @@ type Catalog struct {
 	enumOrder   []string
 	indexes     map[string]indexLookup
 	textIndexes map[string]textIndexLookup
+	incomingFKs map[string][]IncomingFK
 
 	sysKeys   map[sysObjKey]int64
 	maxSysKey int64
 
 	prqlColsMu sync.RWMutex
 	prqlCols   map[string][]ir.Column
+}
+
+// IncomingFK describes a foreign key on a child table that references a parent table.
+// Entries are immutable and precomputed once per Catalog snapshot.
+type IncomingFK struct {
+	ChildTable  *TableDef
+	FK          ForeignKeyDef
+	ChildColIdx int
+	RefColIdx   int
+}
+
+// IncomingFKs returns all foreign keys referencing parentTable (case-insensitive).
+// The returned slice belongs to the immutable Catalog snapshot and must not be modified.
+func (c *Catalog) IncomingFKs(parentTable string) []IncomingFK {
+	if c == nil || len(c.incomingFKs) == 0 {
+		return nil
+	}
+	return c.incomingFKs[strings.ToLower(parentTable)]
+}
+
+func (c *Catalog) buildIncomingFKs() {
+	var m map[string][]IncomingFK
+	for _, k := range c.tableOrder {
+		childTbl, ok := c.tables[k]
+		if !ok || len(childTbl.ForeignKeys) == 0 {
+			continue
+		}
+		for _, fk := range childTbl.ForeignKeys {
+			parentKey := strings.ToLower(fk.ReferencedTable)
+			parentTbl, ok := c.tables[parentKey]
+			if !ok {
+				continue
+			}
+			_, childColIdx, hasChild := childTbl.Column(fk.ColumnName)
+			_, refColIdx, hasRef := parentTbl.Column(fk.ReferencedColumn)
+			if !hasChild || !hasRef {
+				continue
+			}
+			if m == nil {
+				m = make(map[string][]IncomingFK)
+			}
+			m[parentKey] = append(m[parentKey], IncomingFK{
+				ChildTable:  childTbl,
+				FK:          fk,
+				ChildColIdx: childColIdx,
+				RefColIdx:   refColIdx,
+			})
+		}
+	}
+	for k, list := range m {
+		m[k] = slices.Clip(list)
+	}
+	c.incomingFKs = m
 }
 
 var (
@@ -796,5 +850,8 @@ func (c *Catalog) withRootAndKeys(root page.ID, keys map[sysObjKey]int64, maxKey
 		}
 	}
 	maps.Copy(out.sysKeys, keys)
+	if len(c.incomingFKs) > 0 {
+		out.buildIncomingFKs()
+	}
 	return out
 }
