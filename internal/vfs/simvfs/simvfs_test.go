@@ -146,8 +146,8 @@ func TestSimFS_ThreeTierDurabilityAndChainedCrash(t *testing.T) {
 	}
 	_ = pf.Close()
 
-	// CrashOS with DropProb=1 drops Tier 1, preserves Tier 2 & Tier 3, and preserves
-	// dirtyFromMedia so a chained CrashPowerLoss can still drop Tier 2!
+	// CrashOS with DropProb=1 drops Tier 1, preserves Tier 2 and Tier 3, and keeps
+	// dirtyFromMedia so a chained CrashPowerLoss can still drop Tier 2.
 	dropAll := simvfs.CrashOptions{DropProb: 1, TearProb: 0, AllowSizeRevert: true}
 	afterOS, err := s.CrashOS(42, dropAll)
 	if err != nil {
@@ -168,7 +168,7 @@ func TestSimFS_ThreeTierDurabilityAndChainedCrash(t *testing.T) {
 	}
 	_ = of.Close()
 
-	// Chained CrashPowerLoss after CrashOS drops Tier 2 (never SyncFull'd) while keeping Tier 3!
+	// Chained CrashPowerLoss after CrashOS drops Tier 2 (never SyncFull'd) while keeping Tier 3.
 	afterPwr, err := afterOS.CrashPowerLoss(42, dropAll)
 	if err != nil {
 		t.Fatalf("chained CrashPowerLoss: %v", err)
@@ -205,7 +205,7 @@ func TestSimFS_SyncDirOrderIndependenceAndRootPruning(t *testing.T) {
 	_ = f.Sync(vfs.SyncFull)
 	_ = f.Close()
 
-	// Sync child dir only (parent "." and "a" NOT synced): crash prunes unreachable subtree!
+	// Sync child dir only (parent "." and "a" not synced): crash prunes unreachable subtree.
 	if err := s.SyncDir("a/b"); err != nil {
 		t.Fatalf("SyncDir(a/b): %v", err)
 	}
@@ -217,7 +217,7 @@ func TestSimFS_SyncDirOrderIndependenceAndRootPruning(t *testing.T) {
 		t.Fatalf("expected unreachable a/b/test.db pruned, got %v", err)
 	}
 
-	// Now also sync "a" and "." (in reverse/out-of-order relative to "a/b"): must survive!
+	// Now also sync "a" and "." (out of order relative to "a/b"): subtree must survive.
 	if err := s.SyncDir("a"); err != nil {
 		t.Fatalf("SyncDir(a): %v", err)
 	}
@@ -709,7 +709,7 @@ func TestSimFS_VFSContractMatrixAndOverflowGuards(t *testing.T) {
 		t.Fatalf("ReadAt exact EOF: n=%d err=%v", n, err)
 	}
 
-	// Regression: extreme int64 offset must not overflow or panic.
+	// Extreme int64 offset must not overflow or panic.
 	if _, err := f.WriteAt([]byte("12345678"), math.MaxInt64-1); !errors.Is(err, vfs.ErrInvalidOffset) {
 		t.Fatalf("WriteAt MaxInt64-1: got %v, want ErrInvalidOffset", err)
 	}
@@ -900,8 +900,8 @@ func TestSimFS_DSTOpenUnlinkedQuotaTruncateReplayAndPostCrashConfig(t *testing.T
 	}
 	_ = f2.Close()
 
-	// 4. Unsynced Remove survives CrashOS, and cross-dir Rename with only dst SyncDir'd
-	// deduplicates the shared inode deterministically.
+	// 4. Unsynced Remove reverts on CrashOS (file survives), and cross-dir Rename with only dst
+	// SyncDir'd replays the shared inode deterministically.
 	s4, _ := simvfs.New(simvfs.SimFSOptions{SectorSize: 512})
 	_ = s4.MkdirAll("dst")
 	_ = s4.SyncDir(".")
@@ -911,7 +911,7 @@ func TestSimFS_DSTOpenUnlinkedQuotaTruncateReplayAndPostCrashConfig(t *testing.T
 	_ = rf.Close()
 	_ = s4.SyncDir(".")
 
-	// Unsynced Remove must survive crash.
+	// Unsynced Remove must revert on crash so keep.db survives.
 	if err := s4.Remove("keep.db"); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}

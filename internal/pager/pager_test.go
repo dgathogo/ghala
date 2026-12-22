@@ -532,7 +532,7 @@ func TestReadTxWriteTxLifecycleSavepointsAndBrokenFencing(t *testing.T) {
 	writePatternPage(wp1, 999)
 	wp1.Release()
 
-	// RollbackTo("dup") must match dup#2 (most recent), reverting wp1=999 back to 100 while keeping p2 and SchemaMeta!
+	// RollbackTo("dup") must match dup#2 (most recent), reverting wp1=999 back to 100 while keeping p2 and SchemaMeta.
 	if err := w1.RollbackTo(ctx, "dup"); err != nil {
 		t.Fatalf("RollbackTo dup#2: %v", err)
 	}
@@ -546,7 +546,7 @@ func TestReadTxWriteTxLifecycleSavepointsAndBrokenFencing(t *testing.T) {
 	assertPatternPage(t, rv1, 1, 100)
 	rv1.Release()
 
-	// ReleaseSavepoint("dup") pops dup#2 (leaving dup#1 active!).
+	// ReleaseSavepoint("dup") pops dup#2 (leaving dup#1 active).
 	if err := w1.ReleaseSavepoint("dup"); err != nil {
 		t.Fatalf("ReleaseSavepoint dup#2: %v", err)
 	}
@@ -689,7 +689,7 @@ func TestSWMRConcurrentReadersAndBoundedWALSlotReuse(t *testing.T) {
 		}(g)
 	}
 
-	// Perform 4,000 mutations across 128 unique pages in a SINGLE WriteTx under a 32-frame pool!
+	// Perform 4,000 mutations across 128 unique pages in a SINGLE WriteTx under a 32-frame pool.
 	tx2, err := p.BeginWrite(ctx)
 	if err != nil {
 		t.Fatalf("BeginWrite 4000: %v", err)
@@ -721,7 +721,7 @@ func TestSWMRConcurrentReadersAndBoundedWALSlotReuse(t *testing.T) {
 	if st.InPlaceSlotReuses == 0 {
 		t.Fatalf("expected InPlaceSlotReuses > 0, got 0")
 	}
-	// Tx1 wrote 128 pages + FrameCommit; Tx2 wrote at most 128 unique pages (reused in place!) + FrameCommit.
+	// Tx1 wrote 128 pages + FrameCommit; Tx2 wrote at most 128 unique pages (reused in place) + FrameCommit.
 	maxExpectedWAL := int64(WALHeaderSize + 2*(numPages*(WALFrameHeaderSize+page.PageSize)+WALFrameHeaderSize))
 	if st.WALSizeBytes > maxExpectedWAL {
 		t.Fatalf("WALSizeBytes = %d exceeded bounded limit %d", st.WALSizeBytes, maxExpectedWAL)

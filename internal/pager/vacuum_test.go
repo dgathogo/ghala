@@ -203,7 +203,7 @@ func TestVacuumReplaceReaderDrainKeyRotationAndValidation(t *testing.T) {
 			oldMarker := "old-source-data"
 			_ = oldMarker
 
-			// Build compacted image with fresh salt (if encrypted) and epoch=7!
+			// Build compacted image with fresh salt (if encrypted) and epoch=7.
 			tmpPath := dbPath + pager.VacuumTmpSuffix
 			wantPages := buildCompactTempImage(
 				t, fs, dbPath+pager.VacuumBuildSuffix, tmpPath, key, "compacted-v2-payload",
@@ -224,7 +224,7 @@ func TestVacuumReplaceReaderDrainKeyRotationAndValidation(t *testing.T) {
 				t.Fatalf("missing tmp err = %v, want ErrNotExist", err)
 			}
 
-			// Active ReadTx blocks swap until closed; canceled ctx returns context.Canceled without touching disk!
+			// Active ReadTx blocks swap until closed; canceled ctx returns context.Canceled without touching disk.
 			rtx, err := p.BeginRead()
 			if err != nil {
 				t.Fatalf("BeginRead: %v", err)
@@ -237,7 +237,7 @@ func TestVacuumReplaceReaderDrainKeyRotationAndValidation(t *testing.T) {
 			}
 			cancel()
 
-			// Concurrent reader closes after 20ms; Replace succeeds right after drain!
+			// Concurrent reader closes after 20ms; Replace succeeds right after drain.
 			doneCh := make(chan error, 1)
 			go func() {
 				doneCh <- p.ReplaceFromVacuumTemp(ctx, tmpPath)
@@ -248,7 +248,7 @@ func TestVacuumReplaceReaderDrainKeyRotationAndValidation(t *testing.T) {
 				t.Fatalf("ReplaceFromVacuumTemp after reader drain: %v", err)
 			}
 
-			// Tmp must be removed; TotalPages shrunk; SchemaEpoch==7; pool purged -> new marker visible!
+			// Tmp must be removed; TotalPages shrunk; SchemaEpoch==7; pool purged -> new marker visible.
 			if _, err := fs.Open(tmpPath, vfs.OpenOptions{ReadOnly: true}); !errors.Is(err, vfs.ErrNotExist) {
 				t.Fatalf("tmp file still exists after Replace: err = %v", err)
 			}
@@ -263,7 +263,7 @@ func TestVacuumReplaceReaderDrainKeyRotationAndValidation(t *testing.T) {
 				t.Fatalf("expected zero free pages after Replace, got %+v", st)
 			}
 
-			// Subsequent writes and Close + Reopen must work (proving cipher/DBSalt swapped!).
+			// Subsequent writes and Close + Reopen must work (proving cipher/DBSalt swapped).
 			if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 				w, err := rw.AllocPage(ctx, page.KindTableLeaf)
 				if err != nil {
@@ -340,7 +340,7 @@ func TestVacuumReopenRecoveryROAndRWSIMVFSPowerLossDST(t *testing.T) {
 			_ = staleBuild.Close()
 		}
 
-		// ReadOnly open MUST succeed with ZERO writes, read "committed-tmp-data", and hold LockShared on rec.db!
+		// ReadOnly open MUST succeed with ZERO writes, read "committed-tmp-data", and hold LockShared on rec.db.
 		roP, err := pager.Open(ctx, "rec.db", pager.Options{FS: sim, EncryptionKey: key, ReadOnly: true})
 		if err != nil {
 			t.Fatalf("ro Open with .vacuum-tmp: %v", err)
@@ -357,7 +357,7 @@ func TestVacuumReopenRecoveryROAndRWSIMVFSPowerLossDST(t *testing.T) {
 		}
 		_ = roP.Close()
 
-		// Now rw Open deletes .vacuum-build, copies .vacuum-tmp -> rec.db, resets WAL, unlinks .vacuum-tmp!
+		// Now rw Open deletes .vacuum-build, copies .vacuum-tmp -> rec.db, resets WAL, unlinks .vacuum-tmp.
 		rwP, err := pager.Open(ctx, "rec.db", pager.Options{
 			FS:            sim,
 			EncryptionKey: key,
@@ -419,7 +419,7 @@ func TestVacuumReopenRecoveryROAndRWSIMVFSPowerLossDST(t *testing.T) {
 			t.Fatalf("CrashPowerLoss: %v", cerr)
 		}
 
-		// Reopen rw MUST finish copy-back and recover "survives-crash-cut"!
+		// Reopen rw MUST finish copy-back and recover "survives-crash-cut".
 		recP, err := pager.Open(ctx, "crash.db", pager.Options{FS: crashed, EncryptionKey: key})
 		if err != nil {
 			t.Fatalf("cut=%d rw recovery Open: %v", cutWrite, err)
@@ -674,7 +674,7 @@ func TestVacuumWriteCompatFlagsROVsRW(t *testing.T) {
 	}
 	_ = p.Close()
 
-	// ro Open with .vacuum-tmp having WriteCompatFlags=1 MUST succeed!
+	// ro Open with .vacuum-tmp having WriteCompatFlags=1 MUST succeed.
 	roP, err := pager.Open(ctx, "compat.db", pager.Options{FS: fs, ReadOnly: true})
 	if err != nil {
 		t.Fatalf("ro Open WriteCompatFlags=1 err = %v, want nil", err)
@@ -766,7 +766,7 @@ func TestVacuumRecoverOrderingAndFaultMatrix(t *testing.T) {
 	if _, err := pager.Open(ctx, "ord2.db", pager.Options{FS: hfs, EncryptionKey: key}); err == nil {
 		t.Fatal("expected rw Open to fail when Remove(tmp) fails")
 	}
-	// Simulate next rw open after tmp was separately unlinked: -wal MUST already match new DBSalt!
+	// Simulate next rw open after tmp was separately unlinked: -wal MUST already match new DBSalt.
 	hfs.removeErr = nil
 	_ = hfs.FS.Remove(tmp2)
 	rec2, err := pager.Open(ctx, "ord2.db", pager.Options{FS: hfs.FS, EncryptionKey: key})
@@ -847,7 +847,7 @@ func TestVacuumValidationErrorsAndOSFSLockPreserved(t *testing.T) {
 		_ = p.Close()
 		t.Fatalf("post-swap stats = %+v, want enc=%d wal=%d", st, wantEnc, pager.WALHeaderSize)
 	}
-	// Concurrent ro/rw Open must still get vfs.ErrLocked (LockExclusive preserved across swap!).
+	// Concurrent ro/rw Open must still get vfs.ErrLocked (LockExclusive preserved across swap).
 	_, err = pager.Open(ctx, dbPath, pager.Options{FS: osFS, EncryptionKey: key, ReadOnly: true})
 	if !errors.Is(err, vfs.ErrLocked) {
 		_ = p.Close()

@@ -360,13 +360,11 @@ func TestWALRecoveryUncheckpointedPagesAccounting(t *testing.T) {
 		t.Fatalf("recovered uncheckpointedPages = %d, want 5", unckpt)
 	}
 
-	// Pin reader at commit 1 (LSN 2), checkpoint passive -> prunes 1 version of Page 1 (leaving 4).
+	// Pin reader r1 at LSN 8, then add commit 4 so passive checkpoint prunes <= LSN 8 and leaves commit 4.
 	r1, err := p2.BeginRead()
 	if err != nil {
 		t.Fatalf("BeginRead: %v", err)
 	}
-	// Wait: r1 is at LSN 8. To pin at LSN 2, open a reader or test direct AdvanceCheckpoint;
-	// instead let's add a commit 4 while r1 is open at LSN 8!
 	tx4, err := p2.BeginWrite(ctx)
 	if err != nil {
 		t.Fatalf("BeginWrite tx4: %v", err)
@@ -538,7 +536,7 @@ func TestCheckpointRestartReaderDrainAndCancel(t *testing.T) {
 	}
 	_ = allocPages(t, p, 3)
 
-	// Cancel during reader drain: Stage 1 flushes first 2 pages, then ctx cancels while waiting on r1.
+	// Cancel during reader drain: base flush writes first 2 pages, then ctx cancels while waiting on r1.
 	cancelCtx, cancel := context.WithCancel(ctx)
 	type ckptOut struct {
 		res CheckpointResult
@@ -560,7 +558,7 @@ func TestCheckpointRestartReaderDrainAndCancel(t *testing.T) {
 		t.Fatalf("canceled partial CheckpointResult = %+v, want PagesCheckpointed=2 WALReset=false", out1.res)
 	}
 
-	// Second CheckpointRestart waits for r1, runs catch-up Stage 1 (3 remaining pages), and resets WAL.
+	// Second CheckpointRestart waits for r1, flushes the remaining 3 pages, and resets WAL.
 	done2 := make(chan ckptOut, 1)
 	go func() {
 		res, err := p.Checkpoint(ctx, CheckpointRestart)
@@ -836,7 +834,7 @@ func TestAutoCheckpointerTriggerSleepAndOpportunisticReset(t *testing.T) {
 			syncBefore, syncAfter)
 	}
 
-	// Close r0 -> ReadTx.Close() wakes auto-checkpointer for Stage 1 + opportunistic Stage 2 reset.
+	// Close r0 -> ReadTx.Close() wakes auto-checkpointer for base flush and opportunistic WAL reset.
 	_ = r0.Close()
 
 	deadline := time.Now().Add(2 * time.Second)
@@ -1107,7 +1105,7 @@ func TestCheckpointSimVFSPowerLossAndFaultMatrix(t *testing.T) {
 			}
 			verifyModelParity(t, p2, oracle, enc)
 
-			// Stage 2 CheckpointRestart + CrashPowerLoss.
+			// CheckpointRestart WAL reset + CrashPowerLoss.
 			if _, err := p2.Checkpoint(ctx, CheckpointRestart); err != nil {
 				t.Fatalf("CheckpointRestart: %v", err)
 			}
@@ -1143,7 +1141,7 @@ func TestCheckpointSimVFSPowerLossAndFaultMatrix(t *testing.T) {
 		}
 	}
 
-	// Fault before Page 0 WriteAt in Stage 1 (e.g. walFile.Sync failure) must NOT fence Pager.
+	// Fault before Page 0 WriteAt during checkpoint (e.g. walFile.Sync failure) must not fence Pager.
 	fsPreP0 := newTestSimFS(t, 512, simvfs.FaultConfig{})
 	pPre, err := Open(ctx, "prep0.db", Options{
 		FS:                    fsPreP0,
@@ -1165,7 +1163,7 @@ func TestCheckpointSimVFSPowerLossAndFaultMatrix(t *testing.T) {
 	}
 	_ = pPre.Close()
 
-	// Fault during Page 0 SyncFull in Stage 1 must fence Pager with ErrPagerBroken.
+	// Fault during Page 0 SyncFull during checkpoint must fence Pager with ErrPagerBroken.
 	fsP0 := newTestSimFS(t, 512, simvfs.FaultConfig{})
 	pP0, err := Open(ctx, "p0fault.db", Options{
 		FS:                    fsP0,
@@ -1177,7 +1175,7 @@ func TestCheckpointSimVFSPowerLossAndFaultMatrix(t *testing.T) {
 		t.Fatalf("Open p0fault: %v", err)
 	}
 	_ = allocPages(t, pP0, 1)
-	// Syncs in Stage 1 with 1 dirty page: 1=walFile.Sync, 2=dbFile.Sync(data), 3=dbFile.Sync(Page0).
+	// Syncs during base flush with 1 dirty page: 1=walFile.Sync, 2=dbFile.Sync(data), 3=dbFile.Sync(Page0).
 	_ = fsP0.SetFaults(simvfs.FaultConfig{FailAfterSyncs: 3})
 	if _, err := pP0.Checkpoint(ctx, CheckpointPassive); !errors.Is(err, ErrPagerBroken) {
 		t.Fatalf("Page 0 Sync fault err = %v, want ErrPagerBroken", err)
@@ -1185,7 +1183,7 @@ func TestCheckpointSimVFSPowerLossAndFaultMatrix(t *testing.T) {
 	_ = fsP0.SetFaults(simvfs.FaultConfig{})
 	_ = pP0.Close()
 
-	// Fault injection on Stage 2 Step 2b (WAL header write/truncate fault after Page 0 SyncFull):
+	// Fault injection on WAL header write/truncate after Page 0 SyncFull:
 	// Pager must fence with ErrPagerBroken, and reopening rw after crash must recover without ErrWALMismatch.
 	fsFault := newTestSimFS(t, 512, simvfs.FaultConfig{})
 	p, err := Open(ctx, "stage2fault.db", Options{
@@ -1198,7 +1196,7 @@ func TestCheckpointSimVFSPowerLossAndFaultMatrix(t *testing.T) {
 		t.Fatalf("Open fault: %v", err)
 	}
 	_ = allocPages(t, p, 2)
-	// Fail the WAL Truncate in Stage 2 Step 2b (after Page 0 WALGeneration=2 is already synced).
+	// Fail the WAL Truncate during reset (after Page 0 WALGeneration=2 is already synced).
 	_ = fsFault.SetFaults(simvfs.FaultConfig{FailAfterTruncates: 1})
 	if _, err := p.Checkpoint(ctx, CheckpointRestart); !errors.Is(err, ErrPagerBroken) {
 		t.Fatalf("Stage 2 Truncate fault err = %v, want ErrPagerBroken", err)

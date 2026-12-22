@@ -1203,7 +1203,7 @@ func TestAllocFailureCleanupAndCorruptEdgePaths(t *testing.T) {
 		if err := tbl.Insert(ctx, rw, 100, makeRowPayload(100, 890)); err != nil {
 			return err
 		}
-		// Fail on the 3rd AllocPage (after 1 TOAST + 1 leaf split alloc) -> cleans up TOAST + 1st split leaf!
+		// Fail on the 3rd AllocPage (after 1 TOAST + 1 leaf split alloc) -> cleans up TOAST + 1st split leaf.
 		injectErr := errors.New("injected alloc failure")
 		fRW := &failAllocRW{PageReadWriter: rw, failAt: 3, err: injectErr}
 		if err := tbl.Insert(ctx, fRW, 5, makeRowPayload(5, 2500)); !errors.Is(err, injectErr) {
@@ -1370,9 +1370,8 @@ func TestBlockingPartialSplitAndFreeToastRollback(t *testing.T) {
 			t.Fatalf("seed: %v", err)
 		}
 
-		// Fill root interior or force splitLeafNode on root? Better: create a 1-leaf root, then fail WritePage(tbl.Root)
-		// Wait: on a 1-leaf root, splitLeafNode releases Root first, allocates 2 pages, writes them, then calls WritePage(Root)!
-		// Let's test BOTH: 1-leaf root failing WritePage(tbl.Root) after AllocPage, AND 2-level split failing WritePage(tbl.Root)!
+		// Test a 1-leaf root split failing on the second WritePage(rTbl.Root) (rewriting Root as interior)
+		// after child pages have already been allocated and written.
 		p1 := openMemPager(t, false, 0)
 		var rTbl Table
 		rOracle := make(map[int64][]byte)
@@ -1401,7 +1400,7 @@ func TestBlockingPartialSplitAndFreeToastRollback(t *testing.T) {
 
 		injectErr := errors.New("injected write root fail")
 		if err := p1.Update(ctx, func(rw pager.PageReadWriter) error {
-			// Fail on the 2nd WritePage(rTbl.Root): 1st is inside splitLeafNode, 2nd is rewriting Root as interior!
+			// Fail on the 2nd WritePage(rTbl.Root): 1st is inside splitLeafNode, 2nd is rewriting Root as interior.
 			fw := &failNthWritePageRW{PageReadWriter: rw, targetID: rTbl.Root, failAt: 2, err: injectErr}
 			if err := rTbl.Insert(ctx, fw, 5, makeRowPayload(5, 2500)); !errors.Is(err, injectErr) {
 				t.Fatalf("expected injected write error, got %v", err)
@@ -1456,7 +1455,7 @@ func TestBlockingPartialSplitAndFreeToastRollback(t *testing.T) {
 			t.Fatalf("seed: %v", err)
 		}
 
-		// Fail on 2nd AllocPage of inline leaf split (after 1st split page already allocated!) and commit WriteTx.
+		// Fail on 2nd AllocPage of inline leaf split (after 1st split page already allocated) and commit WriteTx.
 		injectErr := errors.New("alloc 2 fail")
 		if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 			fRW := &failAllocRW{PageReadWriter: rw, failAt: 2, err: injectErr}
@@ -1507,7 +1506,7 @@ func TestBlockingPartialSplitAndFreeToastRollback(t *testing.T) {
 			t.Fatalf("corrupt toast: %v", err)
 		}
 
-		// Put and Delete must fail AND leave key 1 intact in the leaf!
+		// Put and Delete must fail AND leave key 1 intact in the leaf.
 		if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 			if err := tbl.Put(ctx, rw, 1, []byte("small")); !errors.Is(err, record.ErrCorruptToast) {
 				t.Fatalf("Put with corrupt old toast = %v, want ErrCorruptToast", err)
@@ -1563,7 +1562,7 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 			_ = tbl.Insert(ctx, rw, 1, []byte("alpha"))
 			_ = tbl.Insert(ctx, rw, 2, []byte("bravo"))
 
-			// 1. Bogus cellCount = 1000 with contentStart = 2000 (passes 2*cellCount <= contentStart, exceeds maxLeafCellsPerPage!)
+			// 1. Bogus cellCount = 1000 with contentStart = 2000 (passes 2*cellCount <= contentStart, exceeds maxLeafCellsPerPage)
 			w, _ := rw.WritePage(ctx, tbl.Root)
 			binary.LittleEndian.PutUint16(w.TypeHeader()[0:2], 1000)
 			binary.LittleEndian.PutUint16(w.TypeHeader()[2:4], 2000)
@@ -1586,7 +1585,7 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 			pl := w.Payload()
 			th := w.TypeHeader()
 			off0 := len(pl) - 25 // key=1, flags=inline, len=14 -> [len-25, len)
-			off1 := len(pl) - 14 // key=2, flags=inline, len=3  -> [len-14, len) overlaps cell 0!
+			off1 := len(pl) - 14 // key=2, flags=inline, len=3  -> [len-14, len) overlaps cell 0.
 			binary.LittleEndian.PutUint16(th[2:4], uint16(off0))
 			binary.LittleEndian.PutUint16(th[4:6], 0)
 			binary.LittleEndian.PutUint16(pl[0:2], uint16(off0))
@@ -1673,7 +1672,7 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 			off1 := uint16(len(pl) - 12)
 			off2 := uint16(len(pl) - 24)
 			binary.LittleEndian.PutUint16(th[2:4], off2)
-			// Duplicate child ID: cell[0].LeftChild == c1, cell[1].LeftChild == c1, RightChild == c2!
+			// Duplicate child ID: cell[0].LeftChild == c1, cell[1].LeftChild == c1, RightChild == c2.
 			binary.LittleEndian.PutUint32(th[8:12], uint32(c2))
 			binary.LittleEndian.PutUint16(pl[0:2], off1)
 			binary.LittleEndian.PutUint16(pl[2:4], off2)
@@ -1709,7 +1708,7 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 			binary.LittleEndian.PutUint16(pl[2:4], off1)
 			binary.LittleEndian.PutUint32(pl[off0:off0+4], uint32(c1))
 			binary.LittleEndian.PutUint64(pl[off0+4:off0+12], key0)
-			// cell 1 overwrites upper 4 bytes of cell 0's key with uint32(c2), preserving key0!
+			// cell 1 overwrites upper 4 bytes of cell 0's key with uint32(c2), preserving key0.
 			binary.LittleEndian.PutUint32(pl[off1:off1+4], uint32(c2))
 			binary.LittleEndian.PutUint64(pl[off1+4:off1+12], key1)
 			wr.Release()
@@ -1753,7 +1752,7 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 			off1 := uint16(len(pl) - 12)
 			binary.LittleEndian.PutUint16(th[0:2], 2)
 			binary.LittleEndian.PutUint16(th[2:4], off0)
-			binary.LittleEndian.PutUint16(th[4:6], 1) // mismatched fragFree!
+			binary.LittleEndian.PutUint16(th[4:6], 1) // mismatched fragFree.
 			binary.LittleEndian.PutUint32(th[8:12], uint32(c3))
 			binary.LittleEndian.PutUint16(pl[0:2], off0)
 			binary.LittleEndian.PutUint16(pl[2:4], off1)
@@ -1837,15 +1836,8 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 		p := openMemPager(t, false, 0)
 		var tbl Table
 		oracle := make(map[int64][]byte)
-		// Insert 3,800 ascending 1900-B rows (~950 leaves):
-		// - splits root at ~2,332 rows into I1 (291 keys) and I2 (291 keys)
-		// - grows I2 past 582 keys -> triggers splitInteriorNode(isRoot=false)
-		// Wait: after I2 splits into I2a (291) + I2b (291), I1 has 291 and I2a has 291;
-		// inserting 300 more rows in I2a (keys 2333..3532? Even simpler: insert 1..2500, then insert into middle!).
-		// Actually, inserting 3,600 rows makes I1=291, I2=317+ -> Wait: 900 leaves - 291 = 609 > 582, so I2 splits into I2a(291) and I2b(318).
-		// If we instead insert 3,550 rows: I1=291, I2=583 -> I2 splits (isRoot=false!), and if we delete 260 rows from 1..260 while inserting 300 rows at 2350..2650?
-		// Better: delete 260 rows from 1..260 -> I1 drops below 40% while I2 has >60% BEFORE I2 splits (at 3,500 rows, I1=291, I2=580 -> 231+1+580 > 582 -> interior borrow!),
-		// AND then insert 1,200 more rows at the top (3501..4700) to push I2 past 582 -> splitInteriorNode(isRoot=false)!
+		// Insert 3,500 ascending 1,900-B rows to create a 3-level tree where I1 (~291 keys) and I2 (~580 keys)
+		// sit just below I2's split threshold, setting up an interior borrow followed by a non-root interior split.
 		const phase1 = 3500
 		if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 			var err error
@@ -1865,7 +1857,7 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 			t.Fatalf("insert %d: %v", phase1, err)
 		}
 
-		// Delete 260 rows from the left half -> I1 drops below 40% while I2 has ~580 keys (>60%) -> interior borrow!
+		// Delete 260 rows from the left half so I1 drops below 40% while I2 has ~580 keys (>60%), triggering interior borrow.
 		if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 			for i := int64(1); i <= 260; i++ {
 				ok, err := tbl.Delete(ctx, rw, i)
@@ -1879,7 +1871,7 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 			t.Fatalf("delete 1..260: %v", err)
 		}
 
-		// Insert 800 more rows at the high end -> pushes I2 past 582 keys -> non-root splitInteriorNode(isRoot=false)!
+		// Insert 800 more rows at the high end to push I2 past 582 keys, triggering splitInteriorNode(isRoot=false).
 		if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
 			for i := int64(phase1 + 1); i <= phase1+800; i++ {
 				row := makeRowPayload(i, MaxInlineCellSize)
@@ -1931,7 +1923,7 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 			return nil
 		})
 
-		// Corrupt CellFlags > 1 on leaf cell 0 of rightmost leaf, test Get, then restore.
+		// Inject corruptions on leftLeaf and interior root, verify GetInto/Cursor/Drop reject them, then restore.
 		_ = p.Update(ctx, func(rw pager.PageReadWriter) error {
 			v, _ := rw.ReadPage(ctx, tbl.Root)
 			pl := v.Payload()
@@ -1999,7 +1991,7 @@ func TestHostileSlottedValidationMajor1And2(t *testing.T) {
 			binary.LittleEndian.PutUint32(wrl.TypeHeader()[8:12], origPrev)
 			wrl.Release()
 
-			// 4b. Fill leftLeaf to capacity, then corrupt middle leaf's PrevLeaf -> splitLeafNode rejects corrupt wNext without mutating leftLeaf!
+			// 4b. Fill leftLeaf to capacity, then corrupt middle leaf's PrevLeaf -> splitLeafNode rejects corrupt wNext without mutating leftLeaf.
 			for k := int64(-10); k >= -13; k-- {
 				if err := tbl.Insert(ctx, rw, k, makeRowPayload(k, 1800)); err != nil {
 					t.Fatalf("fill leftLeaf (%d): %v", k, err)

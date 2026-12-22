@@ -181,7 +181,7 @@ func runDSTSeed(t *testing.T, seed uint64, sectorSize int, encrypted bool) {
 		if step%3 == 2 {
 			switch rng.IntN(3) {
 			case 0:
-				// Chained CrashProcess -> rw Open -> DurabilityPowerLoss Commit -> CrashPowerLoss!
+				// Chained CrashProcess -> rw Open -> DurabilityPowerLoss Commit -> CrashPowerLoss.
 				fs1 := fs.CrashProcess()
 				p1, err := Open(ctx, "dst.db", Options{
 					FS:             fs1,
@@ -194,7 +194,7 @@ func runDSTSeed(t *testing.T, seed uint64, sectorSize int, encrypted bool) {
 				}
 				verifyModelParity(t, p1, oracle, encrypted)
 
-				// Start uncommitted dirty write on p1? No, do a DurabilityPowerLoss Commit, then CrashPowerLoss.
+				// Commit one page under DurabilityPowerLoss, then trigger CrashPowerLoss.
 				wtx, err := p1.BeginWrite(ctx)
 				if err != nil {
 					t.Fatalf("chained BeginWrite: %v", err)
@@ -287,7 +287,7 @@ func TestSimVFSFaultInjectionDST(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 
-	// Inject probabilistic short reads/writes/sync faults across commits, then crash and verify committed oracle!
+	// Inject probabilistic short reads/writes/sync faults across commits, then crash and verify committed oracle.
 	_ = fs.SetFaults(simvfs.FaultConfig{
 		ShortReadProb:  0.10,
 		ShortWriteProb: 0.10,

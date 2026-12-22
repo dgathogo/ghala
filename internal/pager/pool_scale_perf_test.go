@@ -366,7 +366,7 @@ func TestBufferPool_LockFreeReadHitAndConcurrentSWMR(t *testing.T) {
 		}(rIdx)
 	}
 
-	// Concurrent writer + Stage 1/2 checkpointer.
+	// Concurrent writer and checkpointer (passive and restart).
 	wg.Go(func() {
 		for step := uint64(2); step <= 25; step++ {
 			wt, err := p.BeginWrite(ctx)
@@ -559,7 +559,7 @@ func TestCheckpoint_BatchedIOAndCorruptionFencing(t *testing.T) {
 			if res.PagesCheckpointed != 38 {
 				t.Fatalf("PagesCheckpointed = %d, want 38", res.PagesCheckpointed)
 			}
-			// 38 contiguous pages batched at 16 pages => at most ~5 db writes (vs 39 unbatched) and far fewer wal reads!
+			// 38 contiguous pages batched at 16 pages => at most ~5 db writes (vs 39 unbatched) and far fewer wal reads.
 			dbW := cfs.dbWrites.Load()
 			walR := cfs.walReads.Load()
 			if dbW >= 20 {
@@ -748,13 +748,9 @@ func TestFreelist_ZeroAllocPopAndSwap(t *testing.T) {
 	_ = txPendingLeaves.Commit(ctx)
 	_ = rPin.Close()
 
-	// Actually force allocSwapTrunk deterministically: free batch A (creates trunk T + entries),
-	// commit with no readers so trunk T & entries are non-pending, then alloc leaves until 1 leaf remains,
-	// wait — easier: set trunk pending vs leaf pending via ReadTx:
-	// Commit trunk T with 0 entries? Alloc 1 page pops T. Put 3 pages on trunk:
-	// First free page P1 (becomes non-pending trunk T1 with count=0 when committed with NO reader).
-	// Next with reader R open, free P2, P3 (T1 gets entries P2, P3 marked pending; T1 itself is NOT pending!).
-	// Next commit -> AllocPage hits allocSwapTrunk (leafIdx=-1, !curPending, len(entries)==2 -> swaps T1 for P3)!
+	// Force allocSwapTrunk deterministically: commit P1 as a non-pending empty trunk T1 (no reader),
+	// then free P2 and P3 while reader R is open so T1 stays non-pending while its leaves are pending.
+	// The next AllocPage hits allocSwapTrunk (swapping T1 for P3).
 	pSwap := openFreelistTestPager(t, fs, "freelist_swap.db", Options{
 		CacheSizeBytes:        32 * page.PageSize,
 		Durability:            DurabilityProcessCrash,

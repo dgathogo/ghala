@@ -46,8 +46,8 @@ const (
 	// CheckpointPassive flushes committed WAL frames up to minActiveReaderSnapshotLSN
 	// into the base database file and updates Page 0 without blocking writers or active readers.
 	CheckpointPassive CheckpointMode = iota
-	// CheckpointRestart runs Stage 1, drains activeReaders == 0 at latestCommittedLSN,
-	// advances WALGeneration + 1, and truncates the WAL to WALHeaderSize.
+	// CheckpointRestart flushes all committed WAL frames into the base file, drains active readers
+	// at latestCommittedLSN, advances WALGeneration + 1, and truncates the WAL to WALHeaderSize.
 	CheckpointRestart
 )
 

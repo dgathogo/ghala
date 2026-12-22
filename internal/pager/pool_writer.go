@@ -635,7 +635,7 @@ func (p *bufferPool) discardDirtySlots(txID uint64) {
 	}
 }
 
-// resetForCheckpoint clamps clean committed versionLSNs after a Stage 2 WAL reset.
+// resetForCheckpoint clamps clean committed versionLSNs after a WAL generation reset.
 // Caller must hold stateMu.Lock() with activeReaders == 0.
 func (p *bufferPool) resetForCheckpoint(resetLSN uint64) {
 	p.mu.Lock()

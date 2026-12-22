@@ -49,7 +49,7 @@ func TestMemFS_VirtualPathNormalization(t *testing.T) {
 		t.Fatalf("Open escape: got %v, want ErrInvalidOptions", err)
 	}
 
-	// Regression: extreme int64 offset must return ErrInvalidOffset instead of panicking.
+	// Extreme int64 offset must return ErrInvalidOffset instead of panicking.
 	w, err := m.Open("overflow.db", vfs.OpenOptions{Create: true})
 	if err != nil {
 		t.Fatalf("Open overflow: %v", err)

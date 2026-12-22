@@ -146,7 +146,7 @@ func TestTable_EstimateStats(t *testing.T) {
 			return err
 		}
 		wRoot.Release()
-		// 0-cell interior child whose auxID1 cycles back to cycleRoot!
+		// 0-cell interior child whose auxID1 cycles back to cycleRoot.
 		if err := initSlottedInteriorPage(wChild, page.KindTableInterior, cycleRoot); err != nil {
 			wChild.Release()
 			return err

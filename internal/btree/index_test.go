@@ -587,7 +587,7 @@ func TestIndexCursorBidirectionalSeekAndPinHygiene(t *testing.T) {
 			t.Fatalf("backward ended at %d, want -1", j)
 		}
 
-		// Seek every distinct key (must always land on dup == 0, i.e. rowKey == 5!) and zigzag Next/Prev.
+		// Seek every distinct key (must always land on dup == 0, i.e. rowKey == 5) and zigzag Next/Prev.
 		for kIdx := range 30 {
 			pos := kIdx * 3
 			ok, err := cur.Seek(ctx, all[pos].key)
@@ -839,7 +839,7 @@ func TestIndexLeafCompactionAndParentSeparatorSplitOnBorrow(t *testing.T) {
 				t.Fatalf("Delete(%d) = (%v, %v)", i, ok, err)
 			}
 		}
-		// Insert a 1500 B key on the same leaf: forces compactIndexLeaf without splitting!
+		// Insert a 1500 B key on the same leaf: forces compactIndexLeaf without splitting.
 		kNew := fmt.Appendf(nil, "c02-%s", bytes.Repeat([]byte{'b'}, 1500))
 		if err := idx.Insert(ctx, rw, kNew, false, 99, nil); err != nil {
 			return err

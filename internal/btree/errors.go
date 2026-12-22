@@ -1,5 +1,5 @@
-// Package btree implements Ghala's Format v1 clustered int64 Table B+Tree
-// with slotted page codecs, whole-row TOAST overflow, and bidirectional cursors.
+// Package btree implements Ghala's Format v1 clustered int64 Table and secondary Index B+Trees
+// with slotted page codecs, TOAST overflow chains, bulk loading, verification, and bidirectional cursors.
 package btree
 
 import (

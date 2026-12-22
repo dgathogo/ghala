@@ -147,7 +147,7 @@ func TestDecodeSuperblockValidationOrderAndErrors(t *testing.T) {
 		t.Fatalf("EncodeFull: %v", err)
 	}
 
-	// 1. Bad Magic + bad PrefixCRC32C -> ErrInvalidMagic (Magic checked first!).
+	// 1. Bad Magic + bad PrefixCRC32C -> ErrInvalidMagic (Magic checked first).
 	badMagic := validEnc
 	badMagic[0] = 'X'
 	badMagic[252] ^= 0xFF
@@ -304,7 +304,7 @@ func TestDecodeSuperblockValidationOrderAndErrors(t *testing.T) {
 	}
 
 	// Slot 1 has DynamicReadCompatFlags != 0 (+ ReservedMutable metadata) while Slot 0 is older (MetaSeq=1, Dynamic*=0):
-	// MUST refuse opening rather than silently falling back to Slot 0!
+	// Must refuse opening rather than silently falling back to Slot 0.
 	dynReadBuf := validPlain
 	binary.LittleEndian.PutUint64(dynReadBuf[SuperblockSlot1Off+4:SuperblockSlot1Off+12], 2)
 	binary.LittleEndian.PutUint64(dynReadBuf[SuperblockSlot1Off+20:SuperblockSlot1Off+28], 1)

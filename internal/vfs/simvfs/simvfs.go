@@ -35,7 +35,7 @@ type SimFSOptions struct {
 // CrashOptions controls sector drop/tear/size-revert behavior on CrashOS and CrashPowerLoss.
 type CrashOptions struct {
 	DropProb        float64 // [0, 1] probability a dirty sector is dropped
-	TearProb        float64 // [0, 1] probability a surviving dirty sector is partially torn
+	TearProb        float64 // [0, 1] probability a dirty sector is partially torn (DropProb + TearProb <= 1)
 	AllowSizeRevert bool    // allow unsynced extend/truncate size to revert or land on a sector boundary
 }
 

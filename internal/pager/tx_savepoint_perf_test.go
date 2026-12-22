@@ -167,7 +167,7 @@ func TestSavepointNestedPromotionAndFreePageRollback(t *testing.T) {
 	writePatternPage(w3, 333)
 	w3.Release()
 
-	// Release sp2 -> must promote beforeImages of id1 & id2 into sp1!
+	// Release sp2 -> must promote beforeImages of id1 & id2 into sp1.
 	if err := tx.ReleaseSavepoint("sp2"); err != nil {
 		t.Fatalf("ReleaseSavepoint sp2: %v", err)
 	}
@@ -184,7 +184,7 @@ func TestSavepointNestedPromotionAndFreePageRollback(t *testing.T) {
 		t.Fatalf("RollbackTo sp1: %v", err)
 	}
 
-	// Both pre-sp1 dirty pages must retain their 111 and 222 values!
+	// Both pre-sp1 dirty pages must retain their 111 and 222 values.
 	v1, err := tx.ReadPage(ctx, id1)
 	if err != nil {
 		t.Fatalf("ReadPage id1: %v", err)
@@ -283,7 +283,7 @@ func TestSavepointSpillEvictUnderPressureAndRollback(t *testing.T) {
 	}
 
 	// Modify p1 inside sp, leave p2 untouched in sp, then force > MinCacheFrames allocations
-	// so both p1 and p2 are spilled to WAL and evicted from the 16-frame pool during sp!
+	// so both p1 and p2 are spilled to WAL and evicted from the 16-frame pool during sp.
 	w1b, err := tx.WritePage(ctx, p1)
 	if err != nil {
 		t.Fatalf("WritePage p1 in sp: %v", err)
@@ -710,14 +710,14 @@ func TestFreePageBeforeImageErrorLeavesTrunkIntact(t *testing.T) {
 	}
 
 	// Pin trunk head into buffer pool so ReadPage(trunk) hits RAM and FreePage proceeds
-	// to ensureBeforeImage(pTarget), which must read pTarget from WAL!
+	// to ensureBeforeImage(pTarget), which must read pTarget from WAL.
 	vTrunk, err := tx.ReadPage(ctx, tx.meta.FreeListHead)
 	if err != nil {
 		t.Fatalf("ReadPage trunk: %v", err)
 	}
 	vTrunk.Release()
 
-	// WritePage(trunk) hits RAM too, while ReadPage(pTarget) misses pool and reads WAL -> fault!
+	// WritePage(trunk) hits RAM too, while ReadPage(pTarget) misses pool and reads WAL -> fault.
 	if tx.pager.pool.hasDirtySlot(tx.id, pTarget) {
 		t.Fatalf("expected pTarget to be evicted from pool before FaultConfig")
 	}
@@ -851,7 +851,7 @@ func TestWALWriteBufferFlushErrorPreservesPreSavepointFramesAndReusesSlot(t *tes
 	defer func() { _ = p.Close() }()
 
 	// 1. Seed 18 pages before savepoint in a 16-frame pool so 6+ pages spill into walWriteBuf
-	// AND modify a spilled page before savepoint (triggers inPlaceSlotReuses inside walWriteBuf!).
+	// AND modify a spilled page before savepoint (triggers inPlaceSlotReuses inside walWriteBuf).
 	tx, err := p.BeginWrite(ctx)
 	if err != nil {
 		t.Fatalf("BeginWrite: %v", err)
@@ -885,7 +885,7 @@ func TestWALWriteBufferFlushErrorPreservesPreSavepointFramesAndReusesSlot(t *tes
 		t.Fatalf("Savepoint sp: %v", err)
 	}
 
-	// 2. Inject a WriteAt fault on the next WriteAt so overflowing walWriteBatchBytes inside sp fails!
+	// 2. Inject a WriteAt fault on the next WriteAt so overflowing walWriteBatchBytes inside sp fails.
 	_ = fs.SetFaults(simvfs.FaultConfig{FailAfterWrites: 1})
 	sawErr := false
 	for i := range 50 {
@@ -902,7 +902,7 @@ func TestWALWriteBufferFlushErrorPreservesPreSavepointFramesAndReusesSlot(t *tes
 		t.Fatalf("expected WAL buffer overflow WriteAt error inside savepoint")
 	}
 
-	// 3. RollbackTo(sp), Commit, close, and reopen: all 18 pre-sp pages must survive intact!
+	// 3. RollbackTo(sp), Commit, close, and reopen: all 18 pre-sp pages must survive intact.
 	if err := tx.RollbackTo(ctx, "sp"); err != nil {
 		t.Fatalf("RollbackTo sp: %v", err)
 	}

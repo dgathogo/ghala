@@ -334,7 +334,7 @@ func TestUpdateLeaderAdmissionCancelAndHandoff(t *testing.T) {
 		t.Fatalf("post-handoff Update: %v", err)
 	}
 
-	// Post-claim ctx.Done(): Update must NEVER return while fn is executing!
+	// Post-claim ctx.Done(): Update must NEVER return while fn is executing.
 	inFn := make(chan struct{})
 	unblockFn := make(chan struct{})
 	var fnReturned atomic.Bool
@@ -445,8 +445,8 @@ func TestUpdateIntraBatchVisibilityFreelistAndOnCommitOrder(t *testing.T) {
 	waitBatchQueued(t, p, 0)
 
 	// Callback B: reads evicted Page newIDs[0] from A, verifies TotalPages/SchemaMeta,
-	// frees pre-batch Page 1 (must stay pending across B..D even with 0 readers!),
-	// frees newIDs[19] (>= preBatchTotalPages, so immediately reusable!), and allocates -> must reuse newIDs[19], NOT preIDs[0]!
+	// frees pre-batch Page 1 (must stay pending across B..D even with 0 readers),
+	// frees newIDs[19] (>= preBatchTotalPages, so immediately reusable), and allocates -> must reuse newIDs[19], NOT preIDs[0].
 	go func() {
 		doneB <- p.Update(ctx, func(rw PageReadWriter) error {
 			v, err := rw.ReadPage(ctx, newIDs[0])
@@ -487,7 +487,7 @@ func TestUpdateIntraBatchVisibilityFreelistAndOnCommitOrder(t *testing.T) {
 	}()
 	waitBatchQueued(t, p, 1)
 
-	// Callback C: attempts double-free of preIDs[0] -> ErrDoubleFree (isolated!).
+	// Callback C: attempts double-free of preIDs[0] -> ErrDoubleFree (isolated).
 	go func() {
 		doneC <- p.Update(ctx, func(rw PageReadWriter) error {
 			rw.OnCommit(func() {
@@ -620,7 +620,7 @@ func TestUpdateIsolatedFailurePinLeakAndTruncateAbort(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			writePatternPage(w, 9999) // leaked pin!
+			writePatternPage(w, 9999) // leaked pin.
 			rw.OnCommit(func() { onCommitRan.Add(100) })
 			_ = w // intentionally never released
 			return nil
@@ -681,7 +681,7 @@ func TestUpdateIsolatedFailurePinLeakAndTruncateAbort(t *testing.T) {
 		t.Fatalf("onCommitRan = %d, want 2", onCommitRan.Load())
 	}
 
-	// Fatal Truncate failure on callback 2 -> fences ErrPagerBroken and wakes ALL waiting followers!
+	// Fatal Truncate failure on callback 2 -> fences ErrPagerBroken and wakes ALL waiting followers.
 	_ = fs.SetFaults(simvfs.FaultConfig{FailAfterTruncates: 1})
 	p.writeSem <- struct{}{}
 	t1 := make(chan error, 1)
@@ -708,7 +708,7 @@ func TestUpdateIsolatedFailurePinLeakAndTruncateAbort(t *testing.T) {
 			}
 			writePatternPage(w, 4444)
 			w.Release()
-			// Flush to WAL explicitly so RollbackTo must call walFile.Truncate!
+			// Flush to WAL explicitly so RollbackTo must call walFile.Truncate.
 			if err := rw.Savepoint(ctx, "spill_before_fail"); err != nil {
 				return err
 			}
@@ -818,7 +818,7 @@ func TestUpdateSyncFaultAndMaxWALSizeLimit(t *testing.T) {
 	}
 
 	// 3. Leader fails Step 2 admission with ErrWALSizeLimitExceeded while follower is queued;
-	//    reader closes right as follower wakes up -> follower becomes leader and succeeds!
+	//    reader closes right as follower wakes up -> follower becomes leader and succeeds.
 	_ = allocPages(t, pCap, 3) // WAL >= walCap again
 	rPin, err := pCap.BeginRead()
 	if err != nil {
@@ -849,9 +849,8 @@ func TestUpdateSyncFaultAndMaxWALSizeLimit(t *testing.T) {
 		_ = rPin.Close()
 		t.Fatalf("leader ErrWALSizeLimitExceeded = %v", err)
 	}
-	// If follower ran before rPin closed, it would also fail with ErrWALSizeLimitExceeded;
-	// close rPin so if follower hasn't passed enforceMaxWALSize yet or wait: either result is valid,
-	// so test deterministic handoff by holding writeSem after rPin.Close() or checking non-hang!
+	// Close rPin so the promoted follower unblocks; depending on scheduling relative to rPin.Close(),
+	// either nil or ErrWALSizeLimitExceeded is valid (the key invariant is no hang).
 	_ = rPin.Close()
 	if err := <-fErrCh; err != nil && !errors.Is(err, ErrWALSizeLimitExceeded) {
 		t.Fatalf("follower err = %v", err)
@@ -888,7 +887,7 @@ func TestUpdateSyncFaultAndMaxWALSizeLimit(t *testing.T) {
 	waitBatchQueued(t, pFlush, 0)
 	go func() {
 		fd2 <- pFlush.Update(ctx, func(rw PageReadWriter) error {
-			// Leave dirty page for post-fn flushAllDirty, while FailAfterWrites=2 fails its WAL write!
+			// Leave dirty page for post-fn flushAllDirty, while FailAfterWrites=2 fails its WAL write.
 			_ = fsFlush.SetFaults(simvfs.FaultConfig{FailAfterWrites: 1})
 			w, err := rw.AllocPage(ctx, page.KindTableLeaf)
 			if err != nil {
@@ -1091,7 +1090,7 @@ func TestBackupModesPoolBypassNonceAndFreeListParity(t *testing.T) {
 		verifyBackupFile(fs, "bkp_rw.db")
 		_ = p.Close()
 
-		// 2. ReadOnly pager Backup (over source with uncheckpointed WAL!).
+		// 2. ReadOnly pager Backup (over source with uncheckpointed WAL).
 		roSrc, err := Open(ctx, "src.db", Options{FS: fs, ReadOnly: true, EncryptionKey: key})
 		if err != nil {
 			t.Fatalf("Open ro src: %v", err)
@@ -1171,7 +1170,7 @@ func TestBackupExistingDestWALGenerationAndCrashCuts(t *testing.T) {
 			t.Fatalf("dst CheckpointRestart: %v", err)
 		}
 	}
-	// Leave uncheckpointed commit in dst.db-wal at generation 3!
+	// Leave uncheckpointed commit in dst.db-wal at generation 3.
 	_ = allocPages(t, pDst, 1)
 	_ = pDst.Close()
 
@@ -1186,7 +1185,7 @@ func TestBackupExistingDestWALGenerationAndCrashCuts(t *testing.T) {
 	}
 
 	// 2. Pre-Rename fault check: incompatible existing dst (different DBSalt) with uncheckpointed dst-wal.
-	//    Inject write/sync failure during tmpFile Page 0 / SyncFull: dst-wal MUST survive untouched!
+	//    Inject write/sync failure during tmpFile Page 0 / SyncFull: dst-wal MUST survive untouched.
 	pOther, err := Open(ctx, "other.db", Options{
 		FS:                    fs,
 		EncryptionKey:         key,
@@ -1197,7 +1196,7 @@ func TestBackupExistingDestWALGenerationAndCrashCuts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open other: %v", err)
 	}
-	_ = allocPages(t, pOther, 2) // Page 1, Page 2 committed in other.db-wal!
+	_ = allocPages(t, pOther, 2) // Page 1, Page 2 committed in other.db-wal.
 	_ = pOther.Close()
 
 	// Fail SyncFull on tmpFile (1st Sync is tmpFile.SyncFull).
@@ -1209,7 +1208,7 @@ func TestBackupExistingDestWALGenerationAndCrashCuts(t *testing.T) {
 	if _, err := fs.Stat("other.db.bkp.tmp"); !errors.Is(err, vfs.ErrNotExist) {
 		t.Fatalf("tmp file survived faulted backup: %v", err)
 	}
-	// other.db + other.db-wal MUST still reopen with its 2 committed pages intact!
+	// other.db + other.db-wal MUST still reopen with its 2 committed pages intact.
 	pOtherCheck, err := Open(ctx, "other.db", Options{FS: fs, ReadOnly: true, EncryptionKey: key})
 	if err != nil {
 		t.Fatalf("other.db damaged after pre-Rename backup fault: %v", err)
@@ -1242,7 +1241,7 @@ func TestBackupExistingDestWALGenerationAndCrashCuts(t *testing.T) {
 	_ = allocPages(t, pDst2, 1) // dst2.db-wal at gen 1
 	_ = pDst2.Close()
 
-	// Fail on 2nd Sync (1st is tmpFile.SyncFull, 2nd is SyncDir)!
+	// Fail on 2nd Sync (1st is tmpFile.SyncFull, 2nd is SyncDir).
 	_ = fs.SetFaults(simvfs.FaultConfig{FailAfterSyncs: 2})
 	if err := pSrc.BackupTo(ctx, nil, "dst2.db"); !errors.Is(err, simvfs.ErrInjected) {
 		t.Fatalf("SyncDir-faulted Backup = %v, want ErrInjected", err)
@@ -1538,7 +1537,7 @@ func runGroupBackupDSTSeed(t *testing.T, seed uint64, sectorSize int, encrypted 
 			}
 			_ = bkpP.Close()
 
-			// Crash and reopen!
+			// Crash and reopen.
 			switch rng.IntN(3) {
 			case 0:
 				fs = fs.CrashProcess()
@@ -2018,7 +2017,7 @@ func TestBackupIncompatibleOverwriteRenameFailurePreservesOldDBAndWAL(t *testing
 	if err != nil {
 		t.Fatalf("Open dst: %v", err)
 	}
-	_ = allocPages(t, pDst, 2) // committed in incomp_dst.db-wal!
+	_ = allocPages(t, pDst, 2) // committed in incomp_dst.db-wal.
 	_ = pDst.Close()
 
 	renameErr := errors.New("injected rename failure")

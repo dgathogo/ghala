@@ -477,7 +477,7 @@ func TestPoolWriteTxDirtySpillVictimFallbackAndExhaustion(t *testing.T) {
 	}
 
 	// Now ALL 14 clean slots are pinned by readers and 2 unpinned dirty slots belong to tx 1.
-	// Writer needs a cold page (17) via writerReadPage: must fall back to spilling one dirty slot, not fail!
+	// Writer needs a cold page (17) via writerReadPage: must fall back to spilling one dirty slot, not fail.
 	spillsBefore := be.spillCount.Load()
 	v17, err := pool.writerReadPageTracked(
 		ctx,
@@ -499,7 +499,7 @@ func TestPoolWriteTxDirtySpillVictimFallbackAndExhaustion(t *testing.T) {
 	}
 	v17.Release()
 
-	// Writer also reloads evicted spilled page (via Tier 2 walLoadFn) when readers still pin 14 clean frames!
+	// Writer also reloads evicted spilled page (via Tier 2 walLoadFn) when readers still pin 14 clean frames.
 	// Dirty another page (18) so all remaining 2 slots are dirty, then pin 1 clean + keep 1 dirty unpinned,
 	// or simply write page 15 or 16 whichever was evicted.
 	for _, id := range []page.ID{15, 16} {
@@ -621,7 +621,7 @@ func TestPoolCOWShadowingPinConflictsAndNeedsWALFlush(t *testing.T) {
 		t.Fatalf("unexpected initial byte")
 	}
 
-	// Writer calls writerWritePageTracked(1) while clean slot has pinCount > 0 -> must COW copy & detach reader slot!
+	// Writer calls writerWritePageTracked(1) while clean slot has pinCount > 0 -> must COW copy & detach reader slot.
 	wv, err := pool.writerWritePageTracked(
 		ctx,
 		&stateMu,
@@ -735,7 +735,7 @@ func TestPoolCOWShadowingPinConflictsAndNeedsWALFlush(t *testing.T) {
 	) {
 		t.Fatalf("writerWritePageTracked(2) under PageView err = %v, want ErrPinnedPages", err)
 	}
-	// Verify writerReadPage on clean page 2 did NOT mark it needsWALFlush!
+	// Verify writerReadPage on clean page 2 did NOT mark it needsWALFlush.
 	if pool.dirtyCount() != 1 { // only page 1 is dirty
 		t.Fatalf("dirtyCount = %d, want 1 (writerReadPage must not mark clean page dirty)", pool.dirtyCount())
 	}
@@ -840,7 +840,7 @@ func TestPoolCommitSlotsInvalidatesStaleCleanAndDiscardDirtySlots(t *testing.T) 
 	}
 
 	// Concurrent ReadTx loads enough cold pages (2..30) to evict page 1's flushed dirty slot,
-	// and then reloads old committed page 1 into pageMap[1] as a stale clean slot!
+	// and then reloads old committed page 1 into pageMap[1] as a stale clean slot.
 	for id := page.ID(2); id <= 30; id++ {
 		rv, err := pool.readPage(ctx, &stateMu, walIdx, 0, 64, &rPins, id)
 		if err != nil {
@@ -857,7 +857,7 @@ func TestPoolCommitSlotsInvalidatesStaleCleanAndDiscardDirtySlots(t *testing.T) 
 	}
 	staleView.Release()
 
-	// Now commit tx 1: commitSlots MUST delete stale clean pageMap[1] and mark it detached!
+	// Now commit tx 1: commitSlots MUST delete stale clean pageMap[1] and mark it detached.
 	top1 := txSlots[1][len(txSlots[1])-1]
 	commitMeta := page.SuperblockMeta{MetaSeq: 1, CheckpointLSN: 0, WALGeneration: 1, TotalPages: 64}
 	stateMu.Lock()
@@ -867,7 +867,7 @@ func TestPoolCommitSlotsInvalidatesStaleCleanAndDiscardDirtySlots(t *testing.T) 
 	pool.commitSlots(1, map[page.ID]uint64{1: top1.LSN})
 	stateMu.Unlock()
 
-	// New ReadTx at latest snapshot MUST NOT hit the stale clean slot; must read committed 0xCC!
+	// New ReadTx at latest snapshot MUST NOT hit the stale clean slot; must read committed 0xCC.
 	freshView, err := pool.readPage(ctx, &stateMu, walIdx, top1.LSN+1, 64, &rPins, 1)
 	if err != nil {
 		t.Fatalf("post-commit readPage(1) failed: %v", err)
@@ -1277,7 +1277,7 @@ func TestPoolMVCCVersionMatchingAndErrorCleanup(t *testing.T) {
 	}
 	latestView.Release()
 
-	// Older snapshot (v1.LSN+1) misses pageMap[1] (versionLSN != v1.LSN), loads v1 from WAL, and detaches it!
+	// Older snapshot (v1.LSN+1) misses pageMap[1] (versionLSN != v1.LSN), loads v1 from WAL, and detaches it.
 	oldView, err := pool.readPage(ctx, &stateMu, walIdx, v1.LSN+1, 32, &rPins, 1)
 	if err != nil {
 		t.Fatalf("old WAL snapshot readPage(1) failed: %v", err)

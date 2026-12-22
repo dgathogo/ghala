@@ -159,8 +159,8 @@ func TestPagerLogger_RecoveryBackpressureStallAndNonceLatches(t *testing.T) {
 		t.Errorf("reader stall warn count = %d, want 1 (deduped); records=%+v", n, handler.snapshot())
 	}
 
-	// Drain reset under DisableAutoCheckpoint: open two sequential readers at the SAME snapshotLSN
-	// blocking CheckpointRestart Stage 2 reset, ensuring close of the first resets dedup state.
+	// Drain reset under DisableAutoCheckpoint: open two sequential readers at the same snapshotLSN
+	// while CheckpointRestart waits to reset the WAL, and verify closing the first resets dedup state.
 	rtxSame1, err := p2.BeginRead()
 	if err != nil {
 		t.Fatalf("BeginRead same1: %v", err)

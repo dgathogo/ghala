@@ -154,7 +154,7 @@ func TestCountCells_TableAndIndexAccuracyAndLifecycle(t *testing.T) {
 			}
 		}
 
-		// Live uncommitted CountCells before savepoint + after savepoint rollback!
+		// Live uncommitted CountCells before savepoint + after savepoint rollback.
 		liveBefore, err := tbl.CountCells(ctx, rw)
 		if err != nil {
 			return err

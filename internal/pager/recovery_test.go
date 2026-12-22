@@ -272,7 +272,7 @@ func TestWALRecoveryRollbackToAbortDeduplicationAndEncryptedAccounting(t *testin
 	// - Tx 1 (LSN 1..2): Page 1 + Commit (anchor at LSN 2)
 	// - Tx 2 (LSN 3..7): Page 1 (LSN 3), Page 1 (LSN 4), RollbackTo(3) (LSN 5), Page0 SchemaRoot=1 (LSN 6), Commit (LSN 7, DBTotalPages=2)
 	// - Tx 3 (LSN 8..9): Page 1 (LSN 8), Abort (LSN 9)
-	// - Tx 4 (LSN 10..11): Page 1 (LSN 10), REJECTED Commit (LSN 11, bad TxDigest!) -> tests deferred prevWALCommitEncWrites & trailingUncommittedPageFrames!
+	// - Tx 4 (LSN 10..11): Page 1 (LSN 10), REJECTED Commit (LSN 11, bad TxDigest) -> tests deferred prevWALCommitEncWrites & trailingUncommittedPageFrames.
 	fs, _, _ := setupRawDBWithWAL(t, 4096, key, func(sb *page.Superblock, c *page.Cipher, df vfs.File) {
 		sb.Meta.CheckpointLSN = 2
 		sb.Meta.TotalPages = 2
@@ -309,7 +309,7 @@ func TestWALRecoveryRollbackToAbortDeduplicationAndEncryptedAccounting(t *testin
 		})
 		off += WALFrameHeaderSize
 
-		// Tx 2: Page 1 (LSN 3), Page 1 (LSN 4, unwound!), RollbackTo(3) (LSN 5), Page 0 (LSN 6), Commit (LSN 7)
+		// Tx 2: Page 1 (LSN 3), Page 1 (LSN 4, unwound), RollbackTo(3) (LSN 5), Page 0 (LSN 6), Commit (LSN 7)
 		off3 := off
 		h3, p3 := appendWALPageFrame(t, wf, off3, sb, c, 1, 3, 2, 1, 333)
 		off += WALFrameHeaderSize + page.PageSize
@@ -364,7 +364,7 @@ func TestWALRecoveryRollbackToAbortDeduplicationAndEncryptedAccounting(t *testin
 			PageID:       page.ControlPageID,
 			LSN:          11,
 			TxID:         4,
-			Aux64:        c.EncryptedWrites() + 500, // must NOT poison prevWALCommitEncWrites!
+			Aux64:        c.EncryptedWrites() + 500, // must NOT poison prevWALCommitEncWrites.
 			DBTotalPages: 2,
 			TxDigest:     0xDEADBEEF, // invalid digest
 		})
@@ -559,7 +559,7 @@ func TestWALRecoveryValidationBranchesAndColdBaseRead(t *testing.T) {
 			TxDigest:     d2,
 		})
 		off += WALFrameHeaderSize
-		// Tx 3 writes Page 5 (LSN 4) and invalid Commit (LSN 5, DBTotalPages=2 -> PageID 5 >= DBTotalPages!).
+		// Tx 3 writes Page 5 (LSN 4) and invalid Commit (LSN 5, DBTotalPages=2 -> PageID 5 >= DBTotalPages).
 		off4 := off
 		h4, p4 := appendWALPageFrame(t, wf, off4, sb, c, 1, 4, 3, 5, 55)
 		off += WALFrameHeaderSize + page.PageSize

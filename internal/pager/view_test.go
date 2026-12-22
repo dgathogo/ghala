@@ -106,7 +106,7 @@ func TestPageViewCopySafetyGenerationAndCapacityClamping(t *testing.T) {
 		t.Fatalf("after first release: pinnedCount=%d slot.pinCount=%d pool.pinnedFrames=%d",
 			pins.pinnedCount, slot.currentPinCount(), pool.pinnedFrames.Load())
 	}
-	v2.Release() // Must NOT underflow or double-unpin!
+	v2.Release() // Must NOT underflow or double-unpin.
 	if pins.pinnedCount != 0 || slot.currentPinCount() != 0 || pool.pinnedFrames.Load() != 0 {
 		t.Fatalf("after copy release: pinnedCount=%d slot.pinCount=%d pool.pinnedFrames=%d",
 			pins.pinnedCount, slot.currentPinCount(), pool.pinnedFrames.Load())
@@ -125,7 +125,7 @@ func TestPageViewCopySafetyGenerationAndCapacityClamping(t *testing.T) {
 			usableSize: usableSize,
 		},
 	}
-	v2.Release() // Must NOT release v3!
+	v2.Release() // Must NOT release v3.
 	if pins.pinnedCount != 1 || slot.currentPinCount() != 1 {
 		t.Fatalf(
 			"stale copy Release affected live v3: pinnedCount=%d slot.pinCount=%d",

@@ -664,7 +664,7 @@ func TestInspectUnanchoredWALAndFreelistParity(t *testing.T) {
 		_, _ = dbf.WriteAt(p0[:], 0)
 		_ = dbf.Close()
 
-		// Write WAL with BaseCheckpointLSN=0 (< 10) and a commit at LSN=11 (no anchor at 10!).
+		// Write WAL with BaseCheckpointLSN=0 (< 10) and a commit at LSN=11 (no anchor at 10).
 		wf, err := fsys.Open(dbPath+"-wal", vfs.OpenOptions{Create: true, ReadOnly: false})
 		if err != nil {
 			t.Fatalf("open wal: %v", err)
@@ -676,9 +676,7 @@ func TestInspectUnanchoredWALAndFreelistParity(t *testing.T) {
 			WALGeneration:     1,
 			BaseCheckpointLSN: 0,
 		})
-		// Frame at LSN=11 (straddles CheckpointLSN=10 without an anchor!).
-		// Use LSN=1..10? Simpler: write dummy single commit at LSN=10? No, BaseCheckpointLSN=0 and first frame LSN=1:
-		// append frames 1..11? Let's write 10 page frames for page 1 (LSN 1..10) — wait, commit at LSN=11!
+		// Write 10 page frames (LSN 1..10) and commit at LSN 11 so the tx straddles CheckpointLSN=10 without an anchor.
 		var digest page.TxDigest
 		off := int64(WALHeaderSize)
 		for lsn := uint64(1); lsn <= 10; lsn++ {

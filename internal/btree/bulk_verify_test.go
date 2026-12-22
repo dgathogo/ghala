@@ -169,7 +169,7 @@ func TestTableBulkLoaderAndIndexBulkLoader(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			// 2400 * 1850 B rows => 600 leaves (> 583 interior capacity) => depth 3!
+			// 2400 * 1850 B rows => 600 leaves (> 583 interior capacity) => depth 3.
 			const nRows = 2400
 			payload := bytes.Repeat([]byte{'d'}, 1850)
 			for i := range nRows {
@@ -266,7 +266,7 @@ func TestTableBulkLoaderAndIndexBulkLoader(t *testing.T) {
 				t.Fatalf("Close leaked pages")
 			}
 
-			// WithBulkRoot on pre-created empty root
+			// BulkLoadOptions.Root on pre-created empty root
 			emptyIdx, err := CreateIndex(ctx, rw, true)
 			if err != nil {
 				return err
@@ -345,7 +345,7 @@ func TestBTreeVerifyHealthyAndDefects(t *testing.T) {
 			t.Fatalf("healthy table Verify = (%+v, %v)", stT, err)
 		}
 		_, stIChk, err := Verify(ctx, rtx, idx.Root, VerifyOptions{CheckUniqueKeys: true})
-		// idx has duplicate keys (i/2), so CheckUniqueKeys must fail!
+		// idx has duplicate keys (i/2), so CheckUniqueKeys must fail.
 		if !errors.Is(err, ErrCorruptTree) {
 			t.Fatalf("CheckUniqueKeys on non-unique = (%+v, %v), want ErrCorruptTree", stIChk, err)
 		}
@@ -432,7 +432,7 @@ func TestBTreeVerifyHealthyAndDefects(t *testing.T) {
 	})
 
 	injectAndExpectCorrupt("non_uniform_depth", func(rw pager.PageReadWriter) error {
-		// Point root child 0 directly to tbl.Root's grandchild? Even simpler: replace leaf1 with a 1-child interior node!
+		// Replace leaf1 with a 1-child interior node to create an uneven leaf depth.
 		wNewLeaf, _ := rw.AllocPage(ctx, page.KindTableLeaf)
 		_ = initLeafPage(wNewLeaf, 0, 0)
 		newLeafID := wNewLeaf.ID()

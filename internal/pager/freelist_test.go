@@ -385,9 +385,8 @@ func TestTwoChainMVCCPendingFreeAndReplacementTrunk(t *testing.T) {
 		t.Fatalf("after r1.Close: Stats = %+v, want Pending=0 Available=2", st)
 	}
 
-	// Now open r3 AFTER ids[0] is already on freelist, then free ids[2] & ids[3] into trunk ids[0] (Case 3 test!).
-	// Wait: let's test replacementTrunk swap explicitly:
-	// First pop one page (ids[1]), leaving trunk ids[0] alone on freelist (FreeListTotalPages=1, avail=1).
+	// Pop ids[1] first so trunk ids[0] is alone on the freelist (FreeListTotalPages=1, avail=1),
+	// then open r3 and test replacement-trunk swap (Case 3).
 	tx3, err := p.BeginWrite(ctx)
 	if err != nil {
 		t.Fatalf("BeginWrite tx3: %v", err)
@@ -411,7 +410,7 @@ func TestTwoChainMVCCPendingFreeAndReplacementTrunk(t *testing.T) {
 		t.Fatalf("BeginRead r3: %v", err)
 	}
 
-	// Free ids[2] and ids[3] while r3 is open -> appended as leaves inside !isPending trunk ids[0]!
+	// Free ids[2] and ids[3] while r3 is open -> appended as leaves inside !isPending trunk ids[0].
 	tx4, err := p.BeginWrite(ctx)
 	if err != nil {
 		t.Fatalf("BeginWrite tx4: %v", err)
@@ -430,7 +429,7 @@ func TestTwoChainMVCCPendingFreeAndReplacementTrunk(t *testing.T) {
 		t.Fatalf("before Case 3 swap: Stats = %+v, want Available=1 Pending=2", st)
 	}
 
-	// Allocate while r3 is open: ids[0] is !isPending, its leaves ids[2] and ids[3] are pending!
+	// Allocate while r3 is open: ids[0] is !isPending, its leaves ids[2] and ids[3] are pending.
 	// Case 3 MUST promote a pending leaf as replacementTrunk and return ids[0].
 	tx5, err := p.BeginWrite(ctx)
 	if err != nil {
@@ -459,7 +458,7 @@ func TestTwoChainMVCCPendingFreeAndReplacementTrunk(t *testing.T) {
 		t.Fatalf("after Case 3 swap: Stats = %+v, want Available=0 Pending=2", st)
 	}
 
-	// r3 still reads original data on ids[2] and ids[3]!
+	// r3 still reads original data on ids[2] and ids[3].
 	for _, id := range ids[2:4] {
 		v, err := r3.ReadPage(ctx, id)
 		if err != nil {
@@ -658,7 +657,7 @@ func TestPoolCleanReserveBlindOverwriteAndGuards(t *testing.T) {
 	// Allocate 20 pages so we have plenty of pages.
 	ids := allocPages(t, p, 20)
 
-	// 1. Test Case 4 traversal (pending head trunk -> non-pending second trunk) + Case 3 preDrainDirtyFor with ReadTx pins!
+	// 1. Test Case 3 trunk swap under pool pressure with active ReadTx pins.
 	// Put ids[0] on freelist first (commit A).
 	txA, err := p.BeginWrite(ctx)
 	if err != nil {
@@ -676,7 +675,7 @@ func TestPoolCleanReserveBlindOverwriteAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BeginRead rA: %v", err)
 	}
-	// Pin 3 clean frames in rA (leaves 1 clean frame out of 4 clean reserve + 12 dirty frames!).
+	// Pin 3 clean frames in rA (leaving 1 clean frame out of the 4-frame clean reserve).
 	var rPins []PageView
 	for _, id := range ids[1:4] {
 		v, err := rA.ReadPage(ctx, id)
@@ -686,20 +685,18 @@ func TestPoolCleanReserveBlindOverwriteAndGuards(t *testing.T) {
 		rPins = append(rPins, v)
 	}
 
-	// Fill trunk ids[0] completely (2040 entries) -> next free creates a NEW head trunk (pending for rA) pointing to ids[0] (!isPending)!
-	// Actually wait: simpler! We only need 15 frames dirtied in txB while rA holds 3 pins, then invoke Case 3 swap (needs 3 dirty slots: prevTrunk/rep/cur).
 	txB, err := p.BeginWrite(ctx)
 	if err != nil {
 		t.Fatalf("BeginWrite B: %v", err)
 	}
-	// Free ids[4] & ids[5] into trunk ids[0] (ids[0] is !isPending, ids[4..5] are pending!).
+	// Free ids[4] & ids[5] into trunk ids[0] (ids[0] is !isPending, ids[4..5] are pending).
 	if err := txB.FreePage(ctx, ids[4]); err != nil {
 		t.Fatalf("FreePage ids[4]: %v", err)
 	}
 	if err := txB.FreePage(ctx, ids[5]); err != nil {
 		t.Fatalf("FreePage ids[5]: %v", err)
 	}
-	// Dirty 11 more unrelated pages in txB (reaching maxDirtyFrames = 12) while rA holds 3 pins!
+	// Dirty 11 more unrelated pages in txB (reaching maxDirtyFrames = 12) while rA holds 3 pins.
 	for _, id := range ids[6:17] {
 		w, err := txB.WritePage(ctx, id)
 		if err != nil {
@@ -724,7 +721,7 @@ func TestPoolCleanReserveBlindOverwriteAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WritePage ids[17]: %v", err)
 	}
-	// Write non-zero Reserved bytes [2:4] which would normally fail SealPage!
+	// Write non-zero Reserved bytes [2:4] which would normally fail SealPage.
 	raw := wCorrupt.RawUsable()
 	raw[2] = 0xAA
 	raw[3] = 0xBB
@@ -780,7 +777,7 @@ func TestAllocPageActivePinGuardAndErrorUnwind(t *testing.T) {
 	}
 
 	// Active-pin guard: pinning freeID (ids[1]) or curTrunk (ids[0]) via ReadPage/WritePage before AllocPage
-	// MUST return ErrPinnedPages without corrupting pool or freelist state!
+	// MUST return ErrPinnedPages without corrupting pool or freelist state.
 	tx, err = p.BeginWrite(ctx)
 	if err != nil {
 		t.Fatalf("BeginWrite 2: %v", err)
@@ -895,9 +892,9 @@ func TestCase4PendingTrunkSkipAndCase2PrevTrunkRelink(t *testing.T) {
 		t.Fatalf("before Case 4 walk: Stats = %+v, want Avail=2041 Pending=2", st)
 	}
 
-	// Pop all 2041 available pages from ids[0] while r1 keeps ids[2041] & ids[2042] pending!
+	// Pop all 2041 available pages from ids[0] while r1 keeps ids[2041] & ids[2042] pending.
 	// First 2040 pops skip pending head trunk ids[2041] (Case 4) and pop from ids[0] (Case 1).
-	// The 2041st pop hits Case 2 with prevTrunk = ids[2041] != 0 and unlinks ids[0] via relinkPrevTrunk!
+	// The 2041st pop hits Case 2 with prevTrunk = ids[2041] != 0 and unlinks ids[0] via relinkPrevTrunk.
 	tx, err = p.BeginWrite(ctx)
 	if err != nil {
 		t.Fatalf("BeginWrite 3: %v", err)
@@ -963,7 +960,7 @@ func TestReserveTwoBlindSlotsPartialUnwind(t *testing.T) {
 		t.Fatalf("Commit 2: %v", err)
 	}
 
-	// Pin 15 frames in r1 so only 1 unpinned frame remains in the 16-frame pool!
+	// Pin 15 frames in r1 so only 1 unpinned frame remains in the 16-frame pool.
 	var pins []PageView
 	for _, id := range ids[2:17] {
 		v, err := r1.ReadPage(ctx, id)
@@ -973,7 +970,7 @@ func TestReserveTwoBlindSlotsPartialUnwind(t *testing.T) {
 		pins = append(pins, v)
 	}
 
-	// Case 3 needs 2 blind slots (repSlot + curSlot): 1st succeeds, 2nd fails -> partial unwind!
+	// Case 3 needs 2 blind slots (repSlot + curSlot): 1st succeeds, 2nd fails -> partial unwind.
 	tx, err = p.BeginWrite(ctx)
 	if err != nil {
 		t.Fatalf("BeginWrite 3: %v", err)
@@ -1052,7 +1049,7 @@ func TestIntraTxNewPageReuseAndUnreusedCommit(t *testing.T) {
 
 	_ = allocPages(t, p, 2) // preTotal = 3 (pages 1, 2)
 
-	// Hold an active ReadTx so any pre-tx free would be blocked, while intra-tx >= preTotal MUST be reusable!
+	// Hold an active ReadTx so any pre-tx free would be blocked, while intra-tx >= preTotal MUST be reusable.
 	rtx, err := p.BeginRead()
 	if err != nil {
 		t.Fatalf("BeginRead: %v", err)
@@ -1070,7 +1067,7 @@ func TestIntraTxNewPageReuseAndUnreusedCommit(t *testing.T) {
 	writePatternPage(wNew, 111)
 	wNew.Release()
 
-	// Free newly allocated page (>= preTxTotalPages) and immediately re-allocate it in same tx!
+	// Free newly allocated page (>= preTxTotalPages) and immediately re-allocate it in same tx.
 	if err := tx.FreePage(ctx, newID); err != nil {
 		t.Fatalf("FreePage(newID): %v", err)
 	}
@@ -1288,7 +1285,7 @@ func TestVerifyFreeListHostileAndCorruptCases(t *testing.T) {
 	}
 	_ = rtx.Close()
 
-	// Helper to build a raw corrupted DB+WAL or inject corruption into trunk page.
+	// Seed a 2-page freelist (trunk ids[0] with leaf ids[1]) for corruption checks.
 	ids := allocPages(t, p, 4) // 1..4
 	tx, err := p.BeginWrite(ctx)
 	if err != nil {
@@ -1315,7 +1312,7 @@ func TestVerifyFreeListHostileAndCorruptCases(t *testing.T) {
 	}
 	_ = page.WriteFreeListTrunkHeader(wTrunk.RawUsable(), 0, 2)
 	_ = page.WriteFreeListTrunkEntry(wTrunk.RawUsable(), 0, ids[1])
-	_ = page.WriteFreeListTrunkEntry(wTrunk.RawUsable(), 1, ids[1]) // duplicate!
+	_ = page.WriteFreeListTrunkEntry(wTrunk.RawUsable(), 1, ids[1]) // duplicate.
 	wTrunk.Release()
 	if _, err := p.VerifyFreeList(ctx, tx); !errors.Is(err, ErrCorruptFreeList) {
 		t.Fatalf("VerifyFreeList(duplicate entry) = %v, want ErrCorruptFreeList", err)
@@ -1383,13 +1380,12 @@ func TestVerifyFreeListHostileAndCorruptCases(t *testing.T) {
 		t.Fatalf("VerifyFreeList(OOB entry) = %v, want ErrCorruptFreeList", err)
 	}
 
-	// Commit corrupt trunk (nextTrunk = ids[2]) so committed snapshot is corrupt, then rollback/re-test
-	// ensureFreeBitmapLoaded returning ErrCorruptFreeList even when ids[2] is WritePage-pinned!
+	// Commit a corrupt trunk (nextTrunk = ids[2], which is a TableLeaf) so ensureFreeBitmapLoaded
+	// returns ErrCorruptFreeList even when ids[2] is WritePage-pinned.
 	wTrunk, _ = tx.WritePage(ctx, ids[0])
 	_ = page.WriteFreeListTrunkHeader(wTrunk.RawUsable(), ids[2], 1)
 	_ = page.WriteFreeListTrunkEntry(wTrunk.RawUsable(), 0, ids[1])
 	wTrunk.Release()
-	// Wait: ids[2] is a TableLeaf, so committed freelist points to a TableLeaf!
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("Commit corrupt chain for ensureFreeBitmapLoaded test: %v", err)
 	}
@@ -1405,12 +1401,11 @@ func TestVerifyFreeListHostileAndCorruptCases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WritePage(ids[2]): %v", err)
 	}
-	// ensureFreeBitmapLoaded MUST read committed snapshot and return ErrCorruptFreeList, NOT ErrPinnedPages!
+	// FreePage on a pinned page fails with ErrPinnedPages before loading the bitmap.
 	if err := tx2.FreePage(ctx, ids[2]); !errors.Is(err, ErrPinnedPages) {
 		t.Fatalf("FreePage(pinned ids[2]) = %v, want ErrPinnedPages first", err)
 	}
-	// FreePage(ids[3])? ids[3] is SchemaRoot. Use an unpinned live page? Wait: AllocPage will load freeBitmap while ids[2] is pinned!
-	// Let's check AllocPage: availNow() == 2 > 0, calls ensureFreeBitmapLoaded -> MUST return ErrCorruptFreeList, NOT ErrPinnedPages!
+	// AllocPage loads the committed freeBitmap while ids[2] is pinned and must return ErrCorruptFreeList, not ErrPinnedPages.
 	if _, err := tx2.AllocPage(ctx, page.KindTableLeaf); !errors.Is(err, ErrCorruptFreeList) {
 		t.Fatalf("ensureFreeBitmapLoaded with pinned corrupt nextTrunk = %v, want ErrCorruptFreeList", err)
 	}

@@ -410,7 +410,7 @@ func (idx *WALIndex) AdvanceCheckpoint(safeCommitLSN uint64, newBaseMeta page.Su
 	idx.baseCkptAtomic.Store(safeCommitLSN)
 }
 
-// Reset clears all uncheckpointed WAL entries following a Stage 2 WAL generation reset.
+// Reset clears all uncheckpointed WAL entries following a WAL generation reset.
 func (idx *WALIndex) Reset(resetLSN uint64, newBaseMeta page.SuperblockMeta) {
 	for bi := range walBucketCount {
 		if idx.buckets[bi].Load() != nil {
