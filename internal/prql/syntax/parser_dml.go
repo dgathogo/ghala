@@ -79,7 +79,7 @@ func ParseStatementsWithLimit(input string, maxBytes int) ([]Statement, error) {
 		explainPos     token.Pos
 	)
 	for {
-		p.skipSeparators()
+		p.skipStatementTerminators()
 		if p.cur().Type == token.TokenEOF {
 			break
 		}
@@ -134,7 +134,7 @@ func (p *Parser) explainPrefixedDecl() bool {
 // ParseStatement parses any top-level statement based on the leading keyword.
 func (p *Parser) ParseStatement() (Statement, error) {
 	p.resetParams()
-	p.skipSeparators()
+	p.skipStatementTerminators()
 	if p.cur().Type == token.TokenEOF {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "empty statement"}
 	}
@@ -184,7 +184,7 @@ func (p *Parser) ParseStatement() (Statement, error) {
 // ParseDML parses an insert, update, or delete statement.
 func (p *Parser) ParseDML() (Statement, error) {
 	p.resetParams()
-	p.skipSeparators()
+	p.skipStatementTerminators()
 	if p.cur().Type == token.TokenEOF {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "empty DML statement"}
 	}

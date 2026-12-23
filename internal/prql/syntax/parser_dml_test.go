@@ -576,15 +576,11 @@ func TestParseAdminStatements(t *testing.T) {
 	}
 }
 
-// TestParseStatements_SeparatorOnlyInput locks in the fuzz-calibrated contract:
-// input whose tokens are all separators (pipes/newlines) or comments parses to
-// zero statements with nil error, and trailing separators after valid statements
-// are tolerated. Non-separator tokens must always parse or error — never drop.
+// TestParseStatements_SeparatorOnlyInput verifies that statement terminators
+// (`;` and newlines) and comments are skipped at top-level boundaries, while
+// stray pipe tokens are rejected by every top-level parser entry point.
 func TestParseStatements_SeparatorOnlyInput(t *testing.T) {
-	// Separator-only and comment-only inputs legitimately yield zero statements.
-	// Note "||" is a single token.TokenOr (logical OR), not two pipes, so it is NOT a
-	// separator — it belongs in the rejected list below.
-	for _, input := range []string{"", "   ", "\n\n", "# just a comment", "|", ";", "| ; |", "\n|\n"} {
+	for _, input := range []string{"", "   ", "\n\n", "# just a comment", ";", ";\n;"} {
 		stmts, err := ParseStatements(input)
 		if err != nil {
 			t.Errorf("ParseStatements(%q) unexpected error: %v", input, err)
@@ -594,21 +590,46 @@ func TestParseStatements_SeparatorOnlyInput(t *testing.T) {
 		}
 	}
 
-	// Non-separator tokens must be rejected, not silently dropped. (`garbage` on
-	// its own is a bare identifier — a valid pipeline element — and is rejected
-	// by sema, not the parser.)
-	for _, input := range []string{"||", "| )"} {
+	// Non-terminator tokens (including stray pipes and "||", which lexes as
+	// TokenOr) must be rejected, not silently dropped.
+	for _, input := range []string{
+		"|", "| ; |", "\n|\n", "||", "| )", "begin\n|", "| from t", "from t; |; from u",
+		"from t |", "from t\n|", "from t |; from u", "explain | from t",
+		"create table t { id = int } |", "insert t [{ id = 1 }] |",
+	} {
 		if _, err := ParseStatements(input); err == nil {
-			t.Errorf("ParseStatements(%q) expected error for non-separator token, got nil", input)
+			t.Errorf("ParseStatements(%q) expected error for stray token, got nil", input)
 		}
 	}
 
-	// Trailing separators after valid statements are tolerated.
-	stmts, err := ParseStatements("begin\n|")
-	if err != nil {
-		t.Errorf("ParseStatements with trailing separator unexpected error: %v", err)
+	// Valid trailing terminators after statements are tolerated.
+	for _, input := range []string{"begin\n;", "begin\n\n"} {
+		stmts, err := ParseStatements(input)
+		if err != nil {
+			t.Errorf("ParseStatements(%q) unexpected error: %v", input, err)
+		}
+		if len(stmts) != 1 {
+			t.Errorf("ParseStatements(%q) expected 1 statement, got %d", input, len(stmts))
+		}
 	}
-	if len(stmts) != 1 {
-		t.Errorf("expected 1 statement, got %d", len(stmts))
+
+	for _, tc := range []struct {
+		name  string
+		input string
+		parse func(string) error
+	}{
+		{"ParseStatement leading pipe", "| from t", func(s string) error { _, err := ParseStatement(s); return err }},
+		{"ParseStatement trailing pipe", "from t |;", func(s string) error { _, err := ParseStatement(s); return err }},
+		{"ParsePipeline leading pipe", "| from t", func(s string) error { _, err := ParsePipeline(s); return err }},
+		{"ParsePipeline trailing pipe", "from t |", func(s string) error { _, err := ParsePipeline(s); return err }},
+		{"ParseDDL leading pipe", "| create table t { id = int }", func(s string) error { _, err := ParseDDL(s); return err }},
+		{"ParseDDL view leading pipe", "create view v = (| from t)", func(s string) error { _, err := ParseDDL(s); return err }},
+		{"ParseDDL view trailing pipe", "create view v = (from t |)", func(s string) error { _, err := ParseDDL(s); return err }},
+		{"ParseDML leading pipe", "| insert t [{ id = 1 }]", func(s string) error { _, err := ParseDML(s); return err }},
+		{"ParseDML trailing pipe", "from t |", func(s string) error { _, err := ParseDML(s); return err }},
+	} {
+		if err := tc.parse(tc.input); err == nil {
+			t.Errorf("%s(%q) expected error for stray pipe, got nil", tc.name, tc.input)
+		}
 	}
 }

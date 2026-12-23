@@ -32,7 +32,7 @@ func ParseDDL(input string) (Statement, error) {
 
 // ParseDDL parses a DDL statement starting with `create`, `drop`, or `alter`.
 func (p *Parser) ParseDDL() (Statement, error) {
-	p.skipSeparators()
+	p.skipStatementTerminators()
 	if p.cur().Type == token.TokenEOF {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "empty DDL statement"}
 	}

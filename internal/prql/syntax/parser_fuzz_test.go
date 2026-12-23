@@ -235,12 +235,11 @@ func FuzzParseDML(f *testing.F) {
 		stmts, err := ParseStatements(input)
 		if err == nil && len(stmts) == 0 {
 			// Zero statements from a non-empty token stream is valid only when
-			// every token is a separator (pipe/newline/semicolon); any other token must
-			// have produced a statement or an error — never be silently dropped.
+			// every token is a statement terminator (newline or semicolon); any other
+			// token must have produced a statement or an error — never be silently dropped.
 			if toks, tokErr := TokenizeAll(input); tokErr == nil {
 				for _, tok := range toks {
-					if tok.Type != token.TokenPipe && tok.Type != token.TokenNewline &&
-						tok.Type != token.TokenSemicolon {
+					if tok.Type != token.TokenNewline && tok.Type != token.TokenSemicolon {
 						t.Fatalf("ParseStatements dropped %v token %q without error for input %q",
 							tok.Type, tok.Literal, input)
 					}

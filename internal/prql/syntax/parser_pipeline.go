@@ -21,7 +21,7 @@ func ParsePipeline(input string) (*PipelineStmt, error) {
 // ParsePipeline parses a pipeline statement.
 func (p *Parser) ParsePipeline() (*PipelineStmt, error) {
 	p.resetParams()
-	p.skipSeparators()
+	p.skipStatementTerminators()
 	explain, analyze := p.consumeExplain()
 	stmt, err := p.parsePipeline(token.TokenEOF, false)
 	if err != nil {
@@ -72,7 +72,7 @@ func (p *Parser) parsePipeline(stop token.Type, stopDML bool) (*PipelineStmt, er
 	}
 	defer func() { p.depth-- }()
 
-	p.skipPipelineSeparators()
+	p.skipNewlines()
 	if p.cur().Type == token.TokenEOF || p.cur().Type == stop ||
 		p.cur().Type == token.TokenSemicolon {
 		return nil, &ParseError{Pos: p.cur().Pos, Msg: "empty pipeline query"}
@@ -89,6 +89,12 @@ func (p *Parser) parsePipeline(stop token.Type, stopDML bool) (*PipelineStmt, er
 		hasSep, sawPipe := p.skipPipelineSeparators()
 		if p.cur().Type == token.TokenEOF || p.cur().Type == stop ||
 			p.cur().Type == token.TokenSemicolon {
+			if sawPipe {
+				return nil, &ParseError{
+					Pos: p.cur().Pos,
+					Msg: "expected pipeline transform after '|'",
+				}
+			}
 			break
 		}
 		// A line break before a new statement ends this pipeline rather than
@@ -175,14 +181,6 @@ func (p *Parser) skipPipelineSeparators() (skipped, sawPipe bool) {
 // never `|`).
 func (p *Parser) skipStatementTerminators() {
 	for p.cur().Type == token.TokenNewline || p.cur().Type == token.TokenSemicolon {
-		p.advance()
-	}
-}
-
-// skipSeparators consumes statement-level separators (`|`, newlines, and `;`).
-func (p *Parser) skipSeparators() {
-	for p.cur().Type == token.TokenPipe || p.cur().Type == token.TokenNewline ||
-		p.cur().Type == token.TokenSemicolon {
 		p.advance()
 	}
 }
