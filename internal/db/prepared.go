@@ -89,6 +89,7 @@ func (ps *PreparedStmt) optimizePreparedPipeline(
 	r pager.PageReader,
 ) (*plan.PhysicalPlan, error) {
 	var stats plan.TableStatsProvider
+	var statsCtxErr error
 	if r != nil {
 		stats = makeTableStatsProvider(ctx, r)
 	} else {
@@ -108,6 +109,9 @@ func (ps *PreparedStmt) optimizePreparedPipeline(
 				var err error
 				lazyRtx, err = ps.eng.pager.BeginReadContext(ctx)
 				if err != nil {
+					if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+						statsCtxErr = err
+					}
 					unavailable = true
 					return plan.TableStats{}, false
 				}
@@ -123,11 +127,15 @@ func (ps *PreparedStmt) optimizePreparedPipeline(
 			return inner(tbl)
 		}
 	}
-	return plan.OptimizeQuery(p, plan.OptimizeOptions{
+	phys, err := plan.OptimizeQuery(p, plan.OptimizeOptions{
 		Catalog: cat,
 		Folder:  constantFolder{},
 		Stats:   stats,
 	})
+	if statsCtxErr != nil {
+		return nil, statsCtxErr
+	}
+	return phys, err
 }
 
 func (ps *PreparedStmt) compileLockedForCatalog(

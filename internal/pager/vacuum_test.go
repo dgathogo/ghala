@@ -968,23 +968,26 @@ func TestVacuumReplace_DrainGateUnblocksOnCancel(t *testing.T) {
 		repErr <- p.ReplaceFromVacuumTemp(repCtx, tmpPath)
 	}()
 
-	// Poll BeginReadContext with a short timeout until it hits DeadlineExceeded,
+	// Poll BeginReadContext with a 50ms timeout until it blocks and hits DeadlineExceeded,
 	// deterministically proving the drain gate is installed and caller ctx cancels it.
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(2 * time.Second)
 	gateActive := false
 	for time.Now().Before(deadline) {
-		probeCtx, probeCancel := context.WithTimeout(ctx, 10*time.Millisecond)
+		probeStart := time.Now()
+		probeCtx, probeCancel := context.WithTimeout(ctx, 50*time.Millisecond)
 		rtx2, rerr := p.BeginReadContext(probeCtx)
 		probeCancel()
-		if errors.Is(rerr, context.DeadlineExceeded) {
+		if errors.Is(rerr, context.DeadlineExceeded) && time.Since(probeStart) >= 25*time.Millisecond {
 			gateActive = true
 			break
 		}
-		if rerr != nil {
+		if rerr != nil && !errors.Is(rerr, context.DeadlineExceeded) {
 			t.Fatalf("probe BeginReadContext: %v", rerr)
 		}
-		if err := rtx2.Close(); err != nil {
-			t.Fatalf("probe Close: %v", err)
+		if rtx2 != nil {
+			if err := rtx2.Close(); err != nil {
+				t.Fatalf("probe Close: %v", err)
+			}
 		}
 	}
 	if !gateActive {

@@ -806,8 +806,8 @@ func formatStackFrames(pcs []uintptr) string {
 }
 
 // BeginRead starts a snapshot read transaction.
-// It normally completes without blocking, but waits briefly if ReplaceFromVacuumTemp
-// is draining active readers to swap the database file.
+// It normally completes without blocking, but waits until active readers drain
+// and the swap completes if ReplaceFromVacuumTemp is running.
 func (p *Pager) BeginRead() (*ReadTx, error) {
 	return p.BeginReadContext(context.Background())
 }
