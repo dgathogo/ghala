@@ -59,7 +59,7 @@ homebrew_casks:
       owner: dgathogo
       name: homebrew-tap
       branch: main
-      token: '{{ if index .Env "HOMEBREW_TAP_GITHUB_TOKEN" }}{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}{{ end }}'
+      token: '{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}'
     directory: Casks
     commit_author:
       name: ghala-bot
