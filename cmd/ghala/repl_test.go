@@ -225,7 +225,7 @@ func TestREPL_InteractivePromptsTimerExplainExamplesAndLockHint(t *testing.T) {
 	if !strings.Contains(errBuf.String(), "single statement") {
 		t.Fatalf("expected multi-statement explain rejection on stderr, got:\n%s", errBuf.String())
 	}
-	if strings.Contains(out.String(), "99") {
+	if strings.Contains(out.String(), `{"id":99}`) || strings.Contains(out.String(), "injected") {
 		t.Fatalf("multi-statement explain executed trailing insert:\n%s", out.String())
 	}
 	if !strings.Contains(out.String(), "rows_out=") || !strings.Contains(out.String(), `{"plan":`) ||
