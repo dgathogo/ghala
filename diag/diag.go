@@ -41,32 +41,40 @@ func defaultConfig() config {
 }
 
 // Option configures NewHandler, StartUnix, and ListenUnix.
-type Option func(*config)
+type Option interface {
+	apply(*config)
+}
+
+type optionFunc func(*config)
+
+func (f optionFunc) apply(c *config) {
+	f(c)
+}
 
 // WithMaxExplainBodyBytes sets the maximum POST /explain request body size in bytes (default 64 KiB).
 func WithMaxExplainBodyBytes(n int64) Option {
-	return func(c *config) {
+	return optionFunc(func(c *config) {
 		if n > 0 {
 			c.maxExplainBodyBytes = n
 		}
-	}
+	})
 }
 
 // WithAllowExplainAnalyze controls whether POST /explain permits {"analyze": true}
 // and inline `explain analyze ...` execution (default true).
 func WithAllowExplainAnalyze(allow bool) Option {
-	return func(c *config) {
+	return optionFunc(func(c *config) {
 		c.allowExplainAnalyze = allow
-	}
+	})
 }
 
 // WithSocketMode sets filesystem permissions applied to Unix domain sockets created by StartUnix (default 0600).
 func WithSocketMode(mode fs.FileMode) Option {
-	return func(c *config) {
+	return optionFunc(func(c *config) {
 		if perm := mode.Perm(); perm != 0 {
 			c.socketMode = perm
 		}
-	}
+	})
 }
 
 type pagerStatsPayload struct {
@@ -170,7 +178,7 @@ func NewHandler(db *ghala.DB, opts ...Option) http.Handler {
 	cfg := defaultConfig()
 	for _, opt := range opts {
 		if opt != nil {
-			opt(&cfg)
+			opt.apply(&cfg)
 		}
 	}
 
@@ -440,7 +448,7 @@ func StartUnix(ctx context.Context, db *ghala.DB, sockPath string, opts ...Optio
 	cfg := defaultConfig()
 	for _, opt := range opts {
 		if opt != nil {
-			opt(&cfg)
+			opt.apply(&cfg)
 		}
 	}
 
