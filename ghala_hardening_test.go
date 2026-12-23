@@ -124,7 +124,7 @@ func TestDBCheckpoint_PreservesPartialResultOnError(t *testing.T) {
 	if _, err := d.Exec(ctx, `insert t [ { id = 1, v = "a" } ];`); err != nil {
 		t.Fatal(err)
 	}
-	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	waitCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer cancel()
 	res, err := d.Checkpoint(waitCtx, CheckpointRestart)
 	if !errors.Is(err, context.DeadlineExceeded) {
