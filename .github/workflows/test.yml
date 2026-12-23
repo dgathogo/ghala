@@ -7,6 +7,13 @@ on:
     branches: [ main ]
   schedule:
     - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      windows_only:
+        description: 'Run only the windows-latest platform tests job'
+        type: boolean
+        required: false
+        default: false
   workflow_call:
 
 permissions:
@@ -15,6 +22,7 @@ permissions:
 jobs:
   test:
     name: Run Unit Tests & Coverage
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
     runs-on: ubuntu-latest
 
     steps:
@@ -66,6 +74,7 @@ jobs:
 
   fuzz-corpus:
     name: Verify Fuzz Corpora
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
     runs-on: ubuntu-latest
 
     steps:
@@ -88,6 +97,7 @@ jobs:
 
   bench-smoke:
     name: Smoke-Test Benchmarks
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
     runs-on: ubuntu-latest
 
     steps:
@@ -112,6 +122,7 @@ jobs:
 
   e2e-smoke:
     name: Smoke-Test End-to-End Benchmarks
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
     runs-on: ubuntu-latest
 
     steps:
@@ -139,6 +150,7 @@ jobs:
 
   cross-compile:
     name: Cross-Compile Platform & WASM Targets
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.windows_only) }}
     runs-on: ubuntu-latest
 
     steps:
@@ -165,11 +177,11 @@ jobs:
 
   platform-tests:
     name: Platform Tests (${{ matrix.os }})
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_call' || startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: ${{ (github.event_name == 'workflow_dispatch' && inputs.windows_only) && fromJSON('["windows-latest"]') || fromJSON('["macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
 
     steps:
