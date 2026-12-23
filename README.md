@@ -11,7 +11,7 @@
 
 Ghala is a zero-dependency, embedded relational and full-text database engine written in pure Go (`CGO_ENABLED=0`). It uses **PRQL (Pipelined Relational Query Language)** with declarative DDL/DML extensions, provides both a native Go API (`*ghala.DB` with zero-alloc `ScanStruct`) and a standard `database/sql` driver, and stores data on an 8 KiB B+Tree + MVCC WAL engine (Format v1) with optional AES-256-GCM encryption at rest.
 
-> **Status: `v1.0.0-rc.11` (Release Candidate).** Format v1 and the public Go API are in pre-freeze validation ahead of the `v1.0.0` freeze.
+> **Status: `v1.0.0` (Stable).** Format v1 and the public Go API are frozen under semantic versioning.
 
 > **AI Development Notice:** Ghala has been developed using generative AI tooling alongside deterministic simulation tests (`simvfs`), continuous fuzzing, differential SQLite oracle checks, and `-race` verification.
 
