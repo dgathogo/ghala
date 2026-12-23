@@ -113,16 +113,16 @@ type ExecResult struct {
 
 // VerifyReport summarizes page accounting and verified structures from Verify and VerifyFile.
 type VerifyReport struct {
-	TotalPages          uint32
-	FreePages           int
-	TablePages          int
-	IndexPages          int
-	ToastPages          int
-	SchemaPages         int
-	TextIndexPages      int
-	VerifiedTables      int
-	VerifiedIndexes     int
-	VerifiedTextIndexes int
+	TotalPages          int64
+	FreePages           int64
+	TablePages          int64
+	IndexPages          int64
+	ToastPages          int64
+	SchemaPages         int64
+	TextIndexPages      int64
+	VerifiedTables      int64
+	VerifiedIndexes     int64
+	VerifiedTextIndexes int64
 }
 
 // PagerStats reports live buffer-pool, WAL, freelist, and reader telemetry.

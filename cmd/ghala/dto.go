@@ -58,16 +58,16 @@ type metricJSON struct {
 }
 
 type verifyReportJSON struct {
-	TotalPages          uint32 `json:"total_pages"`
-	FreePages           int    `json:"free_pages"`
-	TablePages          int    `json:"table_pages"`
-	IndexPages          int    `json:"index_pages"`
-	ToastPages          int    `json:"toast_pages"`
-	SchemaPages         int    `json:"schema_pages"`
-	TextIndexPages      int    `json:"text_index_pages"`
-	VerifiedTables      int    `json:"verified_tables"`
-	VerifiedIndexes     int    `json:"verified_indexes"`
-	VerifiedTextIndexes int    `json:"verified_text_indexes"`
+	TotalPages          int64 `json:"total_pages"`
+	FreePages           int64 `json:"free_pages"`
+	TablePages          int64 `json:"table_pages"`
+	IndexPages          int64 `json:"index_pages"`
+	ToastPages          int64 `json:"toast_pages"`
+	SchemaPages         int64 `json:"schema_pages"`
+	TextIndexPages      int64 `json:"text_index_pages"`
+	VerifiedTables      int64 `json:"verified_tables"`
+	VerifiedIndexes     int64 `json:"verified_indexes"`
+	VerifiedTextIndexes int64 `json:"verified_text_indexes"`
 }
 
 type readerJSON struct {

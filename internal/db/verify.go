@@ -21,16 +21,16 @@ type VerifyOptions struct {
 
 // VerifyReport summarizes page accounting and verified structures from VerifyDatabase.
 type VerifyReport struct {
-	TotalPages          uint32
-	FreePages           int
-	TablePages          int
-	IndexPages          int
-	ToastPages          int
-	SchemaPages         int
-	TextIndexPages      int
-	VerifiedTables      int
-	VerifiedIndexes     int
-	VerifiedTextIndexes int
+	TotalPages          int64
+	FreePages           int64
+	TablePages          int64
+	IndexPages          int64
+	ToastPages          int64
+	SchemaPages         int64
+	TextIndexPages      int64
+	VerifiedTables      int64
+	VerifiedIndexes     int64
+	VerifiedTextIndexes int64
 }
 
 // VerifyDatabase verifies Page 0, freelist, sys_schema, all tables, TOAST chains,
@@ -177,7 +177,7 @@ func verifyWithTx(
 	if err != nil {
 		return VerifyReport{}, err
 	}
-	report := VerifyReport{TotalPages: totalPages}
+	report := VerifyReport{TotalPages: int64(totalPages)}
 
 	if cat == nil {
 		cat, err = catalog.LoadCatalogFromReader(ctx, tx)
@@ -202,7 +202,7 @@ func verifyWithTx(
 	if err := acc.markAll(freeIDs, "freelist"); err != nil {
 		return report, err
 	}
-	report.FreePages = len(freeIDs)
+	report.FreePages = int64(len(freeIDs))
 
 	if sb.SchemaRootPageID != 0 {
 		schemaIDs, _, err := btree.Verify(ctx, tx, sb.SchemaRootPageID, btree.VerifyOptions{
@@ -216,7 +216,7 @@ func verifyWithTx(
 		if err := acc.markAll(schemaIDs, "sys_schema"); err != nil {
 			return report, err
 		}
-		report.SchemaPages = len(schemaIDs)
+		report.SchemaPages = int64(len(schemaIDs))
 	}
 
 	for _, tbl := range cat.Tables() {
@@ -253,8 +253,8 @@ func verifyTable(
 	if err := acc.markAll(tblIDs, "table "+tbl.Name); err != nil {
 		return err
 	}
-	report.TablePages += tblStats.LeafPages + tblStats.InteriorPages
-	report.ToastPages += tblStats.OverflowPages
+	report.TablePages += int64(tblStats.LeafPages) + int64(tblStats.InteriorPages)
+	report.ToastPages += int64(tblStats.OverflowPages)
 	report.VerifiedTables++
 
 	if err := verifyTableColumnToasts(ctx, tx, acc, tbl, maxValBytes, report); err != nil {
@@ -273,8 +273,8 @@ func verifyTable(
 		if err := acc.markAll(idxIDs, "index "+idx.Name); err != nil {
 			return err
 		}
-		report.IndexPages += idxStats.LeafPages + idxStats.InteriorPages
-		report.ToastPages += idxStats.OverflowPages
+		report.IndexPages += int64(idxStats.LeafPages) + int64(idxStats.InteriorPages)
+		report.ToastPages += int64(idxStats.OverflowPages)
 		report.VerifiedIndexes++
 	}
 
@@ -286,7 +286,7 @@ func verifyTable(
 		if err := acc.markAll(tidxIDs, "text index "+tidx.Name); err != nil {
 			return err
 		}
-		report.TextIndexPages += len(tidxIDs)
+		report.TextIndexPages += int64(len(tidxIDs))
 		report.VerifiedTextIndexes++
 	}
 	return nil
@@ -306,7 +306,7 @@ func verifyTableColumnToasts(
 		}); err != nil {
 			return err
 		}
-		report.ToastPages += len(ovfIDs)
+		report.ToastPages += int64(len(ovfIDs))
 		return nil
 	})
 }

@@ -411,7 +411,7 @@ drop table tmp_drop
 	}
 	accounted := 1 + rep.FreePages + rep.SchemaPages + rep.TablePages +
 		rep.IndexPages + rep.ToastPages + rep.TextIndexPages
-	if uint32(accounted) != rep.TotalPages {
+	if accounted != rep.TotalPages {
 		t.Fatalf("page accounting mismatch: accounted=%d != TotalPages=%d (report=%+v)",
 			accounted, rep.TotalPages, rep)
 	}
@@ -508,7 +508,7 @@ drop table tmp_drop
 	}
 	accText := 1 + repText.FreePages + repText.SchemaPages + repText.TablePages +
 		repText.IndexPages + repText.ToastPages + repText.TextIndexPages
-	if uint32(accText) != repText.TotalPages {
+	if accText != repText.TotalPages {
 		t.Fatalf("text index accounting mismatch: %d != %d", accText, repText.TotalPages)
 	}
 
@@ -715,7 +715,7 @@ insert articles [{ id = 1, title = "hello", body = "world" }]
 	}
 	accounted := 1 + rep.FreePages + rep.SchemaPages + rep.TablePages +
 		rep.IndexPages + rep.ToastPages + rep.TextIndexPages
-	if uint32(accounted) != rep.TotalPages {
+	if accounted != rep.TotalPages {
 		t.Fatalf("recovered accounting mismatch: %d != %d", accounted, rep.TotalPages)
 	}
 }
@@ -804,7 +804,7 @@ insert secrets [
 	}
 	accounted := 1 + rep.FreePages + rep.SchemaPages + rep.TablePages +
 		rep.IndexPages + rep.ToastPages + rep.TextIndexPages
-	if uint32(accounted) != rep.TotalPages || rep.VerifiedTables != 1 || rep.ToastPages == 0 {
+	if accounted != rep.TotalPages || rep.VerifiedTables != 1 || rep.ToastPages == 0 {
 		t.Fatalf("unexpected encrypted VerifyReport: %+v", rep)
 	}
 }

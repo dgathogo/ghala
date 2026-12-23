@@ -74,8 +74,8 @@ func TestCLI_DoctorBundlesAndRedaction(t *testing.T) {
 			Verify *struct {
 				Verified bool `json:"verified"`
 				Report   *struct {
-					TotalPages  uint32 `json:"total_pages"`
-					SchemaPages int    `json:"schema_pages"`
+					TotalPages  int64 `json:"total_pages"`
+					SchemaPages int64 `json:"schema_pages"`
 				} `json:"report"`
 			} `json:"verify"`
 		}
@@ -252,8 +252,8 @@ func TestCLI_DoctorBundlesAndRedaction(t *testing.T) {
 				Verified bool   `json:"verified"`
 				Error    string `json:"error"`
 				Report   *struct {
-					TotalPages  uint32 `json:"total_pages"`
-					SchemaPages int    `json:"schema_pages"`
+					TotalPages  int64 `json:"total_pages"`
+					SchemaPages int64 `json:"schema_pages"`
 				} `json:"report"`
 			} `json:"verify"`
 		}
