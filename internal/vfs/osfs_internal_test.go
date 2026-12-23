@@ -99,6 +99,20 @@ func TestMapOSPathAndOpenError(t *testing.T) {
 	if hasNonDirAncestor("d2_missing/../../../a.db/child") {
 		t.Fatalf("hasNonDirAncestor(d2_missing/../../../a.db/child) = true, want false")
 	}
+	for _, missingRel := range []string{
+		"missing/../a.db",
+		"missing/sub/../a.db",
+		"missing/sub/../../a.db",
+		"missing/sub/./../a.db",
+	} {
+		full := dir + "/" + missingRel
+		if err := checkOSNonDirPath(full); !errors.Is(err, ErrNotExist) {
+			t.Fatalf("checkOSNonDirPath(%q) = %v, want ErrNotExist", full, err)
+		}
+	}
+	if err := checkOSNonDirPath(filepath.Join(dir, "missing", "sub") + "/"); err != nil {
+		t.Fatalf("checkOSNonDirPath(missing/sub/) = %v, want nil", err)
+	}
 	// Existing intermediate directory before ".." MUST traverse cleanly to a.db.
 	if err := os.MkdirAll(filepath.Join(nested, "d3"), 0o700); err != nil {
 		t.Fatalf("MkdirAll d3: %v", err)

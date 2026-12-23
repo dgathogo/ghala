@@ -201,8 +201,10 @@ func (fs *OSFS) MkdirAll(dir string) error {
 	if dir == "" {
 		return fmt.Errorf("%w: empty path", ErrInvalidOptions)
 	}
-	if err := checkOSNonDirPath(dir); err != nil {
-		return err
+	if needsNonDirAncestorCheck(dir) {
+		if err := inspectOSPathAncestors(dir, false); err != nil {
+			return err
+		}
 	}
 	return mapOSPathError(dir, os.MkdirAll(dir, osDirMode))
 }
@@ -422,14 +424,14 @@ func mapOSPathError(path string, err error) error {
 }
 
 func checkOSNonDirPath(path string) error {
-	if needsNonDirAncestorCheck(path) && hasNonDirAncestor(path) {
-		return ErrNotDir
+	if needsNonDirAncestorCheck(path) {
+		return inspectOSPathAncestors(path, true)
 	}
 	return nil
 }
 
 func needsNonDirAncestorCheck(p string) bool {
-	if p == "." || strings.HasSuffix(p, "/") || strings.HasSuffix(p, "/.") {
+	if strings.HasSuffix(p, "/") || strings.HasSuffix(p, "/.") {
 		return true
 	}
 	if filepath.Separator != '/' {
@@ -463,8 +465,12 @@ func isExistingNonDir(path string) bool {
 }
 
 func hasNonDirAncestor(p string) bool {
+	return errors.Is(inspectOSPathAncestors(p, false), ErrNotDir)
+}
+
+func inspectOSPathAncestors(p string, rejectMissingDotDot bool) error {
 	if p == "" {
-		return false
+		return nil
 	}
 	vol := filepath.VolumeName(p)
 	rest := p[len(vol):]
@@ -487,17 +493,31 @@ func hasNonDirAncestor(p string) bool {
 		}
 		return vol + joined
 	}
+	var missingErr error
 	for seg := range strings.SplitSeq(rest, "/") {
 		if seg == "" || seg == "." {
+			continue
+		}
+		if missingErr != nil {
+			if seg == ".." {
+				return fmt.Errorf("%w: %w", ErrNotExist, missingErr)
+			}
 			continue
 		}
 		if len(parts) > 0 {
 			fi, err := os.Stat(buildPath())
 			if err != nil {
-				return false
+				if rejectMissingDotDot && errors.Is(err, os.ErrNotExist) {
+					if seg == ".." {
+						return fmt.Errorf("%w: %w", ErrNotExist, err)
+					}
+					missingErr = err
+					continue
+				}
+				return nil
 			}
 			if !fi.IsDir() {
-				return true
+				return ErrNotDir
 			}
 		}
 		if seg == ".." && isAbs && len(parts) == 0 {
@@ -505,12 +525,15 @@ func hasNonDirAncestor(p string) bool {
 		}
 		parts = append(parts, seg)
 	}
+	if missingErr != nil {
+		return nil
+	}
 	if mustBeDir && len(parts) > 0 {
 		if fi, err := os.Stat(buildPath()); err == nil && !fi.IsDir() {
-			return true
+			return ErrNotDir
 		}
 	}
-	return false
+	return nil
 }
 
 func mapOSError(err error) error {
