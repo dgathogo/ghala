@@ -54,6 +54,7 @@ type Pager struct {
 	readerHead          *ReadTx
 	readerTail          *ReadTx
 	readersZeroCh       chan struct{}
+	readerDrainCh       chan struct{}
 	nextReaderID        uint64
 	trackReaderStacks   bool
 	nextTxID            uint64
@@ -804,9 +805,19 @@ func formatStackFrames(pcs []uintptr) string {
 	return b.String()
 }
 
-// BeginRead starts a non-blocking snapshot read transaction.
+// BeginRead starts a snapshot read transaction.
+// It normally completes without blocking, but waits briefly if ReplaceFromVacuumTemp
+// is draining active readers to swap the database file.
 func (p *Pager) BeginRead() (*ReadTx, error) {
-	startedAt := p.nowFn()
+	return p.BeginReadContext(context.Background())
+}
+
+// BeginReadContext starts a snapshot read transaction, honoring ctx if it must
+// wait while ReplaceFromVacuumTemp drains active readers.
+func (p *Pager) BeginReadContext(ctx context.Context) (*ReadTx, error) {
+	if err := checkContext(ctx); err != nil {
+		return nil, err
+	}
 	var stackPCs []uintptr
 	if p.trackReaderStacks {
 		var buf [32]uintptr
@@ -815,16 +826,34 @@ func (p *Pager) BeginRead() (*ReadTx, error) {
 			copy(stackPCs, buf[:n])
 		}
 	}
-	p.stateMu.Lock()
-	if p.closed || p.closing {
-		p.stateMu.Unlock()
-		return nil, ErrClosed
+	for {
+		p.stateMu.Lock()
+		if p.closed || p.closing {
+			p.stateMu.Unlock()
+			return nil, ErrClosed
+		}
+		if p.brokenErr != nil {
+			err := p.brokenErr
+			p.stateMu.Unlock()
+			return nil, err
+		}
+		if p.readerDrainCh != nil {
+			drainCh := p.readerDrainCh
+			p.stateMu.Unlock()
+			if ctx != nil {
+				select {
+				case <-drainCh:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			} else {
+				<-drainCh
+			}
+			continue
+		}
+		break
 	}
-	if p.brokenErr != nil {
-		err := p.brokenErr
-		p.stateMu.Unlock()
-		return nil, err
-	}
+	startedAt := p.nowFn()
 	snapLSN, meta := p.walIndex.LatestSnapshot()
 	if p.readerTail != nil && startedAt.Before(p.readerTail.startedAt) {
 		startedAt = p.readerTail.startedAt
@@ -891,7 +920,7 @@ func (p *Pager) View(ctx context.Context, fn func(tx *ReadTx) error) error {
 	if fn == nil {
 		return fmt.Errorf("%w: nil View callback", vfs.ErrInvalidOptions)
 	}
-	tx, err := p.BeginRead()
+	tx, err := p.BeginReadContext(ctx)
 	if err != nil {
 		return err
 	}

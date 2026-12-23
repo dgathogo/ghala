@@ -53,7 +53,7 @@ func (e *Engine) BeginRead(ctx context.Context) (*ReadTx, error) {
 	if hasReadTrace {
 		traceStart = e.now()
 	}
-	rtx, err := e.pager.BeginRead()
+	rtx, err := e.pager.BeginReadContext(ctx)
 	if err != nil {
 		return nil, NormalizeError(err)
 	}

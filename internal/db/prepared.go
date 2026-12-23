@@ -106,7 +106,7 @@ func (ps *PreparedStmt) optimizePreparedPipeline(
 			}
 			if inner == nil {
 				var err error
-				lazyRtx, err = ps.eng.pager.BeginRead()
+				lazyRtx, err = ps.eng.pager.BeginReadContext(ctx)
 				if err != nil {
 					unavailable = true
 					return plan.TableStats{}, false
@@ -420,7 +420,7 @@ func (ps *PreparedStmt) execAutocommit(
 	}
 
 	if cp != nil {
-		rtx, err := ps.eng.pager.BeginRead()
+		rtx, err := ps.eng.pager.BeginReadContext(ctx)
 		if err != nil {
 			_, qt = ps.eng.beginQueryTrace(ctx, ps.query, stmtKind, true, cacheHit, false)
 			return nil, ExecResult{}, NormalizeError(err)

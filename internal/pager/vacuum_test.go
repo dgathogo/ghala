@@ -929,3 +929,93 @@ func TestVacuumValidationErrorsAndOSFSLockPreserved(t *testing.T) {
 	}
 	_ = raP.Close()
 }
+
+func TestVacuumReplace_DrainGateUnblocksOnCancel(t *testing.T) {
+	ctx := t.Context()
+	fs := vfs.NewMemFS()
+	dbPath := "drain-cancel.db"
+	p, err := pager.Open(ctx, dbPath, pager.Options{FS: fs})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	if err := p.Update(ctx, func(rw pager.PageReadWriter) error {
+		w, err := rw.AllocPage(ctx, page.KindTableLeaf)
+		if err != nil {
+			return err
+		}
+		id := w.ID()
+		w.Release()
+		return rw.SetSchemaMeta(ctx, id, 1)
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	tmpPath := dbPath + pager.VacuumTmpSuffix
+	buildCompactTempImageN(t, fs, dbPath+pager.VacuumBuildSuffix, tmpPath, nil, "drain", 4, nil)
+
+	rtx, err := p.BeginRead()
+	if err != nil {
+		t.Fatalf("BeginRead: %v", err)
+	}
+	defer func() { _ = rtx.Close() }()
+
+	repCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	repErr := make(chan error, 1)
+	go func() {
+		repErr <- p.ReplaceFromVacuumTemp(repCtx, tmpPath)
+	}()
+
+	// Poll BeginReadContext with a short timeout until it hits DeadlineExceeded,
+	// deterministically proving the drain gate is installed and caller ctx cancels it.
+	deadline := time.Now().Add(time.Second)
+	gateActive := false
+	for time.Now().Before(deadline) {
+		probeCtx, probeCancel := context.WithTimeout(ctx, 10*time.Millisecond)
+		rtx2, rerr := p.BeginReadContext(probeCtx)
+		probeCancel()
+		if errors.Is(rerr, context.DeadlineExceeded) {
+			gateActive = true
+			break
+		}
+		if rerr != nil {
+			t.Fatalf("probe BeginReadContext: %v", rerr)
+		}
+		if err := rtx2.Close(); err != nil {
+			t.Fatalf("probe Close: %v", err)
+		}
+	}
+	if !gateActive {
+		t.Fatal("drain gate never blocked BeginReadContext")
+	}
+
+	readerRes := make(chan error, 1)
+	go func() {
+		rtx2, rerr := p.BeginRead()
+		if rerr == nil {
+			rerr = rtx2.Close()
+		}
+		readerRes <- rerr
+	}()
+
+	select {
+	case err := <-readerRes:
+		t.Fatalf("BeginRead bypassed active drain gate: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+
+	cancel()
+	if err := <-repErr; !errors.Is(err, context.Canceled) {
+		t.Fatalf("ReplaceFromVacuumTemp = %v, want context.Canceled", err)
+	}
+	select {
+	case err := <-readerRes:
+		if err != nil {
+			t.Fatalf("gated BeginRead failed after cancel: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("BeginRead remained blocked after ReplaceFromVacuumTemp canceled")
+	}
+}

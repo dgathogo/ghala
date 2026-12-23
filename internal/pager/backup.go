@@ -57,7 +57,7 @@ func (p *Pager) BackupTo(ctx context.Context, dstFS vfs.FS, dstPath string) erro
 		}
 	}
 
-	snapTx, err := p.BeginRead()
+	snapTx, err := p.BeginReadContext(ctx)
 	if err != nil {
 		return err
 	}

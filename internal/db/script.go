@@ -144,7 +144,7 @@ func (e *Engine) tryExecuteCached(
 	}
 
 	if cp != nil {
-		rtx, err := e.pager.BeginRead()
+		rtx, err := e.pager.BeginReadContext(ctx)
 		if err != nil {
 			return nil, ExecResult{}, true, NormalizeError(err)
 		}
@@ -261,7 +261,7 @@ func (e *Engine) runStatelessScript(
 		if idx == len(parsed)-1 {
 			switch s := lowered.(type) {
 			case *ir.PipelineStmt:
-				rtx, err := e.pager.BeginRead()
+				rtx, err := e.pager.BeginReadContext(ctx)
 				if err != nil {
 					return nil, ExecResult{}, NormalizeError(err)
 				}
@@ -541,7 +541,7 @@ func (e *Engine) tryRunReadOnlyScript(
 		return false, nil, baseCompiler, baseHasLets, nil
 	}
 
-	rtx, err := e.pager.BeginRead()
+	rtx, err := e.pager.BeginReadContext(ctx)
 	if err != nil {
 		return true, nil, baseCompiler, baseHasLets, NormalizeError(err)
 	}

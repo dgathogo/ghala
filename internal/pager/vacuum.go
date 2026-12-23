@@ -285,16 +285,31 @@ func (p *Pager) ReplaceFromVacuumTemp(ctx context.Context, tmpPath string) error
 		}
 	}()
 
-	// Drain active readers while writeSem prevents new writers, then keep stateMu.Lock()
-	// continuously held through the entire swap so BeginRead/Stats/Backup cannot interleave.
+	// Drain active readers while writeSem prevents new writers and readerDrainCh pauses
+	// new BeginRead calls, then keep stateMu.Lock() continuously held through the entire
+	// swap so BeginRead/Stats/Backup cannot interleave.
+	var drainCh chan struct{}
+	clearDrainLocked := func() {
+		if drainCh != nil {
+			close(drainCh)
+			p.readerDrainCh = nil
+			drainCh = nil
+		}
+	}
 	for {
 		p.stateMu.Lock()
 		if err := p.checkVacuumPreconditionsLocked(); err != nil {
+			clearDrainLocked()
 			p.stateMu.Unlock()
 			return err
 		}
 		if p.activeReaders.Load() == 0 {
+			clearDrainLocked()
 			break
+		}
+		if drainCh == nil {
+			drainCh = make(chan struct{})
+			p.readerDrainCh = drainCh
 		}
 		ch := p.readersZeroCh
 		p.stateMu.Unlock()
@@ -302,6 +317,9 @@ func (p *Pager) ReplaceFromVacuumTemp(ctx context.Context, tmpPath string) error
 			select {
 			case <-ch:
 			case <-ctx.Done():
+				p.stateMu.Lock()
+				clearDrainLocked()
+				p.stateMu.Unlock()
 				return ctx.Err()
 			}
 		} else {

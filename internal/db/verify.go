@@ -64,7 +64,7 @@ func VerifyDatabase(
 
 	tx := opts.Tx
 	if tx == nil {
-		rtx, err := p.BeginRead()
+		rtx, err := p.BeginReadContext(ctx)
 		if err != nil {
 			return VerifyReport{}, NormalizeError(err)
 		}

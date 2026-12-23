@@ -213,7 +213,7 @@ func (e *Engine) Vacuum(ctx context.Context) (vacErr error) {
 		_ = fsys.Remove(tmpPath)
 	}
 	// Acquire srcRtx BEFORE cleanupAll so a broken pager never unlinks a preserved .vacuum-tmp recovery image.
-	srcRtx, err := e.pager.BeginRead()
+	srcRtx, err := e.pager.BeginReadContext(ctx)
 	if err != nil {
 		return NormalizeError(err)
 	}
