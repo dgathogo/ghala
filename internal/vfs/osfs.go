@@ -43,6 +43,9 @@ func (fs *OSFS) Open(name string, opts OpenOptions) (File, error) {
 	if err := ValidateOpenOptions(opts); err != nil {
 		return nil, err
 	}
+	if err := checkOSNonDirPath(name); err != nil {
+		return nil, err
+	}
 
 	flags := os.O_RDWR
 	if opts.ReadOnly {
@@ -99,6 +102,9 @@ func (fs *OSFS) Stat(name string) (FileInfo, error) {
 	if name == "" {
 		return nil, fmt.Errorf("%w: empty path", ErrInvalidOptions)
 	}
+	if err := checkOSNonDirPath(name); err != nil {
+		return nil, err
+	}
 	fi, err := os.Stat(name)
 	if err != nil {
 		return nil, mapOSPathError(name, err)
@@ -117,6 +123,9 @@ func (fs *OSFS) Remove(name string) error {
 	if name == "" {
 		return fmt.Errorf("%w: empty path", ErrInvalidOptions)
 	}
+	if err := checkOSNonDirPath(name); err != nil {
+		return err
+	}
 	fi, err := os.Stat(name)
 	if err != nil {
 		return mapOSPathError(name, err)
@@ -131,6 +140,12 @@ func (fs *OSFS) Remove(name string) error {
 func (fs *OSFS) Rename(oldPath, newPath string) error {
 	if oldPath == "" || newPath == "" {
 		return fmt.Errorf("%w: empty path", ErrInvalidOptions)
+	}
+	if err := checkOSNonDirPath(oldPath); err != nil {
+		return err
+	}
+	if err := checkOSNonDirPath(newPath); err != nil {
+		return err
 	}
 
 	oldFi, err := os.Stat(oldPath)
@@ -168,6 +183,9 @@ func (fs *OSFS) SyncDir(dir string) error {
 	if dir == "" {
 		return fmt.Errorf("%w: empty path", ErrInvalidOptions)
 	}
+	if err := checkOSNonDirPath(dir); err != nil {
+		return err
+	}
 	fi, err := os.Stat(dir)
 	if err != nil {
 		return mapOSPathError(dir, err)
@@ -182,6 +200,9 @@ func (fs *OSFS) SyncDir(dir string) error {
 func (fs *OSFS) MkdirAll(dir string) error {
 	if dir == "" {
 		return fmt.Errorf("%w: empty path", ErrInvalidOptions)
+	}
+	if err := checkOSNonDirPath(dir); err != nil {
+		return err
 	}
 	return mapOSPathError(dir, os.MkdirAll(dir, osDirMode))
 }
@@ -398,6 +419,39 @@ func mapOSPathError(path string, err error) error {
 		return fmt.Errorf("%w: %w", ErrNotDir, err)
 	}
 	return mapOSError(err)
+}
+
+func checkOSNonDirPath(path string) error {
+	if needsNonDirAncestorCheck(path) && hasNonDirAncestor(path) {
+		return ErrNotDir
+	}
+	return nil
+}
+
+func needsNonDirAncestorCheck(p string) bool {
+	if p == "." || strings.HasSuffix(p, "/") || strings.HasSuffix(p, "/.") {
+		return true
+	}
+	if filepath.Separator != '/' {
+		sep := string(filepath.Separator)
+		if strings.HasSuffix(p, sep) || strings.HasSuffix(p, sep+".") {
+			return true
+		}
+	}
+	if !strings.Contains(p, "..") {
+		return false
+	}
+	vol := filepath.VolumeName(p)
+	rest := p[len(vol):]
+	if filepath.Separator != '/' {
+		rest = strings.ReplaceAll(rest, string(filepath.Separator), "/")
+	}
+	for seg := range strings.SplitSeq(rest, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 func isExistingNonDir(path string) bool {
