@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"testing"
 )
@@ -107,19 +108,22 @@ func TestMapOSPathAndOpenError(t *testing.T) {
 	}
 
 	// Symlinked directory preceding ".." must be resolved by the OS, not popped lexically.
-	realSub := filepath.Join(dir, "real", "sub")
-	if err := os.MkdirAll(realSub, 0o700); err != nil {
-		t.Fatalf("MkdirAll real/sub: %v", err)
-	}
-	notDir := filepath.Join(dir, "notdir")
-	if err := os.WriteFile(notDir, []byte("x"), 0o600); err != nil {
-		t.Fatalf("WriteFile notdir: %v", err)
-	}
-	link := filepath.Join(dir, "link")
-	if err := os.Symlink(realSub, link); err == nil {
-		symPath := link + "/../notdir/missing"
-		if hasNonDirAncestor(symPath) {
-			t.Fatalf("hasNonDirAncestor(%q) = true, want false (symlink parent resolved to real/)", symPath)
+	// Windows resolves ".." lexically before following symlinks, so skip there.
+	if runtime.GOOS != "windows" {
+		realSub := filepath.Join(dir, "real", "sub")
+		if err := os.MkdirAll(realSub, 0o700); err != nil {
+			t.Fatalf("MkdirAll real/sub: %v", err)
+		}
+		notDir := filepath.Join(dir, "notdir")
+		if err := os.WriteFile(notDir, []byte("x"), 0o600); err != nil {
+			t.Fatalf("WriteFile notdir: %v", err)
+		}
+		link := filepath.Join(dir, "link")
+		if err := os.Symlink(realSub, link); err == nil {
+			symPath := link + "/../notdir/missing"
+			if hasNonDirAncestor(symPath) {
+				t.Fatalf("hasNonDirAncestor(%q) = true, want false (symlink parent resolved to real/)", symPath)
+			}
 		}
 	}
 }
@@ -127,6 +131,12 @@ func TestMapOSPathAndOpenError(t *testing.T) {
 func TestMapOSErrorSentinels(t *testing.T) {
 	if err := mapOSError(nil); err != nil {
 		t.Fatalf("mapOSError(nil) = %v, want nil", err)
+	}
+	wantENOTDIR := ErrNotDir
+	if runtime.GOOS == "windows" {
+		// On Windows, syscall.ENOTDIR == ERROR_PATH_NOT_FOUND, which matches os.ErrNotExist;
+		// mapOSPathError disambiguates ErrNotDir by inspecting ancestors.
+		wantENOTDIR = ErrNotExist
 	}
 	cases := []struct {
 		in   error
@@ -136,7 +146,7 @@ func TestMapOSErrorSentinels(t *testing.T) {
 		{os.ErrExist, ErrExist},
 		{os.ErrClosed, ErrClosed},
 		{syscall.EISDIR, ErrIsDir},
-		{syscall.ENOTDIR, ErrNotDir},
+		{syscall.ENOTDIR, wantENOTDIR},
 		{syscall.ENOSPC, ErrNoSpace},
 		{syscall.EROFS, ErrReadOnly},
 	}

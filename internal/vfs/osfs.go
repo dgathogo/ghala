@@ -394,6 +394,9 @@ func mapOSPathError(path string, err error) error {
 		}
 		return fmt.Errorf("%w: %w", ErrNotExist, err)
 	}
+	if errors.Is(err, syscall.EISDIR) && hasNonDirAncestor(path) {
+		return fmt.Errorf("%w: %w", ErrNotDir, err)
+	}
 	return mapOSError(err)
 }
 
@@ -469,7 +472,7 @@ func mapOSError(err error) error {
 		return fmt.Errorf("%w: %w", ErrClosed, err)
 	case errors.Is(err, syscall.EISDIR):
 		return fmt.Errorf("%w: %w", ErrIsDir, err)
-	case errors.Is(err, syscall.ENOTDIR):
+	case errors.Is(err, syscall.ENOTDIR), isOSNotDirError(err):
 		return fmt.Errorf("%w: %w", ErrNotDir, err)
 	case errors.Is(err, syscall.ENOSPC):
 		return fmt.Errorf("%w: %w", ErrNoSpace, err)
