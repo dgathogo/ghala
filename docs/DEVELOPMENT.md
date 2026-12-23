@@ -56,7 +56,7 @@ When comparing runs:
 
 ## Releases
 
-Releases follow semantic versioning (`v1.0.0-rc.10`, `v1.x.y`). Pushing a version tag triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml), which runs lint, `-race` coverage, fuzz replay, `proxy.golang.org` verification, and [`.goreleaser.yaml`](../.goreleaser.yaml) to:
+Releases follow semantic versioning (`v1.0.0-rc.11`, `v1.x.y`). Pushing a version tag triggers [`.github/workflows/release.yml`](../.github/workflows/release.yml), which runs lint, `-race` coverage, fuzz replay, `proxy.golang.org` verification, and [`.goreleaser.yaml`](../.goreleaser.yaml) to:
 
 - Cross-compile pure-Go (`CGO_ENABLED=0`) `cmd/ghala` binaries for `darwin`, `linux`, and `windows` (`amd64`/`arm64`, excluding `windows/arm64`) with `-X main.version={{.Tag}}` and `checksums.txt`.
 - Create the GitHub Release (tags containing `-`, such as release candidates, are marked as prereleases).

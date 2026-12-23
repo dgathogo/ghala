@@ -6,8 +6,8 @@ Security fixes are targeted at `main` and tagged `v1.0.0-rc.x` / upcoming `v1.0.
 
 | Version | Supported |
 | :--- | :--- |
-| `v1.0.0-rc.10` (latest `v1.0.0-rc.x`) / `v1.0.x` | Yes |
-| `< v1.0.0-rc.10` (`v0.x` and older RC tags) | No |
+| `v1.0.0-rc.11` (latest `v1.0.0-rc.x`) / `v1.0.x` | Yes |
+| `< v1.0.0-rc.11` (`v0.x` and older RC tags) | No |
 
 ## Reporting a Vulnerability
 
