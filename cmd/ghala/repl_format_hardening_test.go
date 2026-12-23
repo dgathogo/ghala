@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -74,7 +75,7 @@ func TestREPL_PendingCapLinearQuoteRunsDotCancelAndSignals(t *testing.T) {
 			hasTerm = true
 		}
 	}
-	if !hasInt || !hasTerm {
+	if !hasInt || (runtime.GOOS != "windows" && !hasTerm) {
 		t.Fatalf("shutdownSignals() = %v, want os.Interrupt and syscall.SIGTERM", sigs)
 	}
 

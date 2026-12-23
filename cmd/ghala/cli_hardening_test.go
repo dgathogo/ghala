@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -89,7 +90,7 @@ func TestDoctor_Atomic0600CancelScrubberAndWinStack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("doctor --out mode = %o, want 0600", fi.Mode().Perm())
 	}
 
@@ -214,6 +215,9 @@ func TestInspect_PartialHeaderCancelAndOpenCLIInputFileEmpty(t *testing.T) {
 
 func TestDiagClient_BlocksRedirectsAndSanitizesError(t *testing.T) {
 	dir, err := os.MkdirTemp("/tmp", "gdc-*")
+	if err != nil {
+		dir, err = os.MkdirTemp("", "gdc-*")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
