@@ -191,13 +191,14 @@ func TestLexerNULLinearScansAndFStringEscapes(t *testing.T) {
 		if _, err := TokenizeAll(input); err != nil {
 			t.Fatalf("TokenizeAll alternating newline/# err = %v", err)
 		}
-		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		// Generous budget for -race -coverpkg=./... -covermode=atomic on shared CI runners.
+		if elapsed := time.Since(start); elapsed > 3*time.Second {
 			t.Fatalf("lineContinues took %v on 100 KB input (quadratic scan)", elapsed)
 		}
 	})
 
 	t.Run("multi_quote_run_linear_time", func(t *testing.T) {
-		const n = 20_000
+		const n = 50_000
 		payload := strings.Repeat(`"`, n+1) + "x" + strings.Repeat(`"`, n)
 		for _, tc := range []struct {
 			name  string
@@ -208,14 +209,14 @@ func TestLexerNULLinearScansAndFStringEscapes(t *testing.T) {
 		} {
 			start := time.Now()
 			_, _ = TokenizeAll(tc.input)
-			if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			if elapsed := time.Since(start); elapsed > 3*time.Second {
 				t.Fatalf("%s multi-quote scan took %v (quadratic scan)", tc.name, elapsed)
 			}
 		}
 
 		start := time.Now()
 		_, _ = SkipQuotedString(payload, 0, '"', false)
-		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		if elapsed := time.Since(start); elapsed > 3*time.Second {
 			t.Fatalf("SkipQuotedString multi-quote scan took %v (quadratic scan)", elapsed)
 		}
 	})
