@@ -6,7 +6,9 @@ on:
   pull_request:
     branches: [ main ]
   schedule:
-    - cron: '0 6 * * *'
+    # Run off the top of the hour to avoid GitHub Actions cron backlog and
+    # daytime macOS runner capacity spikes.
+    - cron: '23 6 * * *'
   workflow_dispatch:
     inputs:
       windows_only:

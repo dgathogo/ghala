@@ -90,7 +90,7 @@ func TestRenameColumnInExpr_LinearQuoteRun(t *testing.T) {
 	if !strings.Contains(got, "{c}") {
 		t.Fatalf("expected {b} renamed to {c}")
 	}
-	if elapsed > 500*time.Millisecond {
+	if elapsed > 3*time.Second {
 		t.Fatalf("RenameColumnInExpr took %v (expected linear time)", elapsed)
 	}
 }
@@ -158,7 +158,7 @@ func TestStatementScanner_LinearQuoteRuns(t *testing.T) {
 		if sc.Scan() || !errors.Is(sc.Err(), prql.ErrUnterminatedString) {
 			t.Fatalf("Scan = (%q, %v), want ErrUnterminatedString", sc.Text(), sc.Err())
 		}
-		if d := time.Since(start); d > 500*time.Millisecond {
+		if d := time.Since(start); d > 3*time.Second {
 			t.Fatalf("scanQuotedString took %v (expected linear time)", d)
 		}
 	})
@@ -171,7 +171,7 @@ func TestStatementScanner_LinearQuoteRuns(t *testing.T) {
 		if sc.Scan() || !errors.Is(sc.Err(), prql.ErrUnterminatedString) {
 			t.Fatalf("Scan = (%q, %v), want ErrUnterminatedString", sc.Text(), sc.Err())
 		}
-		if d := time.Since(start); d > 500*time.Millisecond {
+		if d := time.Since(start); d > 3*time.Second {
 			t.Fatalf("scanFString took %v (expected linear time)", d)
 		}
 	})

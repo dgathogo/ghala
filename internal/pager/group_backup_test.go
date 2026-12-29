@@ -144,12 +144,31 @@ func TestGroupCommitBatchingAndConcurrentReaders(t *testing.T) {
 			<-p.writeSem
 		}
 	})
-	var wg sync.WaitGroup
+	var (
+		wg               sync.WaitGroup
+		round0Wg         sync.WaitGroup
+		round1Start      = make(chan struct{})
+		closeRound1Once  sync.Once
+		stopReaders      = make(chan struct{})
+		stopReadersOnce  sync.Once
+		closeRound1      = func() { closeRound1Once.Do(func() { close(round1Start) }) }
+		closeStopReaders = func() { stopReadersOnce.Do(func() { close(stopReaders) }) }
+	)
+	t.Cleanup(closeRound1)
+	t.Cleanup(closeStopReaders)
+
+	round0Wg.Add(numWriters)
 	start := make(chan struct{})
 	for g := range numWriters {
 		wg.Add(1)
 		go func(gid int) {
 			defer wg.Done()
+			round0Done := false
+			defer func() {
+				if !round0Done {
+					round0Wg.Done()
+				}
+			}()
 			<-start
 			for i := range opsPerWriter {
 				tag := uint64(gid*100 + i + 1)
@@ -174,12 +193,16 @@ func TestGroupCommitBatchingAndConcurrentReaders(t *testing.T) {
 				mu.Lock()
 				committedID[assigned] = tag
 				mu.Unlock()
+				if i == 0 {
+					round0Done = true
+					round0Wg.Done()
+					<-round1Start
+				}
 			}
 		}(g)
 	}
 
 	// 8 concurrent readers verifying atomic snapshot visibility and freelist consistency.
-	stopReaders := make(chan struct{})
 	var readerWg sync.WaitGroup
 	for r := range 8 {
 		readerWg.Add(1)
@@ -209,22 +232,46 @@ func TestGroupCommitBatchingAndConcurrentReaders(t *testing.T) {
 					t.Errorf("reader %d View: %v", rid, err)
 					return
 				}
+				runtime.Gosched()
 			}
 		}(r)
 	}
 
 	close(start)
-	time.Sleep(10 * time.Millisecond)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		p.batchMu.Lock()
+		leaderActive := p.batchLeaderActive
+		queued := len(p.pendingUpdates)
+		p.batchMu.Unlock()
+		if leaderActive && queued == numWriters-1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %d writers to queue (leaderActive=%v queued=%d)",
+				numWriters-1, leaderActive, queued)
+		}
+		runtime.Gosched()
+		time.Sleep(time.Millisecond)
+	}
 	semReleased = true
 	<-p.writeSem
+	round0Wg.Wait()
+
+	round0Sync := fs.Metrics().SyncFull
+	if round0Sync != 1 {
+		t.Fatalf("round0 SyncFull = %d for %d concurrent writers, want 1", round0Sync, numWriters)
+	}
+
+	closeRound1()
 	wg.Wait()
-	close(stopReaders)
+	closeStopReaders()
 	readerWg.Wait()
 
 	metrics := fs.Metrics()
-	if metrics.SyncFull >= totalWrites/2 {
-		t.Fatalf("SyncFull = %d for %d updates; expected strong group commit batching (<< %d)",
-			metrics.SyncFull, totalWrites, totalWrites)
+	if metrics.SyncFull > totalWrites-(numWriters-1) {
+		t.Fatalf("SyncFull = %d for %d updates; expected group commit batching (<= %d)",
+			metrics.SyncFull, totalWrites, totalWrites-(numWriters-1))
 	}
 	if onCommitCnt.Load() != totalWrites {
 		t.Fatalf("OnCommit count = %d, want %d", onCommitCnt.Load(), totalWrites)

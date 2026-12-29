@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"ghala.dev"
 )
@@ -145,5 +147,57 @@ func TestUnixServer_NilReceiverPathAndIdempotentClose(t *testing.T) {
 	}
 	if err := srv.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
+	}
+}
+
+func TestUnixServer_CloseDoesNotHangOnIdleNewConnection(t *testing.T) {
+	ctx := t.Context()
+	dir, err := os.MkdirTemp("/tmp", "gd-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	d, err := ghala.Open(filepath.Join(dir, "srv.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+
+	sockPath := filepath.Join(dir, "diag.sock")
+	srv, err := StartUnix(ctx, d, sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", sockPath)
+	if err != nil {
+		_ = srv.Close()
+		t.Fatalf("dial unix: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		srv.newConnsMu.Lock()
+		n := len(srv.newConns)
+		srv.newConnsMu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = srv.Close()
+			t.Fatalf("timed out waiting for idle connection to enter StateNew (got %d)", n)
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	start := time.Now()
+	closeErr := srv.Close()
+	elapsed := time.Since(start)
+	if closeErr != nil {
+		t.Fatalf("srv.Close: %v (elapsed %v)", closeErr, elapsed)
+	}
+	if elapsed >= 2*time.Second {
+		t.Fatalf("srv.Close took %v, want < 2s", elapsed)
 	}
 }

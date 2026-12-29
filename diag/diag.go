@@ -416,17 +416,20 @@ func writeMappedDBError(w http.ResponseWriter, err error) {
 
 // UnixServer hosts the read-only diagnostic HTTP handler over a local Unix domain socket.
 type UnixServer struct {
-	sockPath   string
-	baseCtx    context.Context
-	baseCancel context.CancelFunc
-	ln         net.Listener
-	srv        *http.Server
-	done       chan struct{}
-	stopWatch  chan struct{}
-	closeOnce  sync.Once
-	closeErr   error
-	serveErrMu sync.Mutex
-	serveErr   error
+	sockPath     string
+	baseCtx      context.Context
+	baseCancel   context.CancelFunc
+	ln           net.Listener
+	srv          *http.Server
+	done         chan struct{}
+	stopWatch    chan struct{}
+	closeOnce    sync.Once
+	closeErr     error
+	serveErrMu   sync.Mutex
+	serveErr     error
+	newConnsMu   sync.Mutex
+	newConns     map[net.Conn]struct{}
+	shuttingDown bool
 }
 
 // StartUnix removes any stale socket at sockPath, binds the Unix socket, applies socket permissions
@@ -506,6 +509,22 @@ func StartUnix(ctx context.Context, db *ghala.DB, sockPath string, opts ...Optio
 		srv:        httpSrv,
 		done:       make(chan struct{}),
 		stopWatch:  make(chan struct{}),
+		newConns:   make(map[net.Conn]struct{}),
+	}
+	httpSrv.ConnState = func(c net.Conn, state http.ConnState) {
+		s.newConnsMu.Lock()
+		switch state {
+		case http.StateNew:
+			if s.shuttingDown {
+				s.newConnsMu.Unlock()
+				_ = c.Close()
+				return
+			}
+			s.newConns[c] = struct{}{}
+		default:
+			delete(s.newConns, c)
+		}
+		s.newConnsMu.Unlock()
 	}
 
 	go func() {
@@ -559,6 +578,20 @@ func (s *UnixServer) Wait() error {
 	return s.serveErr
 }
 
+func (s *UnixServer) closeNewConns() {
+	s.newConnsMu.Lock()
+	s.shuttingDown = true
+	toClose := make([]net.Conn, 0, len(s.newConns))
+	for c := range s.newConns {
+		toClose = append(toClose, c)
+	}
+	clear(s.newConns)
+	s.newConnsMu.Unlock()
+	for _, c := range toClose {
+		_ = c.Close()
+	}
+}
+
 // Close shuts down the server, waits for active handlers up to 5s, and releases the socket listener.
 func (s *UnixServer) Close() error {
 	if s == nil {
@@ -567,6 +600,7 @@ func (s *UnixServer) Close() error {
 	s.closeOnce.Do(func() {
 		close(s.stopWatch)
 		defer s.baseCancel()
+		s.closeNewConns()
 		shutCtx, cancel := context.WithTimeout(s.baseCtx, defaultShutdownTimeout)
 		defer cancel()
 		err := s.srv.Shutdown(shutCtx)

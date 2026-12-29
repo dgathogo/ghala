@@ -407,6 +407,7 @@ func TestUnixServer_LifecyclePermissionsAndConcurrency(t *testing.T) {
 	}
 
 	client := newUnixHTTPClient(sockPath)
+	t.Cleanup(client.CloseIdleConnections)
 	var wg sync.WaitGroup
 	for i := range 8 {
 		wg.Add(1)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -548,7 +549,26 @@ func TestCheckpointRestartReaderDrainAndCancel(t *testing.T) {
 		done1 <- ckptOut{res: res, err: err}
 	}()
 
-	time.Sleep(25 * time.Millisecond)
+	deadline1 := time.Now().Add(5 * time.Second)
+	for {
+		p.stateMu.RLock()
+		baseCkpt := p.walIndex.BaseCheckpointLSN()
+		p.stateMu.RUnlock()
+		if baseCkpt >= r1.SnapshotLSN() && len(p.writeSem) == 1 {
+			break
+		}
+		if time.Now().After(deadline1) {
+			cancel()
+			t.Fatalf(
+				"timed out waiting for CheckpointRestart stage 1 flush and reader drain (baseCkpt=%d, snap=%d, writeSem=%d)",
+				baseCkpt,
+				r1.SnapshotLSN(),
+				len(p.writeSem),
+			)
+		}
+		runtime.Gosched()
+		time.Sleep(time.Millisecond)
+	}
 	cancel()
 	out1 := <-done1
 	if !errors.Is(out1.err, context.Canceled) {
@@ -565,7 +585,15 @@ func TestCheckpointRestartReaderDrainAndCancel(t *testing.T) {
 		done2 <- ckptOut{res: res, err: err}
 	}()
 
-	time.Sleep(25 * time.Millisecond)
+	deadline2 := time.Now().Add(5 * time.Second)
+	for len(p.writeSem) != 1 {
+		if time.Now().After(deadline2) {
+			_ = r1.Close()
+			t.Fatalf("timed out waiting for second CheckpointRestart to enter reader drain")
+		}
+		runtime.Gosched()
+		time.Sleep(time.Millisecond)
+	}
 	if err := r1.Close(); err != nil {
 		t.Fatalf("r1.Close: %v", err)
 	}
