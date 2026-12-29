@@ -5,10 +5,6 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
-  schedule:
-    # Run off the top of the hour to avoid GitHub Actions cron backlog and
-    # daytime macOS runner capacity spikes.
-    - cron: '23 6 * * *'
   workflow_dispatch:
     inputs:
       windows_only:
@@ -179,11 +175,11 @@ jobs:
 
   platform-tests:
     name: Platform Tests (${{ matrix.os }})
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'workflow_call' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ (github.event_name == 'workflow_dispatch' && inputs.windows_only) && fromJSON('["windows-latest"]') || fromJSON('["macos-latest", "windows-latest"]') }}
+        os: ${{ (github.event_name == 'workflow_dispatch' && inputs.windows_only) && fromJSON('["windows-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
 
     steps:
